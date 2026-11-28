@@ -48,6 +48,7 @@ _SPEC.loader.exec_module(issue_status)
 SCHEMA = "ccc.work-board.v1"
 KST = timezone(timedelta(hours=9))
 DEFAULT_PAGE = "pages/current/work-board.md"
+DEFAULT_BRIEFS_PAGE = "pages/current/work-briefs.md"
 DEFAULT_FLEET_AUTHORS = ("jinon86", "seoseo-ai")
 STALE_DAYS = 14
 COMMENTS_PER_ITEM = 40
@@ -802,20 +803,19 @@ def build_briefs(snapshot: dict, today: Optional[date] = None) -> dict:
     return {node: dict(sections) for node, sections in briefs.items() if sections}
 
 
-def render_brief(node: str, sections: dict, gen: datetime) -> str:
-    out = [f"# 배차 — {node} ({gen.strftime('%Y-%m-%d')})", "",
-           f"> 자동 생성: {gen.strftime('%Y-%m-%d %H:%M')} KST · 현황판 스냅샷에서 만든 {node}의 할 일이다. "
-           "번호 · 제목 · 표식만 싣고 이슈 본문은 싣지 않는다. 손으로 고치지 말 것 — 다음 실행 때 덮어쓴다.", ""]
+def _brief_body(sections: dict, level: str = "##") -> list:
+    """The sections of one node's brief, without title or rule block."""
+    out: list = []
     for key, title, hint in BRIEF_SECTIONS:
         rows = sorted(sections.get(key) or [], key=_by_due if key in ("due", "refresh", "overdue") else _by_marker)
         if not rows:
             continue
-        out += [f"## {title} ({len(rows)}건)", "", hint, "", _STATUS_HEADER, "|---|---|---|---|---|---|"]
+        out += [f"{level} {title} ({len(rows)}건)", "", hint, "", _STATUS_HEADER, "|---|---|---|---|---|---|"]
         out += [_status_row(i) for i in rows]
         out.append("")
     on_closed = sections.get("schedule_closed") or []
     if on_closed:
-        out += [f"## 닫힌 이슈에 남은 예약 ({len(on_closed)}건)", "",
+        out += [f"{level} 닫힌 이슈에 남은 예약 ({len(on_closed)}건)", "",
                 "이슈는 닫혔는데 네 노드에 예약이 남아 있다. 끝난 확인이면 예약을 지워라(지우기 전에 무엇을 지우는지 보고).",
                 "", "| 이름 | 종류 | 다음 실행 · 일정 | 이슈 |", "|---|---|---|---|"]
         out += [f"| {_cell(i.get('name'), 60)} | {_cell(_SOURCE_TITLE.get(i.get('source'), ''))} | {_when(i)} | "
@@ -823,15 +823,71 @@ def render_brief(node: str, sections: dict, gen: datetime) -> str:
         out.append("")
     trouble = sections.get("schedule_trouble") or []
     if trouble:
-        out += [f"## 지난 예약 작업 — 실패했거나 실행 흔적 없음 ({len(trouble)}건)", "",
+        out += [f"{level} 지난 예약 작업 — 실패했거나 실행 흔적 없음 ({len(trouble)}건)", "",
                 "결과를 확인하고, 아직 필요한 확인이면 `schedule --durable`로 다시 걸어라. 끝났으면 "
                 "`detached_jobs.py ack --unit <이름>`으로 닫아라.", "",
                 "| 이름 | 예정 | 상태 | 설명 |", "|---|---|---|---|"]
         out += [f"| {_cell(i.get('name'), 60)} | {_when(i)} | {_cell(_job_state(i))} | {_cell(i.get('summary') or '—', 80)} |"
                 for i in sorted(trouble, key=lambda r: r.get("next_at") or "")]
         out.append("")
+    return out
+
+
+def render_brief(node: str, sections: dict, gen: datetime) -> str:
+    out = [f"# 배차 — {node} ({gen.strftime('%Y-%m-%d')})", "",
+           f"> 자동 생성: {gen.strftime('%Y-%m-%d %H:%M')} KST · 현황판 스냅샷에서 만든 {node}의 할 일이다. "
+           "번호 · 제목 · 표식만 싣고 이슈 본문은 싣지 않는다. 손으로 고치지 말 것 — 다음 실행 때 덮어쓴다.", ""]
+    out += _brief_body(sections)
     out += ["## 공통", ""] + [f"- {rule}" for rule in BRIEF_RULES] + [""]
     return "\n".join(out)
+
+
+BRIEFS_RULES_TITLE = "## 공통 규칙"
+
+
+def render_briefs_page(snapshot: dict, doc_id: str, today: Optional[date] = None) -> str:
+    """Every node's brief on one Wiki page: one ``## <node>`` section each, then
+    the rule block once. Only the digest line carries the generation time, so an
+    unchanged work list produces an unchanged page."""
+    if not re.match(r"^DOC-\d+$", doc_id or ""):
+        raise BoardError("doc id must look like DOC-1234")
+    briefs = build_briefs(snapshot, today)
+    gen = _kst(snapshot.get("generated_at") or "")
+    nodes = sorted(n for n in briefs if n and NODE_RE.match(n))
+    out = [f"# [{doc_id}] 플릿 노드별 지시문 — 배차 (자동 생성)", "",
+           f"{GENERATED_LINE}{gen.strftime('%Y-%m-%d %H:%M')} KST (매일)",
+           "> - 이 페이지: 현황판 스냅샷에서 노드마다 지금 할 일을 뽑은 지시문이다. **손으로 고치지 말 것** — 다음 실행 때 덮어쓴다.",
+           "> - 핵심: 자기 노드 절(`## <노드>`)과 맨 아래 「공통 규칙」만 읽는다 — "
+           "`ccc-work-board.py my-brief --node <노드>`가 그 둘만 뽑아 준다. 절이 없으면 오늘 할 일이 없다. "
+           "번호 · 제목 · 표식만 싣고 이슈 본문은 싣지 않는다.",
+           "> - stale 주의: 생성 시각의 스냅샷이다. **이 지시문은 승인이 아니다** — 머지 · 배포 · 재시작 · 삭제 · 설정 변경은 "
+           "오너의 승인 문구가 있어야 한다. 생성기: ccc-node `scripts/ccc-work-board.py`(ccc-node#2955).", "",
+           f"지시문이 있는 노드: {len(nodes)}개" + (f" ({', '.join(nodes)})" if nodes else ""), ""]
+    for node in nodes:
+        out += [f"## {node}", ""] + _brief_body(briefs[node], level="###")
+    out += [BRIEFS_RULES_TITLE, ""] + [f"- {rule}" for rule in BRIEF_RULES] + [""]
+    return "\n".join(out)
+
+
+def extract_brief(page_text: str, node: str) -> str:
+    """One node's section plus the rule block from the briefs page ("" when the
+    node has no section)."""
+    if not NODE_RE.match(node or ""):
+        raise BoardError("node names must be lowercase [a-z0-9._-]")
+    lines = page_text.splitlines()
+
+    def section(title: str) -> list:
+        try:
+            start = lines.index(title)
+        except ValueError:
+            return []
+        end = next((k for k in range(start + 1, len(lines)) if lines[k].startswith("## ")), len(lines))
+        return lines[start:end]
+
+    mine = section(f"## {node}")
+    if not mine:
+        return ""
+    return "\n".join(mine + section(BRIEFS_RULES_TITLE)).rstrip() + "\n"
 
 
 def brief_counts(sections: dict) -> dict:
@@ -870,10 +926,25 @@ def _strip_generated(text: str) -> str:
     return "\n".join(ln for ln in text.splitlines() if not ln.startswith(GENERATED_LINE))
 
 
-def publish(snapshot: dict, page: str = DEFAULT_PAGE, wiki_agent_bin: str = "wiki-agent",
-            dry_run: bool = False) -> dict:
+def _plain_page(page: str, flag: str) -> None:
     if not re.match(r"^pages/[A-Za-z0-9._/-]+\.md$", page) or ".." in page:
-        raise BoardError("--page must be a plain path under pages/")
+        raise BoardError(f"{flag} must be a plain path under pages/")
+
+
+def _write_page(target: Path, text: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".work-board.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, target)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _wiki_worktree(wiki_agent_bin: str) -> Path:
     res = _run([wiki_agent_bin, "write-path"])
     if res.returncode != 0:
         raise BoardError(f"wiki-agent write-path failed rc={res.returncode}")
@@ -885,35 +956,64 @@ def publish(snapshot: dict, page: str = DEFAULT_PAGE, wiki_agent_bin: str = "wik
         raise BoardError("wiki worktree has no pages/")
     if _porcelain(worktree):
         raise BoardError("wiki worktree is not clean before the board refresh")
-    target = worktree / page
-    if target.is_symlink():
-        raise BoardError("target page is a symlink")
-    old = target.read_text(encoding="utf-8") if target.exists() else ""
-    m = re.match(r"^# \[(DOC-\d+)\]", old)
-    doc_id = m.group(1) if m else next_doc_id(worktree / "pages")
-    new = render(snapshot, doc_id)
-    if old and _strip_generated(old) == _strip_generated(new):
-        return {"ok": True, "changed": False, "page": page, "doc_id": doc_id}
+    return worktree
+
+
+def _plan_pages(worktree: Path, snapshot: dict, pages: Sequence[tuple]) -> list:
+    """(key, page path, doc id, new text, changed) for every page that is asked for."""
+    plans = []
+    next_id: Optional[int] = None
+    for key, path, renderer in pages:
+        if not path:
+            continue
+        target = worktree / path
+        if target.is_symlink():
+            raise BoardError("target page is a symlink")
+        old = target.read_text(encoding="utf-8") if target.exists() else ""
+        m = re.match(r"^# \[(DOC-\d+)\]", old)
+        if m:
+            doc_id = m.group(1)
+        else:  # a new page: allocate once, then count up so two new pages never share an id
+            if next_id is None:
+                next_id = int(next_doc_id(worktree / "pages").split("-")[1])
+            doc_id, next_id = f"DOC-{next_id}", next_id + 1
+        new = renderer(snapshot, doc_id)
+        plans.append((key, path, doc_id, new, not (old and _strip_generated(old) == _strip_generated(new))))
+    return plans
+
+
+def publish(snapshot: dict, page: str = DEFAULT_PAGE, wiki_agent_bin: str = "wiki-agent",
+            dry_run: bool = False, briefs_page: str = "") -> dict:
+    """Refresh the board page and, when ``briefs_page`` is given, the per-node
+    briefs page (#2955) — both in one Wiki PR, and only the pages that changed."""
+    _plain_page(page, "--page")
+    if briefs_page:
+        _plain_page(briefs_page, "--briefs-page")
+        if briefs_page == page:
+            raise BoardError("--briefs-page must differ from --page")
+    worktree = _wiki_worktree(wiki_agent_bin)
+    plans = _plan_pages(worktree, snapshot, (("board", page, render), ("briefs", briefs_page, render_briefs_page)))
+    board = next(pl for pl in plans if pl[0] == "board")
+    result: dict = {"ok": True, "changed": any(pl[4] for pl in plans), "page": page, "doc_id": board[2]}
+    briefs = next((pl for pl in plans if pl[0] == "briefs"), None)
+    if briefs is not None:
+        result["briefs"] = {"page": briefs[1], "doc_id": briefs[2], "changed": briefs[4]}
+    if not result["changed"]:
+        return result
     if dry_run:
-        return {"ok": True, "changed": True, "dry_run": True, "page": page, "doc_id": doc_id, "bytes": len(new.encode())}
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".work-board.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(new)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, target)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-    changed = _porcelain(worktree)
-    unexpected = [p for p in changed if p != page]
+        return {**result, "dry_run": True, "bytes": len(board[3].encode())}
+    wrote = []
+    for _, path, _, new, changed in plans:
+        if changed:
+            _write_page(worktree / path, new)
+            wrote.append(path)
+    unexpected = [p for p in _porcelain(worktree) if p not in wrote]
     if unexpected:
         raise BoardError(f"unexpected paths changed: {unexpected[:3]}")
     res = _run([wiki_agent_bin, "pr"], cwd=worktree, timeout=600)
     if res.returncode != 0:
         raise BoardError(f"wiki-agent pr failed rc={res.returncode}")
-    return {"ok": True, "changed": True, "page": page, "doc_id": doc_id, "submitted": True}
+    return {**result, "submitted": True}
 
 
 # ---------------------------------------------------------------------------- CLI
@@ -962,6 +1062,22 @@ def _cmd_briefs(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_my_brief(args: argparse.Namespace) -> int:
+    """Print this node's section of the briefs page and the rule block — what a
+    node's daily task reads. No section means nothing to do (exit 0)."""
+    if args.file:
+        text = Path(args.file).read_text(encoding="utf-8")
+    else:
+        _plain_page(args.page, "--page")
+        res = _run([args.wiki_agent_bin, "load", args.page])
+        if res.returncode != 0:
+            raise BoardError(f"wiki-agent load failed rc={res.returncode}")
+        text = res.stdout
+    brief = extract_brief(text, args.node)
+    sys.stdout.write(brief or f"할 일 없음 — 지시문 페이지에 {args.node} 절이 없다.\n")
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="fleet work board (#2914)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -980,6 +1096,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--snapshot", required=True)
     p.add_argument("--out-dir", required=True, help="one <node>.md per node that has something to do")
     p.add_argument("--nodes", default="", help="only these nodes (space/comma separated); default: all")
+    p = sub.add_parser("my-brief")
+    p.add_argument("--node", required=True)
+    p.add_argument("--page", default=os.environ.get("CCC_WORK_BOARD_BRIEFS_PAGE", "") or DEFAULT_BRIEFS_PAGE)
+    p.add_argument("--file", default="", help="read the page from this file instead of wiki-agent load")
+    p.add_argument("--wiki-agent-bin", default="wiki-agent")
     p = sub.add_parser("render")
     p.add_argument("--snapshot", required=True)
     p.add_argument("--doc-id", default="DOC-0")
@@ -999,6 +1120,8 @@ def _parser() -> argparse.ArgumentParser:
             p.add_argument("--self-node", default=os.environ.get("CCC_WORK_BOARD_SELF_NODE", ""))
             p.add_argument("--state-dir", default=os.environ.get("CCC_STATE_DIR", str(Path.home() / ".claude/state")))
         p.add_argument("--page", default=DEFAULT_PAGE)
+        p.add_argument("--briefs-page", default=os.environ.get("CCC_WORK_BOARD_BRIEFS_PAGE", ""),
+                       help="also publish the per-node briefs page (#2955); empty = off")
         p.add_argument("--wiki-agent-bin", default="wiki-agent")
         p.add_argument("--dry-run", action="store_true")
         p.add_argument("--result-file", default="")
@@ -1020,6 +1143,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return _cmd_schedules(args)
         if args.cmd == "briefs":
             return _cmd_briefs(args)
+        if args.cmd == "my-brief":
+            return _cmd_my_brief(args)
         if args.cmd == "render":
             snap = json.loads(Path(args.snapshot).read_text(encoding="utf-8"))
             page = render(snap, args.doc_id if args.doc_id != "DOC-0" else "DOC-1")
@@ -1044,7 +1169,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 Path(args.snapshot_out).write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
         else:
             snap = json.loads(Path(args.snapshot).read_text(encoding="utf-8"))
-        result = publish(snap, args.page, args.wiki_agent_bin, args.dry_run)
+        result = publish(snap, args.page, args.wiki_agent_bin, args.dry_run, args.briefs_page)
         line = _summary(snap, result)
         if args.result_file:
             Path(args.result_file).write_text(line + "\n", encoding="utf-8")

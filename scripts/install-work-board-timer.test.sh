@@ -56,6 +56,16 @@ inst --org example-org --schedule-nodes alpha --self-node 'h b' >/dev/null 2>&1;
 inst --org example-org --self-node hub >/dev/null 2>&1; rs4=$?
 ok "bad schedule node lists and a lone --self-node are refused" '[ "$rs1$rs2$rs3$rs4" = 2222 ]'
 
+out="$(inst --org example-org --schedule-nodes alpha,hub --self-node hub --briefs-page pages/current/work-briefs.md)"
+ok "the briefs page is passed through after the schedule options" \
+  'grep -q -- "--schedule-nodes alpha,hub --self-node hub --briefs-page pages/current/work-briefs.md$" <<<"$out"'
+out="$(inst --org example-org)"
+ok "the briefs page stays off by default" '! grep -q -- "--briefs-page" <<<"$out"'
+inst --org example-org --briefs-page ../x.md >/dev/null 2>&1; rb1=$?
+inst --org example-org --briefs-page pages/current/work-board.md >/dev/null 2>&1; rb2=$?
+inst --org example-org --briefs-page 'pages/a b.md' >/dev/null 2>&1; rb3=$?
+ok "a bad briefs page, or one equal to the board page, is refused" '[ "$rb1$rb2$rb3" = 222 ]'
+
 # 2. input gates: every value lands in a unit file
 inst >/dev/null 2>&1; rc0=$?
 inst --org 'bad org' >/dev/null 2>&1; rc1=$?
