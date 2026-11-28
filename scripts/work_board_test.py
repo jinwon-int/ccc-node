@@ -427,7 +427,14 @@ if node == "junk":
 items = {
   "alpha": [
     {"source": "detached-job", "name": "check-1", "next_at": "2026-11-26 09:00:00 Asia/Seoul", "schedule": "",
-     "summary": "alpha-repo#2 결과 확인", "persistent": False, "enabled": True, "issues": [{"repo": "alpha-repo", "number": 2}]},
+     "summary": "alpha-repo#2 결과 확인", "persistent": False, "enabled": True, "result": "",
+     "issues": [{"repo": "alpha-repo", "number": 2}]},
+    {"source": "detached-job", "name": "check-done", "next_at": "2026-11-25 09:00:00 Asia/Seoul", "schedule": "",
+     "summary": "finished fine", "persistent": False, "enabled": True, "result": "0", "issues": []},
+    {"source": "detached-job", "name": "check-fail", "next_at": "2026-11-25 10:00:00 Asia/Seoul", "schedule": "",
+     "summary": "broke", "persistent": True, "enabled": True, "result": "3", "issues": []},
+    {"source": "detached-job", "name": "check-old", "next_at": "2026-11-25 11:00:00 Asia/Seoul", "schedule": "",
+     "summary": "from an older collector", "persistent": False, "enabled": True, "issues": []},
     {"source": "systemd", "name": "old-shot.timer", "next_at": "", "schedule": "", "summary": "beta-repo#21 done",
      "persistent": True, "enabled": True, "issues": [{"repo": "beta-repo", "number": 21}]},
     {"source": "systemd", "name": "tmp.timer", "next_at": "2026-11-30T02:40:00+00:00", "schedule": "", "summary": "x",
@@ -465,12 +472,15 @@ def test_render_schedule_sections(tmp_path):
     snap["schedules"] = board.collect_schedules(["alpha", "down"], ssh_bin=str(ssh))
     page = board.render(snap, "DOC-77")
     sec = page.split("## 예약 점검", 1)[1].split("\n## ", 1)[0]
-    assert "| alpha | 2 | 1 | 1 | 1 | 1 | 0 | ok |" in sec and "| down | 0 | 0 | 0 | 0 | 0 | 0 | 수집 실패 |" in sec
+    assert "| alpha | 2 | 1 | 1 | 4 | 1 | 3 | 0 | ok |" in sec and "| down | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 수집 실패 |" in sec
     linked = sec.split("### 이슈에 걸린 예약 (2건)", 1)[1].split("###", 1)[0]
     assert "check-1" in linked and "날짜 대기" in linked and "old-shot.timer" in linked and "다시 안 돎" in linked
     assert "unknown-repo" not in sec  # a reference to nothing open or recently closed is not listed
     assert "### 닫힌 이슈에 걸린 예약 (1건)" in sec and "| alpha | old-shot.timer | 타이머 | beta-repo #21 |" in sec
     assert "### 노드 예약이 안 보이는 날짜 대기 (0건)" in sec  # alpha-repo#2 (date) is referenced
-    assert "### 지난 예약 작업 — 확인 안 됨 (1건)" in sec and "| alpha | check-1 | 11-26 09:00 |" in sec
+    jobs = sec.split("### 지난 예약 작업 — 실패했거나 실행 흔적 없음 (3건)", 1)[1]
+    assert "| alpha | check-1 | 11-26 09:00 | 실행 흔적 없음 |" in jobs
+    assert "| alpha | check-fail | 11-25 10:00 | 실패(종료 3) |" in jobs
+    assert "| alpha | check-old | 11-25 11:00 | 구분 불가 |" in jobs and "check-done" not in jobs
     assert page.index("## 예약 점검") < page.index("## 최근 7일 닫힌 이슈")
     assert "## 예약 점검" not in board.render({k: v for k, v in snap.items() if k != "schedules"}, "DOC-77")

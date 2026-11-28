@@ -598,8 +598,8 @@ def _render_schedules(out: list, schedules: Optional[dict], issues: list, closed
     out += ["## 예약 점검", "",
             "노드마다 읽기 전용으로 모은 예약(타이머 · cron · 예약 작업 · agent-cron)이다. 이름 · 일정 · 한 줄 설명만 "
             "모으고 명령줄 · 환경 · 프롬프트는 모으지 않는다. 「일시」 타이머는 재부팅하면 사라진다(#2827).", "",
-            "| 노드 | 타이머 | 일시 타이머 | cron | 예약 작업 | 지난 예약 작업(미확인) | agent-cron(켜짐) | 수집 |",
-            "|---|---|---|---|---|---|---|---|"]
+            "| 노드 | 타이머 | 일시 타이머 | cron | 예약 작업 | 끝났는데 미확인 | 실패 · 실행 흔적 없음 | agent-cron(켜짐) | 수집 |",
+            "|---|---|---|---|---|---|---|---|---|"]
     linked, stale_jobs = [], []
     for doc in sorted(nodes, key=lambda d: d.get("node") or ""):
         items = doc.get("items") or []
@@ -608,11 +608,13 @@ def _render_schedules(out: list, schedules: Optional[dict], issues: list, closed
         transient = sum(1 for i in items if i.get("source", "").startswith("systemd") and i.get("persistent") is False)
         past = [i for i in items if i.get("source") == "detached-job"
                 and (_sched_at(i.get("next_at") or "") or gen) < gen - timedelta(hours=1)]
-        stale_jobs += [(doc.get("node"), i) for i in past]
+        finished = [i for i in past if i.get("result") == "0"]
+        trouble = [i for i in past if i.get("result") != "0"]  # failed, no trace, or an older collector
+        stale_jobs += [(doc.get("node"), i) for i in trouble]
         enabled_ac = sum(1 for i in items if i.get("source") == "agent-cron" and i.get("enabled"))
         state = doc.get("error") or ("일부 실패" if doc.get("errors") else "ok")
         out.append(f"| {_cell(doc.get('node'))} | {timers} | {transient} | {c['cron']} | {c['detached-job']} | "
-                   f"{len(past)} | {enabled_ac} | {_cell(state)} |")
+                   f"{len(finished)} | {len(trouble)} | {enabled_ac} | {_cell(state)} |")
         for i in items:
             for ref in i.get("issues") or []:
                 key = (ref.get("repo") or "", int(ref.get("number") or 0))
@@ -661,13 +663,17 @@ def _render_schedules(out: list, schedules: Optional[dict], issues: list, closed
         out.append("없음.")
     out.append("")
 
-    out += [f"### 지난 예약 작업 — 확인 안 됨 ({len(stale_jobs)}건)", "",
-            "예정 시각이 한 시간 넘게 지났는데 예약 작업 레지스트리에서 확인(ack)되지 않았다. 결과를 보고 "
-            "`detached_jobs.py ack --unit <이름>`으로 닫는다.", ""]
+    out += [f"### 지난 예약 작업 — 실패했거나 실행 흔적 없음 ({len(stale_jobs)}건)", "",
+            "예정 시각이 한 시간 넘게 지났는데 로그가 `EXIT=0`으로 끝나지 않았다. 「실행 흔적 없음」은 로그가 없거나 "
+            "끝 표식이 없는 것으로, 재부팅으로 일시 타이머가 사라져 돌지 못한 경우가 많다(#2827) — 필요한 확인이면 "
+            "다시 건다(`schedule --durable`). 정상 종료하고 확인(ack)만 안 된 작업은 위 표의 「끝났는데 미확인」에만 센다.", ""]
     if stale_jobs:
-        out += ["| 노드 | 이름 | 예정 | 설명 |", "|---|---|---|---|"]
-        out += [f"| {_cell(n)} | {_cell(i.get('name'), 60)} | {_when(i)} | {_cell(i.get('summary') or '—', 80)} |"
-                for n, i in sorted(stale_jobs, key=lambda r: (r[0] or "", r[1].get("next_at") or ""))]
+        out += ["| 노드 | 이름 | 예정 | 상태 | 설명 |", "|---|---|---|---|---|"]
+        for n, i in sorted(stale_jobs, key=lambda r: (r[0] or "", r[1].get("next_at") or "")):
+            result = i.get("result")
+            state = "구분 불가" if result is None else ("실행 흔적 없음" if result == "" else f"실패(종료 {result})")
+            out.append(f"| {_cell(n)} | {_cell(i.get('name'), 60)} | {_when(i)} | {_cell(state)} | "
+                       f"{_cell(i.get('summary') or '—', 80)} |")
     else:
         out.append("없음.")
     out.append("")

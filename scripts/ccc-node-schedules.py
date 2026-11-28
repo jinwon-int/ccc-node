@@ -8,7 +8,9 @@ node needs nothing installed and always runs the hub's version.
 What is read, and the only fields kept:
 
 - detached-jobs registry (``$CCC_STATE_DIR/detached-jobs.jsonl``): scheduled,
-  not yet acknowledged rows — unit, scheduled time, summary;
+  not yet acknowledged rows — unit, scheduled time, summary, whether it is a
+  durable schedule, and the exit code its log ends with (``EXIT=<rc>``, the
+  marker only);
 - systemd timers (system and, when present, user): timer unit, next run,
   whether it is transient (lost on reboot, #2827), its Description;
 - crontab: the schedule fields, the command's script basename, and a trailing
@@ -90,9 +92,32 @@ def detached_jobs(state_dir: Path) -> List[dict]:
     for rec in rows.values():
         if not rec.get("scheduled_at") or rec.get("acked"):
             continue
-        out.append(_item("detached-job", rec["unit"], next_at=str(rec.get("scheduled_at") or ""),
-                         summary=rec.get("summary") or "", persistent=False))
+        item = _item("detached-job", rec["unit"], next_at=str(rec.get("scheduled_at") or ""),
+                     summary=rec.get("summary") or "", persistent=bool(rec.get("durable")))
+        item["result"] = exit_marker(str(rec.get("log") or ""))
+        out.append(item)
     return out
+
+
+_EXIT_RE = re.compile(r"^EXIT=(\d{1,3})$")
+
+
+def exit_marker(log_path: str) -> str:
+    """The exit code a finished job left as the last line of its log (``EXIT=<rc>``),
+    or "" when the log is missing or does not end with the marker. Only the
+    marker is read — the last 400 bytes are scanned and nothing else is kept."""
+    if not log_path:
+        return ""
+    try:
+        with open(log_path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 400))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    lines = [ln.strip() for ln in tail.splitlines() if ln.strip()]
+    mt = _EXIT_RE.match(lines[-1]) if lines else None
+    return mt.group(1) if mt else ""
 
 
 # ------------------------------------------------------------------ systemd
