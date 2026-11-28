@@ -854,7 +854,9 @@ class CodexRuntime:
 
         await self._ensure_started()
 
-        async def safely(call, parser) -> UsageSnapshot:
+        async def safely(
+            call: Callable[[], Awaitable[JsonValue]], parser: Callable[[JsonValue], UsageSnapshot]
+        ) -> UsageSnapshot:
             try:
                 value = await asyncio.wait_for(call(), timeout=5.0)
             except Exception:

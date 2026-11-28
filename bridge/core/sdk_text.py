@@ -200,7 +200,7 @@ ANSWER_NEEDED_ONE = "**[Answer needed]** choose one"
 ANSWER_NEEDED_MANY = "**[Answer needed]** choose any"
 
 
-def _format_ask_user_question(tool_input: dict):
+def _format_ask_user_question(tool_input: dict) -> tuple[str, list[str]]:
     """Degrade AskUserQuestion to plain text for bot delivery.
 
     Returns (formatted_text: str, image_paths: list[str]).

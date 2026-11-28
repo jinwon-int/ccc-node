@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 class BotCallbackMixin:
     async def _handle_callback(  # noqa: C901 -- #348 baseline hotspot
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
-    ):
+    ) -> None:
         """Handle callback queries from inline keyboards"""
         if not await self._check_access(update):
             return
@@ -118,7 +118,7 @@ class BotCallbackMixin:
             await self._maybe_capture_outside_approval(user_id, choice, chat_id)
             conversation_key = self._conversation_key(user_id, chat_id)
 
-            async def run_task():
+            async def run_task() -> None:
                 session, _ = await self._switch_provider_if_needed(
                     conversation_key, user_id, chat_id
                 )
@@ -175,7 +175,7 @@ class BotCallbackMixin:
                     logger.error(f"Option reply failed: {e}", exc_info=True)
                     await app.bot.send_message(chat_id, f"❌ Processing failed: {e}")
 
-            async def on_overflow():
+            async def on_overflow() -> None:
                 await app.bot.send_message(
                     chat_id,
                     "⏳ Processing previous messages, please wait or send /stop to terminate.",

@@ -98,6 +98,16 @@ already-clean core module is enforced immediately. Remove a module from the
 baseline once it is clean; never add one — any change to that list is
 review-visible in config.
 
+The baseline override disables the check for its modules even when mypy is
+run with `--disallow-untyped-defs` on the command line (per-module config wins),
+so count what is left against a copy of `pyproject.toml` without that override.
+Progress: stage 1 listed 25 modules, of which `core.hande.__init__` was already
+clean (240 errors in 24). Stage 2, batch 1 annotated nine more and dropped ten,
+leaving 15 modules and 222 errors. Annotating a function also makes mypy check
+its body. In batch 1 that found `float(RetryAfter.retry_after)` in
+`streaming._retry_with_backoff`, which raises `TypeError` when
+python-telegram-bot returns a `timedelta` (`PTB_TIMEDELTA`).
+
 ## Test time and flakiness baseline
 
 Measured locally (Python 3.11, single process) at #348 introduction:

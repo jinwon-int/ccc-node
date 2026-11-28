@@ -538,5 +538,49 @@ class EntityFinalizeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(marker.length, len(f"{index}/{total_chunks}"))
 
 
+class RetryWithBackoffTests(unittest.IsolatedAsyncioTestCase):
+    """#2959: _retry_with_backoff honors both RetryAfter.retry_after shapes."""
+
+    async def _run(self, error: Exception) -> tuple:
+        handler = StreamingMessageHandler(bot=_BotCapture(), chat_id=42, user_id=7)
+        calls = {"n": 0}
+
+        async def op() -> str:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise error
+            return "ok"
+
+        result = await handler._retry_with_backoff(op)
+        return result, calls["n"]
+
+    async def test_int_retry_after_waits_and_retries(self) -> None:
+        from telegram.error import RetryAfter
+
+        self.assertEqual(await self._run(RetryAfter(0)), ("ok", 2))
+
+    async def test_timedelta_retry_after_waits_and_retries(self) -> None:
+        # python-telegram-bot returns a timedelta when PTB_TIMEDELTA is set;
+        # float(timedelta) used to raise TypeError inside the retry path.
+        from datetime import timedelta
+
+        from telegram.error import RetryAfter
+
+        class TimedeltaRetryAfter(RetryAfter):
+            @property
+            def retry_after(self):  # type: ignore[override]
+                return timedelta(seconds=0)
+
+        self.assertEqual(await self._run(TimedeltaRetryAfter(0)), ("ok", 2))
+
+    async def test_zero_retries_returns_none(self) -> None:
+        handler = StreamingMessageHandler(bot=_BotCapture(), chat_id=42, user_id=7)
+
+        async def op() -> str:
+            return "never"
+
+        self.assertIsNone(await handler._retry_with_backoff(op, max_retries=0))
+
+
 if __name__ == "__main__":
     unittest.main()

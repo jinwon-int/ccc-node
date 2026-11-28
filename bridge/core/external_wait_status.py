@@ -28,7 +28,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Literal, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Tuple
 
 from telegram_bot.core.external_wait import (
     STATE_MONITORING,
@@ -505,7 +505,7 @@ class ExternalWaitStatusStore:
     opaque id the channel needs to edit or delete its message.
     """
 
-    def __init__(self, path: Path, *, clock=lambda: time.time()):
+    def __init__(self, path: Path, *, clock: Callable[[], float] = lambda: time.time()) -> None:
         self._path = Path(path)
         self._lock = threading.Lock()
         self._clock = clock
