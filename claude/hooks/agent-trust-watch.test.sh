@@ -94,5 +94,30 @@ rc=$?
 ok "unknown event is a no-op" '[ "$rc" = 0 ] && [ -z "$out" ]'
 ok "state holds no file contents" '! grep -rq "SECRET-PAYLOAD\|s3cr3t" "$TMP/state"'
 
+
+# 8) mtimes signature text is pinned (#2960): one stat now covers all four
+# files, but the stored text must stay `path:mtime` / `path:-` in list order,
+# or an upgraded node would take a spurious python run on its first call.
+rm -f "$H/.claude/settings.local.json"   # a missing file in the middle of the list
+run PostToolUse "$H" >/dev/null
+# shellcheck disable=SC2034  # read via eval inside ok()
+want="$(for f in "$H/.claude/settings.json" "$H/.claude/settings.local.json" "$H/.claude.json" "$H/.codex/config.toml"; do
+  printf '%s:%s\n' "$f" "$(stat -c %Y "$f" 2>/dev/null || echo -)"; done)"
+ok "mtimes signature keeps the per-file text format" '[ "$(cat "$TMP/state/agent-trust/mtimes")" = "$want" ]'
+ok "a missing file is recorded as -" 'grep -qxF "$H/.claude/settings.local.json:-" "$TMP/state/agent-trust/mtimes"'
+
+# 9) steady PostToolUse never starts python, and needs no stdin
+mkdir -p "$TMP/fakebin"
+printf '#!/bin/sh\necho ran >> "%s"\n' "$TMP/python-ran" > "$TMP/fakebin/python3"; chmod +x "$TMP/fakebin/python3"
+# shellcheck disable=SC2034  # out/rc are read via eval inside ok()
+out="$(PATH="$TMP/fakebin:$PATH" bash "$HOOK" PostToolUse </dev/null)"
+# shellcheck disable=SC2034
+rc=$?
+ok "steady PostToolUse is silent without stdin" '[ "$rc" = 0 ] && [ -z "$out" ]'
+ok "steady PostToolUse does not run python" '[ ! -e "$TMP/python-ran" ]'
+bump "$H/.claude.json"
+PATH="$TMP/fakebin:$PATH" bash "$HOOK" PostToolUse </dev/null >/dev/null
+ok "a moved config mtime still reaches python" '[ -e "$TMP/python-ran" ]'
+
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

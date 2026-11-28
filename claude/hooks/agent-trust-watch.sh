@@ -18,9 +18,16 @@
 # nothing. Stores only a fingerprint (endpoint scheme://host, MCP name ->
 # command basename/host) and mtimes under $CCC_STATE_DIR/agent-trust — never
 # file contents or secret values. Off switch: CCC_AGENT_TRUST_WATCH=0.
+#
+# The PostToolUse fast path runs on every mutating tool call, so it forks once
+# (a single `stat` over the four files) and otherwise stays in bash builtins
+# (#2960): no dirname/cat/mkdir, and stdin is not read because PostToolUse does
+# not use the payload. The mtimes signature text is unchanged
+# (`path:mtime` / `path:-`, one line per file, in this order), so a node that
+# upgrades does not take a spurious python run.
 set -uo pipefail
 
-HERE="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+HERE="${BASH_SOURCE[0]%/*}"; [ "$HERE" != "${BASH_SOURCE[0]}" ] || HERE=.
 # shellcheck source=claude/hooks/lib/hook-common.sh
 [ -r "$HERE/lib/hook-common.sh" ] && . "$HERE/lib/hook-common.sh"
 command -v is_disabled >/dev/null 2>&1 || is_disabled() { case "${1:-}" in 0|false|FALSE|off|OFF|no|NO) return 0;; *) return 1;; esac; }
@@ -33,17 +40,29 @@ LIB="$HERE/lib/agent_trust.py"
 [ -r "$LIB" ] || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
-input="$(cat 2>/dev/null)"
 STATE="${CCC_STATE_DIR:-${HOME:-/root}/.claude/state}/agent-trust"
-mkdir -p "$STATE" 2>/dev/null || exit 0
+[ -d "$STATE" ] || mkdir -p "$STATE" 2>/dev/null || exit 0
 
-# mtime signature of the files that hold endpoint / MCP config.
+# mtime signature of the files that hold endpoint / MCP config. One stat over
+# every file; stat prints in argument order and skips a missing file, so the
+# lines are matched to the list in order and a gap is recorded as "-".
 H="${HOME:-/root}"
-mtimes="$(for f in "$H/.claude/settings.json" "$H/.claude/settings.local.json" "$H/.claude.json" "$H/.codex/config.toml"; do
-  printf '%s:%s\n' "$f" "$(stat -c %Y "$f" 2>/dev/null || echo -)"; done)"
+files=("$H/.claude/settings.json" "$H/.claude/settings.local.json" "$H/.claude.json" "$H/.codex/config.toml")
+lines=()
+while IFS= read -r line; do
+  [ -n "$line" ] && lines+=("$line")
+done <<<"$(stat -c '%n:%Y' -- "${files[@]}" 2>/dev/null)"
+mtimes=""; i=0
+for f in "${files[@]}"; do
+  m=-
+  if [ "$i" -lt "${#lines[@]}" ] && [ "${lines[$i]%:*}" = "$f" ]; then m="${lines[$i]##*:}"; i=$((i + 1)); fi
+  mtimes+="${mtimes:+$'\n'}$f:$m"
+done
 
 if [ "$EVENT" = PostToolUse ]; then
-  prev="$(cat "$STATE/mtimes" 2>/dev/null)"
+  prev=""
+  [ -r "$STATE/mtimes" ] && IFS= read -r -d '' prev < "$STATE/mtimes"
+  while [ "${prev%$'\n'}" != "$prev" ]; do prev="${prev%$'\n'}"; done
   if [ "$prev" = "$mtimes" ]; then exit 0; fi
   printf '%s\n' "$mtimes" > "$STATE/mtimes" 2>/dev/null
   # First observation on this node: record silently (python seeds the fingerprint).
@@ -55,6 +74,7 @@ if [ "$EVENT" = PostToolUse ]; then
   exit 0
 fi
 
+input="$(cat 2>/dev/null)"
 cwd=""
 if command -v jq >/dev/null 2>&1 && [ -n "$input" ]; then
   cwd="$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)"
