@@ -38,11 +38,10 @@ A2A 태스크를 claim하면 업무량에 맞춰 소환(예산 0–3, 하드캡 
 - 합성 답변: `nunchi.py dialectic "<query>"` · 검토대기: `nunchi.py review`
 - Honcho는 2026-09-01 fleet 전체 퇴역(TM-2029, #1436) — 조회하지 말 것
 
-## Telegram bridge (이 노드가 채널을 운영할 때만)
-- 배포: `/opt/ccc-node/bridge` (repo `jinwon-int/ccc-node`)
-- 상태: `/opt/ccc-node/bridge/start.sh --path /root --status`
-- import 링크 복구/운영 절차: 노드 Wiki RUNBOOK 참조
-- 재시작 헬퍼(있으면): `$HOME/.telegram_bot/restart_bridge.sh`
+## 한데 브리지 (주 채널 — Telegram은 2026-10-16, Matrix는 2026-11-07 은퇴)
+- 배포: `<ccc-node 체크아웃>/bridge` (repo `jinwon-int/ccc-node`), 유닛 `ccc-hande-bridge.service`(일부 노드는 사용자 유닛, Termux는 runit)
+- 상태: `systemctl status ccc-hande-bridge` · 유휴 판정 `python3 <ccc-node 체크아웃>/scripts/bridge-idle-gate.py --unit ccc-hande-bridge.service`
+- 재시작은 신선한 승인 게이트. 이 세션이 그 브리지 안에서 돌면 `bridge-detached-self-restart` 스킬로만. 운영 절차는 노드 Wiki RUNBOOK 참조
 
 ## 폰 ADB (Android/Termux 노드)
 - `~/.claude/hooks/phone-adb.sh <ssh-host> <adb 인자…>` — 폰 자체 adb 서버로 ssh 터널(폰에 노드별 키 허용 불필요). 예: `phone-adb.sh <host> shell getprop ro.product.model`
@@ -54,6 +53,7 @@ A2A 태스크를 claim하면 업무량에 맞춰 소환(예산 0–3, 하드캡 
 - 생성: `gh pr create --repo <owner/repo> --base main --head <branch> --title .. --body ..`
 - 머지가능 확인: `gh pr view <n> --repo <r> --json state,mergeable,mergeStateStatus,statusCheckRollup`
 - green & mergeable → `gh pr merge <n> --repo <r> --squash --delete-branch`
+  - 머지 큐 레포(ccc-node·family-messenger·nclex 등)는 `--delete-branch`를 거부하고 auto-merge도 꺼져 있다 → GraphQL `enqueuePullRequest`(`expectedHeadOid` 고정)로 넣고, MERGED 뒤 브랜치를 따로 지운다(`github-merge-queue-enqueue-landing` 스킬)
 - main 직접 푸시 금지(브랜치 먼저); 커밋에 `Co-Authored-By` trailer
 
 ## 문서 렌더 미리보기 (#2262 — 렌더 PNG Read가 대형 도구출력의 주원인, 절감폭은 측정 중)
