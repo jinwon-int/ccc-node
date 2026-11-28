@@ -91,6 +91,24 @@ ok "CCC_TOOL_STREAK_LIMIT=2 warns on the second identical call" \
 rc=0; out="$(CCC_TOOL_STREAK=0 run_hook "$(bash_call "$SID" "$CMD")"; CCC_TOOL_STREAK=0 run_hook "$(bash_call "$SID" "$CMD")"; CCC_TOOL_STREAK=0 run_hook "$(bash_call "$SID" "$CMD")")" || rc=$?
 ok "CCC_TOOL_STREAK=0 disables the hook" '[ "$rc" = 0 ] && [ -z "$out" ]'
 
+# --- #2960: sampled prune, single sha256sum ------------------------------------
+stale="$STATE/0123456789abcdef"
+printf '%s 1 0\n' "$(printf 'x%.0s' $(seq 1 32))" > "$stale"
+touch -d '5 days ago' "$stale"
+CCC_TOOL_STREAK_PRUNE_EVERY=1 run_hook "$(bash_call "prune-sess" "p1")" >/dev/null
+ok "#2960: CCC_TOOL_STREAK_PRUNE_EVERY=1 prunes a >2-day state file on this call" '[ ! -e "$stale" ]'
+printf '%s 1 0\n' "$(printf 'x%.0s' $(seq 1 32))" > "$stale"
+touch -d '5 days ago' "$stale"
+CCC_TOOL_STREAK_PRUNE_EVERY=1000000 run_hook "$(bash_call "prune-sess" "p2")" >/dev/null
+CCC_TOOL_STREAK_PRUNE_EVERY=bogus run_hook "$(bash_call "prune-sess" "p3")" >/dev/null || true
+ok "#2960: a rare prune setting leaves the stale file; a bad value is fail-open" '[ -e "$stale" ]'
+rm -f "$stale"
+sid_expect="$(printf '%s' "prune-sess" | sha256sum | cut -c1-16)"
+ok "#2960: state file name is still sha256(session)[:16]" '[ -f "$STATE/$sid_expect" ]'
+call_expect="$(printf '%s\x1f%s' "Bash" "$(jq -c '.tool_input' <<<"$(bash_call "prune-sess" "p3")")" | sha256sum | cut -c1-32)"
+ok "#2960: stored call hash is still sha256(tool US compact-input)[:32]" \
+  '[ "$(cut -d" " -f1 "$STATE/$sid_expect")" = "$call_expect" ]'
+
 rc=0; out="$(printf 'not json' | bash "$HOOK")" || rc=$?
 ok "malformed stdin is fail-open" '[ "$rc" = 0 ] && [ -z "$out" ]'
 rc=0; out="$(run_hook "$(jq -nc '{tool_name:"Bash", tool_input:{command:"x"}}')")" || rc=$?

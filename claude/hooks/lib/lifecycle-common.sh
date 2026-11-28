@@ -117,7 +117,11 @@ ccc_lifecycle_rotate_if_large() { # <file> — keep the newest half when over bu
 ccc_lifecycle_append_line() { # <file> <already-body-free-line>
   local path="${1:-}" line="${2:-}" directory
   [ -n "$path" ] || return 1
-  directory="$(dirname "$path")" || return 1
+  # dirname without a fork (#2960: audit.sh appends on every mutating call).
+  case "$path" in
+    */*) directory="${path%/*}"; [ -n "$directory" ] || directory=/ ;;
+    *) directory=. ;;
+  esac
   ccc_lifecycle_prepare_private_dir "$directory" || return 1
   if [ -e "$path" ]; then
     [ -f "$path" ] && [ ! -L "$path" ] && [ -O "$path" ] || return 1

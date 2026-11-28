@@ -4,12 +4,15 @@
 # are inspected only to derive booleans/opaque refs and are never persisted.
 set -uo pipefail
 
-HERE="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+# #2960: builtins instead of forks wherever the result is the same. This hook
+# runs on every mutating tool call, and on Termux every exec costs 10-30 ms
+# (11 processes per call measured 322 ms on a phone; 6 remain).
+HERE="${BASH_SOURCE[0]%/*}"; [ "$HERE" != "${BASH_SOURCE[0]}" ] || HERE=.
 # shellcheck source=claude/hooks/lib/lifecycle-common.sh
 [ -r "$HERE/lib/lifecycle-common.sh" ] && . "$HERE/lib/lifecycle-common.sh"
 umask 077
 
-input="$(cat 2>/dev/null)"; [ -n "$input" ] || exit 0
+input=""; IFS= read -r -d '' input || true; [ -n "$input" ] || exit 0
 # The feed CLI is default-off; mirror its own gate here so the default path
 # does not pay a no-op bash fork on every mutating tool call.
 case "${CCC_LIFECYCLE_AUDIT:-}" in
@@ -48,15 +51,24 @@ if command -v ccc_lifecycle_ref >/dev/null 2>&1; then
   session_ref="$(ccc_lifecycle_ref "$sid" 2>/dev/null || true)"
 fi
 
-ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
+ts=""
+TZ=UTC printf -v ts '%(%Y-%m-%dT%H:%M:%SZ)T' -1 2>/dev/null || ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
 
-record="$(jq -nc --arg ts "$ts" --arg tool "$tool" --arg ref "$session_ref" \
-  --arg shape "$target_shape" --argjson changed "$file_change" --argjson verified "$verification" \
-  '{ts:$ts, tool:$tool}
-   + (if $ref != "" then {session_ref:$ref} else {} end)
-   + (if $shape != "" then {target_shape:$shape} else {} end)
-   + (if $changed then {file_change:true} else {} end)
-   + (if $verified then {verification:true} else {} end)' 2>/dev/null)" || exit 0
+# Every value is closed-form, so the record is assembled without a second jq:
+# tool comes from the allowlist above, session_ref is hex, target_shape is
+# command|file, the flags are true|false and ts is the fixed UTC format. The
+# guards refuse anything else rather than emit unescaped JSON. Byte-identical
+# to the former `jq -nc` record (same keys, same order, compact).
+case "$tool" in Bash|Write|Edit|MultiEdit|NotebookEdit) ;; *) exit 0 ;; esac
+case "$session_ref" in *[!0-9a-fA-F]*) exit 0 ;; esac
+case "$target_shape" in ''|command|file) ;; *) exit 0 ;; esac
+case "$ts" in ''|[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) exit 0 ;; esac
+record="{\"ts\":\"$ts\",\"tool\":\"$tool\""
+[ -n "$session_ref" ] && record="$record,\"session_ref\":\"$session_ref\""
+[ -n "$target_shape" ] && record="$record,\"target_shape\":\"$target_shape\""
+[ "$file_change" = true ] && record="$record,\"file_change\":true"
+[ "$verification" = true ] && record="$record,\"verification\":true"
+record="$record}"
 
 state_dir="$(ccc_lifecycle_state_dir 2>/dev/null || true)"
 LOG="${CCC_AUDIT_LOG:-${state_dir:+$state_dir/audit.jsonl}}"
