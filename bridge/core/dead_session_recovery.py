@@ -39,7 +39,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, BinaryIO, Dict, Mapping, Optional
 from xml.etree import ElementTree
 
 logger = logging.getLogger(__name__)
@@ -213,7 +213,7 @@ def _task_notification(content: Any) -> Optional[TaskNotification]:
     return TaskNotification(task_id=task_id, status=status_value, summary=summary)
 
 
-def _open_validated_transcript(path: Path, *, max_file_bytes: int):
+def _open_validated_transcript(path: Path, *, max_file_bytes: int) -> BinaryIO:
     try:
         metadata = path.lstat()
     except FileNotFoundError:

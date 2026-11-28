@@ -299,7 +299,7 @@ class BotAccessMixin:
 
     async def _permission_callback(
         self, chat_id: int, user_id: int, tool_name: str, tool_input: Any
-    ):
+    ) -> PermissionResultAllow | PermissionResultDeny:
         """Handle tool permission requests.
 
         All interactive requests are denied so Claude falls back to numbered

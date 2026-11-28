@@ -83,30 +83,20 @@ disallow_untyped_defs = true
 
 [[tool.mypy.overrides]]
 module = [
-  "core.bot_access",
-  "core.bot_callbacks",
   "core.bot_commands",
   "core.bot_danso_recovery",
   "core.bot_delivery",
   "core.bot_lifecycle",
   "core.bot",
   "core.bot_voice",
-  "core.codex_runtime",
   "core.continuation",
   "core.danso_memory",
   "core.danso_progress",
   "core.danso_recovery",
   "core.danso_runtime",
   "core.danso_worker",
-  "core.dead_session_recovery",
   "core.external_wait",
-  "core.external_wait_status",
-  "core.hande.__init__",
-  "core.project_chat",
   "core.project_chat_state",
-  "core.sdk_text",
-  "core.streaming",
   "core.task_ledger",
-  "core.task_queue",
 ]
 disallow_untyped_defs = false

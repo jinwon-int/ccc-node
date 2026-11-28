@@ -56,7 +56,7 @@ class UserTaskQueue:
         tasks.add(task)
         self._started_at[task] = asyncio.get_running_loop().time()
 
-        def _on_done(t: asyncio.Task):
+        def _on_done(t: asyncio.Task) -> None:
             current = self._run_tasks.get(key)
             if current is not None:
                 current.discard(t)
@@ -112,9 +112,11 @@ class UserTaskQueue:
             if len(tasks) >= self._max_inflight:
                 accepted_task = None
             else:
-                async def wrapped_task():
+                async def wrapped_task() -> None:
                     current_task = asyncio.current_task()
-                    self._active[key] = current_task
+                    # Always set inside a running task; the guard is for mypy.
+                    if current_task is not None:
+                        self._active[key] = current_task
                     try:
                         await run_task()
                     except asyncio.CancelledError:

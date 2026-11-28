@@ -7,7 +7,7 @@ import os
 import time
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple
@@ -1137,7 +1137,7 @@ class ProjectChatHandler(
             )
         return result
 
-    async def inspect_danso_recovery(self, session_id, user_id, chat_id):
+    async def inspect_danso_recovery(self, session_id: Optional[str], user_id: int, chat_id: int) -> Any:
         from telegram_bot.core.agent_runtime import SessionRequest
         from telegram_bot.core.memory_audience import resolve_memory_audience
         if getattr(self._config, "agent_provider", None) != "danso":
@@ -1186,7 +1186,7 @@ class ProjectChatHandler(
         return max(0, self._conversation_pending.get(key, 0) - 1)
 
     @asynccontextmanager
-    async def _conversation_turn(self, user_id: int, chat_id: int):
+    async def _conversation_turn(self, user_id: int, chat_id: int) -> AsyncIterator[None]:
         """Hold the conversation lock while staying countable.
 
         Wraps ``_get_conversation_lock`` rather than replacing it so the
@@ -1338,7 +1338,7 @@ class ProjectChatHandler(
         return self._agent_session_registry.metrics().waiting_for_turn
 
     @property
-    def _task_ledger(self):
+    def _task_ledger(self) -> Optional[TaskLedger]:
         """Lazy persistent task ledger; None when no data dir is configured."""
         cached = getattr(self, "_task_ledger_cache", None)
         if cached is not None:

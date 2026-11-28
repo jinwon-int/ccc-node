@@ -3,10 +3,12 @@ Streaming message handler for progressive draft message updates.
 """
 
 import asyncio
+import functools
 import logging
 import time
+from datetime import timedelta
 from dataclasses import dataclass
-from typing import Any, Optional, List
+from typing import Any, Awaitable, Callable, List, Optional, TypeVar
 
 from telegram import Bot
 from telegram.error import TelegramError, RetryAfter, BadRequest
@@ -15,6 +17,8 @@ from telegram_bot.utils.config import config
 from telegram_bot.utils import tg_md, tg_readable, tg_entities
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 
 @dataclass
@@ -125,7 +129,9 @@ class StreamingMessageHandler:
 
         return True
 
-    async def _retry_with_backoff(self, operation, max_retries=3):
+    async def _retry_with_backoff(
+        self, operation: Callable[[], Awaitable[_T]], max_retries: int = 3
+    ) -> Optional[_T]:
         """Execute operation with exponential backoff on flood control errors."""
         for attempt in range(max_retries):
             try:
@@ -133,13 +139,20 @@ class StreamingMessageHandler:
             except RetryAfter as e:
                 if attempt == max_retries - 1:
                     raise
-                wait_time = (
-                    float(e.retry_after) if hasattr(e, "retry_after") else (2**attempt)
-                )
+                # python-telegram-bot 22 returns int seconds, or a timedelta
+                # when PTB_TIMEDELTA is set; float(timedelta) would raise here.
+                retry_after = getattr(e, "retry_after", None)
+                if isinstance(retry_after, timedelta):
+                    wait_time = retry_after.total_seconds()
+                elif retry_after is not None:
+                    wait_time = float(retry_after)
+                else:
+                    wait_time = float(2**attempt)
                 logger.warning(
                     f"Rate limited, waiting {wait_time}s (retry {attempt + 1}/{max_retries})"
                 )
                 await asyncio.sleep(wait_time)
+        return None
 
     @staticmethod
     def _extract_message_id(message: Any) -> Optional[int]:
@@ -222,7 +235,9 @@ class StreamingMessageHandler:
         time_elapsed = time.time() - draft.last_update_time
         return new_char_count >= self.min_chars or time_elapsed >= self.min_interval
 
-    async def _finalize_with_entities(self, draft: DraftState, chunks) -> bool:
+    async def _finalize_with_entities(
+        self, draft: DraftState, chunks: List[tg_entities.EntityChunk]
+    ) -> bool:
         """Finalize using (text + entities) instead of a MarkdownV2 string.
 
         Returns True on success. Returns False if the primary edit fails, so the
@@ -232,7 +247,7 @@ class StreamingMessageHandler:
         """
         first_text, first_entities = chunks[0]
 
-        async def _edit():
+        async def _edit() -> Any:
             return await self.bot.edit_message_text(
                 chat_id=self.chat_id,
                 message_id=draft.message_id,
@@ -255,8 +270,11 @@ class StreamingMessageHandler:
         for chunk_text, chunk_entities in chunks[1:]:
             try:
                 await self._retry_with_backoff(
-                    lambda t=chunk_text, ents=chunk_entities: self.bot.send_message(
-                        chat_id=self.chat_id, text=t, entities=ents or None
+                    functools.partial(
+                        self.bot.send_message,
+                        chat_id=self.chat_id,
+                        text=chunk_text,
+                        entities=chunk_entities or None,
                     )
                 )
             except TelegramError as e:
@@ -329,16 +347,17 @@ class StreamingMessageHandler:
                 *parts[1:],
             ]
         use_md2 = bool(parts)
+        md2_parts: List[str] = parts or []
         md2_applied = False
 
-        async def _edit():
+        async def _edit() -> Any:
             nonlocal md2_applied
             if use_md2:
                 try:
                     res = await self.bot.edit_message_text(
                         chat_id=self.chat_id,
                         message_id=draft.message_id,
-                        text=parts[0],
+                        text=md2_parts[0],
                         parse_mode="MarkdownV2",
                     )
                     md2_applied = True
@@ -365,8 +384,11 @@ class StreamingMessageHandler:
             for extra in parts[1:]:
                 try:
                     await self._retry_with_backoff(
-                        lambda t=extra: self.bot.send_message(
-                            chat_id=self.chat_id, text=t, parse_mode="MarkdownV2"
+                        functools.partial(
+                            self.bot.send_message,
+                            chat_id=self.chat_id,
+                            text=extra,
+                            parse_mode="MarkdownV2",
                         )
                     )
                 except TelegramError as e:
@@ -375,8 +397,8 @@ class StreamingMessageHandler:
                     )
                     try:
                         await self._retry_with_backoff(
-                            lambda t=extra: self.bot.send_message(
-                                chat_id=self.chat_id, text=t
+                            functools.partial(
+                                self.bot.send_message, chat_id=self.chat_id, text=extra
                             )
                         )
                     except TelegramError as e2:
