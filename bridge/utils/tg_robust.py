@@ -21,9 +21,29 @@ re-sending posts the message twice.
 
 import asyncio
 import logging
-from typing import Any, Awaitable, Callable
+from datetime import timedelta
+from typing import Any, Awaitable, Callable, Optional
 
 logger = logging.getLogger(__name__)
+
+
+def retry_after_seconds(value: Any) -> Optional[float]:
+    """Seconds in a flood-control ``retry_after`` value, or None (#2969).
+
+    python-telegram-bot 22 reports ``RetryAfter.retry_after`` as int seconds,
+    or as a ``datetime.timedelta`` when ``PTB_TIMEDELTA`` is set, and
+    ``float(timedelta)`` raises ``TypeError`` -- which turned a flood-control
+    wait into a failed send. None, or a value that is not a number, returns
+    None so each caller keeps its own default.
+    """
+    if value is None:
+        return None
+    if isinstance(value, timedelta):
+        return value.total_seconds()
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def looks_like_connect_timeout(error: BaseException) -> bool:
@@ -116,7 +136,8 @@ async def send_with_retry(
             last_exc = e
             if attempt == max_attempts - 1:
                 raise
-            wait = float(getattr(e, "retry_after", 0) or 1.0)
+            # A missing or zero retry_after waits 1 s, as before.
+            wait = retry_after_seconds(getattr(e, "retry_after", None)) or 1.0
             logger.warning(
                 "[%s] Telegram flood control (attempt %d/%d), retrying in %.1fs: %s",
                 name, attempt + 1, max_attempts, wait, e,
@@ -154,7 +175,8 @@ async def send_with_retry(
             last_exc = e
             retry_after = getattr(e, "retry_after", None)
             if (retry_after is not None or "retry after" in str(e).lower()) and attempt < max_attempts - 1:
-                wait = float(retry_after) if retry_after is not None else 1.0
+                seconds = retry_after_seconds(retry_after)
+                wait = seconds if seconds is not None else 1.0
                 logger.warning(
                     "[%s] Telegram flood control (attempt %d/%d), retrying in %.1fs: %s",
                     name, attempt + 1, max_attempts, wait, e,

@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from telegram.error import RetryAfter, TimedOut, NetworkError, BadRequest
 
 from telegram_bot.utils.tg_robust import (
+    retry_after_seconds,
     send_with_retry,
     looks_like_connect_timeout,
     looks_like_pool_timeout,
@@ -120,6 +121,79 @@ class SendWithRetryTest(unittest.TestCase):
         with self.assertRaises(NetworkError):
             _run(send_with_retry(op, max_attempts=3))
         self.assertEqual(calls["n"], 3)
+
+
+class _TimedeltaRetryAfter(RetryAfter):
+    """A RetryAfter whose retry_after is a timedelta, as under PTB_TIMEDELTA."""
+
+    def __init__(self, seconds: float):
+        # Set first: RetryAfter.__init__ reads retry_after for its message.
+        self._td = __import__("datetime").timedelta(seconds=seconds)
+        super().__init__(int(seconds))
+
+    @property
+    def retry_after(self):  # type: ignore[override]
+        return self._td
+
+
+class _FloodWorded(Exception):
+    """A non-PTB error carrying retry_after, handled by the generic branch."""
+
+    def __init__(self, retry_after):
+        super().__init__("Too Many Requests: retry after")
+        self.retry_after = retry_after
+
+
+class RetryAfterShapesTest(unittest.TestCase):
+    """#2969: both RetryAfter.retry_after shapes wait instead of raising."""
+
+    def setUp(self):
+        self._sleep_mock = AsyncMock()
+        self._sleep = patch("telegram_bot.utils.tg_robust.asyncio.sleep", self._sleep_mock)
+        self._sleep.start()
+
+    def tearDown(self):
+        self._sleep.stop()
+
+    def _first_fails_with(self, error):
+        calls = {"n": 0}
+
+        async def op():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise error
+            return "ok"
+
+        return _run(send_with_retry(op)), calls["n"]
+
+    def test_timedelta_retry_after_waits_its_seconds(self):
+        self.assertEqual(self._first_fails_with(_TimedeltaRetryAfter(3)), ("ok", 2))
+        self._sleep_mock.assert_awaited_once_with(3.0)
+
+    def test_zero_timedelta_keeps_the_one_second_default(self):
+        self.assertEqual(self._first_fails_with(_TimedeltaRetryAfter(0)), ("ok", 2))
+        self._sleep_mock.assert_awaited_once_with(1.0)
+
+    def test_int_retry_after_unchanged(self):
+        self.assertEqual(self._first_fails_with(RetryAfter(2)), ("ok", 2))
+        self._sleep_mock.assert_awaited_once_with(2.0)
+
+    def test_generic_branch_timedelta_waits_its_seconds(self):
+        td = __import__("datetime").timedelta(seconds=4)
+        self.assertEqual(self._first_fails_with(_FloodWorded(td)), ("ok", 2))
+        self._sleep_mock.assert_awaited_once_with(4.0)
+
+    def test_generic_branch_unparsable_value_waits_one_second(self):
+        self.assertEqual(self._first_fails_with(_FloodWorded("soon")), ("ok", 2))
+        self._sleep_mock.assert_awaited_once_with(1.0)
+
+    def test_retry_after_seconds_helper(self):
+        td = __import__("datetime").timedelta
+        self.assertIsNone(retry_after_seconds(None))
+        self.assertIsNone(retry_after_seconds("soon"))
+        self.assertEqual(retry_after_seconds(5), 5.0)
+        self.assertEqual(retry_after_seconds("2.5"), 2.5)
+        self.assertEqual(retry_after_seconds(td(milliseconds=1500)), 1.5)
 
 
 if __name__ == "__main__":
