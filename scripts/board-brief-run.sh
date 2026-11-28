@@ -10,7 +10,10 @@
 # with `claude --settings`, so node settings are not touched. The run can
 # inspect issues and PRs of ORG, comment, close issues and set status markers;
 # everything else (merge, deploy, restart, delete, edits, ssh, git, gh api) is
-# denied by the hook, not merely discouraged by the brief.
+# denied by the hook, not merely discouraged by the brief. The run loads no
+# user, project or local settings and no MCP servers, and starts in an empty
+# folder; the hook logs each decision (no command text) under
+# <state>/board-brief/guard-YYYYMM.jsonl.
 #
 # Exit: 0 done or nothing to do · 1 brief unreadable · 2 usage · 3 the guard hook
 # was never observed (treat the run as unguarded) · 4 this checkout's headless
@@ -58,7 +61,8 @@ if [ "$DRY" = 1 ] || [ "$state" = dry-run ]; then
 fi
 
 # Fail closed: without per-run settings the allow-list would not be loaded at all.
-if ! grep -q 'CCC_HEADLESS_SETTINGS' "$HEADLESS" 2>/dev/null || [ ! -r "$GUARD" ]; then
+if ! grep -q 'CCC_HEADLESS_SETTINGS' "$HEADLESS" 2>/dev/null || ! grep -q 'CCC_HEADLESS_SETTING_SOURCES' "$HEADLESS" 2>/dev/null \
+   || [ ! -r "$GUARD" ]; then
   echo "board-brief-run: headless runner or guard hook missing per-run settings support — refusing to run unguarded" >&2
   exit 4
 fi
@@ -85,6 +89,19 @@ PROMPT="너는 ${NODE} 노드의 현황판 지시문을 사람 없이 처리하�
 export CCC_BRIEF_RUN=1 CCC_BRIEF_ORG="$ORG" CCC_BRIEF_GUARD_SEEN="$TMP/guard.seen"
 export CCC_ALLOWED_TOOLS="Bash" CCC_HEADLESS_SETTINGS="$TMP/settings.json"
 export CCC_HEADLESS_TIMEOUT="${CCC_BRIEF_TIMEOUT:-1200}"
+# Isolation (#2955): load no user/project/local settings and no MCP servers, and
+# run from an empty folder, so the run sees only the allow-list hook above —
+# not a repository's hooks, env block or .mcp.json, and not the node's
+# session-start memory injection (measured: first-call context 42.7k -> 19.2k
+# tokens). The node's audit hooks are not loaded either, so the allow-list hook
+# keeps its own body-free decision log.
+export CCC_HEADLESS_SETTING_SOURCES="" CCC_HEADLESS_STRICT_MCP=1
+LOG_DIR="$(ccc_autonomy_state_dir)/board-brief"
+if mkdir -p "$LOG_DIR" 2>/dev/null && chmod 700 "$LOG_DIR" 2>/dev/null; then
+  CCC_BRIEF_GUARD_LOG="$LOG_DIR/guard-$(date +%Y%m).jsonl"
+  export CCC_BRIEF_GUARD_LOG
+fi
+mkdir -p "$TMP/cwd" && cd "$TMP/cwd" || exit 1
 printf '%s\n' "$brief" | bash "$HEADLESS" "$PROMPT"
 rc=$?
 if [ "$rc" = 0 ] && [ ! -e "$TMP/guard.seen" ]; then

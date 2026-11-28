@@ -94,6 +94,27 @@ out="$(CCC_CLAUDE_BIN="$FAKE_OK" bash "$RUNNER" 'probe' 2>/dev/null)"
 rcok=$?
 ok "successful run still prints the result text" '[ "$rcok" = 0 ] && [ "$out" = "done" ]'
 
+# Per-run settings, setting sources and strict MCP are passed through only when asked (#2955).
+FAKE_ARGS="$TMP/claude-args"
+cat > "$FAKE_ARGS" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$ARGS_OUT"
+printf '%s\n' '{"type":"result","session_id":"s1","total_cost_usd":0.01,"result":"done"}'
+SH
+chmod +x "$FAKE_ARGS"
+export ARGS_OUT="$TMP/args.txt"
+CCC_CLAUDE_BIN="$FAKE_ARGS" bash "$RUNNER" 'probe' >/dev/null 2>&1 </dev/null
+ok "by default no settings, setting-sources or strict-mcp flag is added" \
+  '! grep -qx -- "--settings" "$ARGS_OUT" && ! grep -qx -- "--setting-sources" "$ARGS_OUT" && ! grep -qx -- "--strict-mcp-config" "$ARGS_OUT"'
+CCC_HEADLESS_SETTINGS="$TMP/s.json" CCC_HEADLESS_SETTING_SOURCES="" CCC_HEADLESS_STRICT_MCP=1 \
+  CCC_CLAUDE_BIN="$FAKE_ARGS" bash "$RUNNER" 'probe' >/dev/null 2>&1 </dev/null
+ok "an empty CCC_HEADLESS_SETTING_SOURCES passes an empty --setting-sources value" \
+  '[ "$(grep -x -A1 -- "--setting-sources" "$ARGS_OUT" | tail -1)" = "" ] && grep -qx -- "--setting-sources" "$ARGS_OUT"'
+ok "settings file and strict MCP are passed through" \
+  '[ "$(grep -x -A1 -- "--settings" "$ARGS_OUT" | tail -1)" = "$TMP/s.json" ] && grep -qx -- "--strict-mcp-config" "$ARGS_OUT"'
+CCC_HEADLESS_SETTING_SOURCES="user" CCC_CLAUDE_BIN="$FAKE_ARGS" bash "$RUNNER" 'probe' >/dev/null 2>&1 </dev/null
+ok "a named source list is passed as given" '[ "$(grep -x -A1 -- "--setting-sources" "$ARGS_OUT" | tail -1)" = "user" ]'
+
 # validate-harness.sh 는 이 형식의 요약 줄을 스위트 성공의 증거로 읽는다.
 # 소문자로 내면 테스트가 전부 통과해도 "no 'PASS=<n> FAIL=<n>' summary line"
 # 으로 실패한다.

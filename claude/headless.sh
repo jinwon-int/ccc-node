@@ -20,6 +20,9 @@
 #   CCC_MODEL           model override passed as --model; optional
 #   CCC_HEADLESS_SETTINGS  extra settings file (or JSON) passed as --settings for this
 #                       run only — e.g. a PreToolUse allow-list hook (#2955); optional
+#   CCC_HEADLESS_SETTING_SOURCES  value for --setting-sources (user,project,local); set but
+#                       empty = load none, so only CCC_HEADLESS_SETTINGS applies. Unset = CLI default.
+#   CCC_HEADLESS_STRICT_MCP  1 = pass --strict-mcp-config (no MCP servers unless --mcp-config)
 #   CCC_CLAUDE_BIN      claude binary (default: claude)
 #   CCC_HEADLESS_TIMEOUT wall-clock cap in seconds (default: 1500; 0 disables).
 #                       Guards against a run that never returns (e.g. an unbounded
@@ -48,6 +51,8 @@ args=(-p "$PROMPT" --output-format json --allowedTools "$ALLOWED")
 [ -n "${CCC_PERMISSION_MODE:-}" ] && args+=(--permission-mode "$CCC_PERMISSION_MODE")
 [ -n "${CCC_MODEL:-}" ] && args+=(--model "$CCC_MODEL")
 [ -n "${CCC_HEADLESS_SETTINGS:-}" ] && args+=(--settings "$CCC_HEADLESS_SETTINGS")
+[ -n "${CCC_HEADLESS_SETTING_SOURCES+x}" ] && args+=(--setting-sources "$CCC_HEADLESS_SETTING_SOURCES")
+[ "${CCC_HEADLESS_STRICT_MCP:-}" = 1 ] && args+=(--strict-mcp-config)
 
 ERRF="$(mktemp "${TMPDIR:-/tmp}"/ccc-headless.XXXXXX.err)"
 trap 'rm -f "$ERRF"' EXIT
