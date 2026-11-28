@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+from typing import Any, Optional
 
 from telegram_bot.core.tool_policy import (
     EXECUTION_OWNER_OPERATOR,
@@ -12,7 +13,7 @@ from telegram_bot.core.tool_policy import (
 logger = logging.getLogger(__name__)
 
 
-def enforce_access_control(cfg) -> None:
+def enforce_access_control(cfg: Any) -> None:
     """Fail-closed access control guard.
 
     An empty ``allowed_user_ids`` makes ``_check_user_access()`` allow EVERY
@@ -62,12 +63,12 @@ REPLY_CONTEXT_MAX_LEN = 500
 
 
 def build_reply_context_prefix(
-    message,
+    message: Any,
     *,
-    bot_user_id=None,
-    owner_user_id=None,
-    max_len=REPLY_CONTEXT_MAX_LEN,
-):
+    bot_user_id: Optional[int] = None,
+    owner_user_id: Optional[int] = None,
+    max_len: int = REPLY_CONTEXT_MAX_LEN,
+) -> Optional[str]:
     """Build a ``[Replying to: "..."]`` context prefix for a Telegram reply.
 
     When a user sends a message as a *reply* to an earlier message, Telegram

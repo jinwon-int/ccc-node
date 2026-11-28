@@ -1,10 +1,12 @@
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any, Optional, Protocol
 
 import telegram.error
 
 from telegram_bot.core.bot_ports import HeartbeatConfigPort, RuntimeDataConfigPort
+from telegram_bot.core.project_chat_types import StatusCallback
 from telegram_bot.utils.heartbeat_store import (
     discard_heartbeat,
     record_heartbeat,
@@ -21,14 +23,14 @@ class _StatusConfigPort(RuntimeDataConfigPort, HeartbeatConfigPort, Protocol):
 class BotStatusMixin:
     _config: _StatusConfigPort
 
-    def _heartbeat_store_path(self):
+    def _heartbeat_store_path(self) -> Optional[Path]:
         """Resolve the heartbeat id registry path, or None when unavailable."""
         return store_path_for(
             getattr(self._config, "bot_data_dir", None),
             getattr(self._config, "heartbeat_store_path", None),
         )
 
-    def _make_status_callback(self, bot: Any, chat_id: int):
+    def _make_status_callback(self, bot: Any, chat_id: int) -> StatusCallback:
         """Build a fail-open replace/delete callback for task heartbeat messages."""
         store_path = self._heartbeat_store_path()
 

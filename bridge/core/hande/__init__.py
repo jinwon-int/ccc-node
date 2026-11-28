@@ -39,10 +39,12 @@ Mapping (one line each; the long form is ``docs/hande-frontend.md``):
 
 from __future__ import annotations
 
+from typing import Any
+
 __all__ = ["HandeBot", "HandeConfigError", "HandeTransport", "load_config"]
 
 
-def __getattr__(name: str):  # lazy: keep ``import telegram_bot.core.hande`` light
+def __getattr__(name: str) -> Any:  # lazy: keep ``import telegram_bot.core.hande`` light
     if name == "HandeBot":
         from .bot import HandeBot
 

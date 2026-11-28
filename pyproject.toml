@@ -72,3 +72,41 @@ files = [
   "scripts/ccc_architecture_contract.py",
   "scripts/ccc_side_effect_contract.py",
 ]
+
+# #2959 stage 1: bridge/core must annotate every function (disallow_untyped_defs).
+# The modules listed in the second override still carry unannotated functions;
+# they are the ratchet baseline. Remove a module from that list once it is
+# clean, and never add one: a new or already-clean core module is enforced.
+[[tool.mypy.overrides]]
+module = ["core.*"]
+disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = [
+  "core.bot_access",
+  "core.bot_callbacks",
+  "core.bot_commands",
+  "core.bot_danso_recovery",
+  "core.bot_delivery",
+  "core.bot_lifecycle",
+  "core.bot",
+  "core.bot_voice",
+  "core.codex_runtime",
+  "core.continuation",
+  "core.danso_memory",
+  "core.danso_progress",
+  "core.danso_recovery",
+  "core.danso_runtime",
+  "core.danso_worker",
+  "core.dead_session_recovery",
+  "core.external_wait",
+  "core.external_wait_status",
+  "core.hande.__init__",
+  "core.project_chat",
+  "core.project_chat_state",
+  "core.sdk_text",
+  "core.streaming",
+  "core.task_ledger",
+  "core.task_queue",
+]
+disallow_untyped_defs = false
