@@ -114,7 +114,7 @@ node runs it locally (`--self`).
 
 | source | kept | never kept |
 |---|---|---|
-| detached-jobs registry | unit, scheduled time, summary (scheduled, not acked) | log path, argv |
+| detached-jobs registry | unit, scheduled time, summary, durable or not, the exit code the log ends with (`EXIT=<rc>` marker only) — scheduled, not acked rows | log path, log content, argv |
 | systemd timers (system, user) | timer unit, next run, transient or not, Description | the service's command |
 | crontab | the five schedule fields, the run script's basename, a trailing `# comment` | the command line, arguments, environment assignments |
 | agent-cron | id, name, schedule, enabled | the prompt, notify target |
@@ -134,13 +134,17 @@ document) becomes a "수집 실패" row; its stderr is not kept. The page then g
 an "예약 점검" section:
 
 - per node: timers, transient timers (gone after a reboot, #2827), cron lines,
-  scheduled jobs, scheduled jobs more than an hour past and not acked,
-  enabled agent-cron tasks, collection state;
+  scheduled jobs, past jobs that finished (`EXIT=0`) but were never acked,
+  past jobs that failed or left no trace, enabled agent-cron tasks,
+  collection state;
 - schedules that name an open or recently closed issue (`repo#123`);
 - schedules that name an issue closed in the last 7 days — likely leftovers;
 - dated waits that no node schedule names — a check list, not a defect
   (an owner-attended session needs no node timer);
-- scheduled jobs past due and not acknowledged.
+- scheduled jobs more than an hour past whose log does not end in `EXIT=0`:
+  "실패(종료 N)" or "실행 흔적 없음" (no log, or no marker — typically a
+  transient timer lost to a reboot, #2827). Jobs that finished and only lack
+  an ack are counted per node, not listed.
 
 Name the issue as `repo#123` in a schedule's summary or Description so the
 board can link it.

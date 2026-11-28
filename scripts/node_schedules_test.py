@@ -62,7 +62,20 @@ def test_detached_jobs_last_row_wins_and_acked_drop(tmp_path):
         {"unit": "run-now", "started_at": "2026-11-28", "summary": "not scheduled"},
     ]
     (tmp_path / "detached-jobs.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n")
+    (tmp_path / "done.log").write_text(f"some output {SECRET}\nEXIT=0\n")
+    (tmp_path / "fail.log").write_text("x\nEXIT=12\n\n")
+    (tmp_path / "running.log").write_text("EXIT=0\nstill printing\n")
+    extra = [{"unit": "j-done", "scheduled_at": "2026-11-01 09:00", "log": str(tmp_path / "done.log")},
+             {"unit": "j-fail", "scheduled_at": "2026-11-01 09:00", "log": str(tmp_path / "fail.log"), "durable": True},
+             {"unit": "j-run", "scheduled_at": "2026-11-01 09:00", "log": str(tmp_path / "running.log")}]
+    with (tmp_path / "detached-jobs.jsonl").open("a") as fh:
+        fh.write("\n".join(json.dumps(r) for r in extra) + "\n")
     items = ns.detached_jobs(tmp_path)
+    by = {i["name"]: i for i in items}
+    assert [by[n]["result"] for n in ("check-a", "j-done", "j-fail", "j-run")] == ["", "0", "12", ""]
+    assert by["j-fail"]["persistent"] is True and by["j-done"]["persistent"] is False
+    assert SECRET not in json.dumps(list(by.values()))
+    items = [by["check-a"]]
     assert [i["name"] for i in items] == ["check-a"]
     assert items[0]["next_at"] == "2026-11-30 11:40:00 Asia/Seoul" and items[0]["persistent"] is False
     assert items[0]["issues"] == [{"repo": "repo-b", "number": 7}]
