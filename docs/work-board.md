@@ -201,11 +201,18 @@ wrapper; the prompt lives in the wrapper, not in the task store:
 ```bash
 scripts/agent-cron.sh add board-brief-daily \
   --name "work board brief (#2955)" \
+  --prompt "work board brief: one guarded headless pass (#2955)" \
   --schedule "10 6 * * *" --timezone Asia/Seoul \
   --catch-up-policy once --max-catchup 1 --notify owner \
   --timeout-sec 1320 \
-  --argv <ccc-node checkout>/scripts/board-brief-run.sh --node <node> --org <org>
+  --argv bash --argv <ccc-node checkout>/scripts/board-brief-run.sh \
+  --argv --node --argv <node> --argv --org --argv <org>
 ```
+
+`--argv` takes one word and is repeated for each word of the command (a bare
+`--node` after it would be read as an agent-cron flag), and a command task
+still needs `--prompt` — there it is only the human description. Check the
+result with `scripts/agent-cron.sh run board-brief-daily --dry-run`.
 
 `scripts/board-brief-run.sh --node N --org ORG [--dry-run]` reads the node's
 section with `my-brief`; with nothing to do it exits without calling a model.

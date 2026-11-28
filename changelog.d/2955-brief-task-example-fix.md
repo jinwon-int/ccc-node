@@ -1,0 +1,1 @@
+- docs/work-board.md (#2955): the `board-brief-daily` registration example now works as written — `--argv` once per command word, the required `--prompt` description, and `bash` named as the interpreter. The earlier example was rejected by `agent-cron.sh add` (`unknown flag: --node`).
