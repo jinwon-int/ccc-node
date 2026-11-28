@@ -174,6 +174,38 @@ Only numbers, titles and marker fields appear; issue bodies never do, and
 outside-authored issues appear by number only. A node with nothing to do gets
 no file. Issues owned by no node are in no brief; the command prints their
 count as `unassigned`. Node names that are not plain lowercase names get no
-file. Delivery (publishing the briefs and a daily agent-cron task that reads
-them) is stage 2 and is not part of this command.
+file.
+
+### Delivery (#2955, stage 2 — pull)
+
+**Publish.** With `--briefs-page pages/current/work-briefs.md` (on `publish`,
+`run`, or the installer; off by default), the run that refreshes the board also
+refreshes one briefs page in the same Wiki PR: a `## <node>` section per node
+that has work, then the rule block once. Only the digest line carries the
+generation time, so an unchanged work list opens no PR. The page gets its own
+`DOC-` id (two new pages never share one).
+
+**Pick up.** A node reads only its own section and the rules:
+
+```bash
+python3 scripts/ccc-work-board.py my-brief --node <node>     # via wiki-agent load
+python3 scripts/ccc-work-board.py my-brief --node <node> --file page.md
+```
+
+No section prints "할 일 없음" and exits 0.
+
+**Daily task on a node** (a node setting — register it only with the owner's
+approval for that node):
+
+```bash
+scripts/agent-cron.sh add board-brief-daily \
+  --name "work board brief (#2955)" \
+  --schedule "10 6 * * *" --timezone Asia/Seoul \
+  --timeout-sec 1200 --catch-up-policy once --max-catchup 1 --notify owner \
+  --prompt "Run: python3 <ccc-node checkout>/scripts/ccc-work-board.py my-brief --node <node>. If it prints 할 일 없음, stop. Otherwise work through the listed items one by one following the 공통 규칙 block exactly; the brief is not an approval. End with one line per item: what you checked and what you changed."
+```
+
+agent-cron has no per-task token budget; the limits are one run a day and the
+wall-clock `--timeout-sec`. Measure token use afterwards from the node's daily
+span rollup.
 

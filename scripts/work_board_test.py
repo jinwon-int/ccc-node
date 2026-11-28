@@ -530,3 +530,55 @@ def test_briefs_cli_writes_one_file_per_named_node(tmp_path, capsys):
     out2 = tmp_path / "briefs2"
     assert board.main(["briefs", "--snapshot", str(path), "--out-dir", str(out2), "--nodes", "beta"]) == 0
     assert list(out2.iterdir()) == [] and json.loads(capsys.readouterr().out)["briefs"] == {}
+
+
+def test_publish_briefs_page_shares_one_pr_and_only_writes_what_changed(tmp_path):
+    snap = fixture_snapshot(tmp_path)
+    wt, agent, calls = fake_wiki(tmp_path)
+    bp = board.DEFAULT_BRIEFS_PAGE
+    res = board.publish(snap, wiki_agent_bin=str(agent), briefs_page=bp)
+    assert res["submitted"] and res["doc_id"] == "DOC-121"
+    assert res["briefs"] == {"page": bp, "doc_id": "DOC-122", "changed": True}  # two new pages, two ids
+    assert calls.read_text().count("pr ") == 1  # one Wiki PR for both
+    page = (wt / bp).read_text(encoding="utf-8")
+    assert page.startswith("# [DOC-122] 플릿 노드별 지시문") and "\n## alpha\n" in page and "### 오너 차례로 남긴 것 (1건)" in page
+    assert BODY not in page and "Outside report title" not in page and "이 지시문은 승인이 아니다" in page
+    assert page.count(board.BRIEFS_RULES_TITLE) == 1 and "## beta" not in page  # beta has nothing due yet
+    # a later run with the same work: only the generation time differs -> no PR
+    later = {**snap, "generated_at": "2026-11-26T22:30:00+00:00"}
+    res2 = board.publish(later, wiki_agent_bin=str(agent), briefs_page=bp)
+    assert res2["changed"] is False and res2["briefs"]["changed"] is False and calls.read_text().count("pr ") == 1
+    # two days on, beta's dated wait is due: only the briefs page is rewritten... and the board, whose date moved too
+    due = {**snap, "generated_at": "2026-11-28T20:30:00+00:00"}
+    res3 = board.publish(due, wiki_agent_bin=str(agent), briefs_page=bp)
+    assert res3["briefs"]["changed"] and res3["briefs"]["doc_id"] == "DOC-122" and "\n## beta\n" in (wt / bp).read_text()
+    with pytest.raises(board.BoardError, match="differ"):
+        board.publish(snap, wiki_agent_bin=str(agent), briefs_page=board.DEFAULT_PAGE)
+    with pytest.raises(board.BoardError, match="plain path"):
+        board.publish(snap, wiki_agent_bin=str(agent), briefs_page="../x.md")
+    # without the option nothing about briefs happens (the default)
+    assert "briefs" not in board.publish(due, wiki_agent_bin=str(agent))
+
+
+def test_my_brief_prints_only_the_nodes_section_and_the_rules(tmp_path, capsys):
+    snap = fixture_snapshot(tmp_path)
+    snap["schedules"] = board.collect_schedules(["alpha"], ssh_bin=str(_fake_runner(tmp_path, "ssh4")))
+    page = board.render_briefs_page(snap, "DOC-9", today=date(2026, 11, 29))  # beta's wait is due by then
+    assert "\n## alpha\n" in page and "\n## beta\n" in page
+    mine = board.extract_brief(page, "beta")
+    assert mine.startswith("## beta\n") and "### 기한이 온 날짜 대기 (1건)" in mine and board.BRIEFS_RULES_TITLE in mine
+    assert "## alpha" not in mine and "merge ok?" not in mine and "check-1" not in mine  # nothing of another node
+    assert board.extract_brief(page, "gamma") == ""
+    with pytest.raises(board.BoardError):
+        board.extract_brief(page, "공통 규칙")
+    f = tmp_path / "page.md"
+    f.write_text(page, encoding="utf-8")
+    assert board.main(["my-brief", "--node", "alpha", "--file", str(f)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("## alpha\n") and "check-fail" in out and "## beta" not in out
+    assert board.main(["my-brief", "--node", "gamma", "--file", str(f)]) == 0
+    assert capsys.readouterr().out.startswith("할 일 없음")
+    # through wiki-agent load: the loader prints a header line before the page
+    agent = _exe(tmp_path / "wa", f"#!/usr/bin/env bash\n[ \"$1\" = load ] || exit 9\necho '===== '\"$2\"' ====='\ncat {str(f)!r}\n")
+    assert board.main(["my-brief", "--node", "beta", "--wiki-agent-bin", str(agent)]) == 0
+    assert capsys.readouterr().out.startswith("## beta\n")
