@@ -29,7 +29,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 from telegram.ext import Application
 
@@ -41,7 +41,7 @@ _DEDUP_WINDOW_SECONDS = 300
 _SENT_RETENTION_SECONDS = 7 * 24 * 60 * 60
 
 
-def mirror_dirs_from(settings, *own_dirs: Path) -> List[Path]:
+def mirror_dirs_from(settings: Any, *own_dirs: Path) -> List[Path]:
     """Parse ``push_mirror_dirs`` (``os.pathsep``/comma separated) into mirror spool dirs.
 
     A mirror equal to one of ``own_dirs`` (the consumed spool, or the dir this
@@ -156,7 +156,7 @@ def fan_out_pending(spool_dir: Path, mirror_dirs: List[Path]) -> set:
 class PushNotifier:
     """Polls a spool directory and delivers queued notifications to the owner chat."""
 
-    def __init__(self, settings=None) -> None:
+    def __init__(self, settings: Any = None) -> None:
         self._config = config if settings is None else settings
         self.enabled: bool = bool(getattr(self._config, "push_enabled", False))
         # Default mirrors utils.config.push_spool_dir so the notifier is robust to a

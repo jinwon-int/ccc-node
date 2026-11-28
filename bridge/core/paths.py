@@ -74,14 +74,14 @@ def extract_path_candidates(
     candidates: List[str] = []
     seen = set()
 
-    def add_candidate(raw: str):
+    def add_candidate(raw: str) -> None:
         raw = raw.strip()
         if not raw or raw in seen:
             return
         seen.add(raw)
         candidates.append(raw)
 
-    def walk(value: Any, parent_key: str = ""):
+    def walk(value: Any, parent_key: str = "") -> None:
         if isinstance(value, dict):
             for key, item in value.items():
                 key_lower = key.lower()

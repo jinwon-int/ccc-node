@@ -11,7 +11,7 @@ this file records the *why* and the measured context.
 | --- | --- | --- |
 | Branch coverage floor | `fail_under = 72` | `bridge/pyproject.toml` `[tool.coverage.report]`, applied to the CI `--cov` run in `bridge-tests` |
 | Cyclomatic complexity | `C901`, `max-complexity = 15` | root `pyproject.toml` ruff config, `python-lint` job |
-| Type checking | all of `bridge/core` + contract tests + agent-cron schedule/schema/model/repository modules | root `pyproject.toml` `[tool.mypy]`, `python-lint` job |
+| Type checking | all of `bridge/core` (`disallow_untyped_defs` with a shrinking baseline, #2959) + contract tests + agent-cron schedule/schema/model/repository modules | root `pyproject.toml` `[tool.mypy]`, `python-lint` job |
 
 ## Coverage
 
@@ -83,14 +83,20 @@ is under the threshold and carries no marker.
 
 ## Mypy scope
 
-All `bridge/core` modules and the typed agent-cron domain modules are checked. The `TelegramBot` mixin modules
-(`bot_access`, `bot_commands`, `bot_delivery`, `bot_lifecycle`, `bot_status`,
-`bot_voice`, `project_chat_history`) reference attributes provided by the
-composing class, which mypy cannot see until the typed-composition/AppContext
-refactor lands; **only** `attr-defined` is disabled for **only** those modules,
-via `[[tool.mypy.overrides]]` in the root `pyproject.toml` — any change to
-that list is review-visible in config. Every other error class gates those
-modules, and all other core modules get full checking.
+All `bridge/core` modules and the typed agent-cron domain modules are checked
+with every error class enabled. The `TelegramBot` mixin modules used to have
+`attr-defined` disabled; the last of those overrides was removed in #754
+(the mixins now declare the composing class's attributes through typed ports).
+
+Since #2959 every `bridge/core` module must annotate every function
+(`disallow_untyped_defs`, via the `core.*` override). mypy skips the body of an
+unannotated function, so without this an untyped core helper passed CI
+unchecked. The modules that still carry unannotated functions are listed in a
+second `[[tool.mypy.overrides]]` as the ratchet baseline (25 modules, 240
+errors at introduction; 250 in 31 before the stage-1 fixes). A new or
+already-clean core module is enforced immediately. Remove a module from the
+baseline once it is clean; never add one — any change to that list is
+review-visible in config.
 
 ## Test time and flakiness baseline
 

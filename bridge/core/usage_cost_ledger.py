@@ -22,7 +22,7 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, List
+from typing import Any, Callable, Iterator, List
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ _TAIL_BLOCK_BYTES = 65536
 _WINDOW_EDGE_TOLERANCE_ROWS = 32
 
 
-def _iter_lines_newest_first(path: Path):
+def _iter_lines_newest_first(path: Path) -> Iterator[bytes]:
     """Yield the file's non-empty lines from the end backwards, as bytes.
 
     ``aggregate`` only ever wants a trailing time window, but the ledger is

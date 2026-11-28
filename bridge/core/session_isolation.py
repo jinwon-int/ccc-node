@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import functools
 import logging
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +54,7 @@ def apply_subprocess_session_isolation() -> bool:
         return False  # already patched
 
     @functools.wraps(original)
-    async def open_process(*args, **kwargs):
+    async def open_process(*args: Any, **kwargs: Any) -> Any:
         # Only set a default; never override an explicit caller choice.
         kwargs.setdefault("start_new_session", True)
         return await original(*args, **kwargs)
