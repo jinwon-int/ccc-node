@@ -484,3 +484,49 @@ def test_render_schedule_sections(tmp_path):
     assert "| alpha | check-old | 11-25 11:00 | 구분 불가 |" in jobs and "check-done" not in jobs
     assert page.index("## 예약 점검") < page.index("## 최근 7일 닫힌 이슈")
     assert "## 예약 점검" not in board.render({k: v for k, v in snap.items() if k != "schedules"}, "DOC-77")
+
+
+# ---------------------------------------------------------------- briefs (#2955)
+
+def test_briefs_match_the_board_and_carry_no_bodies(tmp_path):
+    snap = fixture_snapshot(tmp_path)
+    snap["schedules"] = board.collect_schedules(["alpha"], ssh_bin=str(_fake_runner(tmp_path, "ssh3")))
+    gen = board._kst(snap["generated_at"])
+    briefs = board.build_briefs(snap)
+    # the same per-node counts the board's node table shows, for the buckets a brief lists
+    want: dict = {}
+    for item in board._classified_issues(snap, gen.date(), gen):
+        if item["_bucket"] in ("node", "refresh", "overdue", "owner"):
+            want.setdefault(board.owner_node(item), {}).setdefault(item["_bucket"], 0)
+            want[board.owner_node(item)][item["_bucket"]] += 1
+    got = {n: {k: len(v) for k, v in s.items() if k in ("node", "refresh", "overdue", "owner")} for n, s in briefs.items()}
+    assert {n: c for n, c in got.items() if c} == want
+    assert briefs["alpha"]["owner"][0]["number"] == 1
+    assert "due" not in briefs.get("beta", {})  # #2 is due 11-29; the snapshot is 11-27
+    assert len(briefs[""]["overdue"]) == 1  # #3 has no node: in no brief, reported as unassigned
+    assert [i["name"] for i in briefs["alpha"]["schedule_trouble"]] == ["check-1", "check-fail", "check-old"]
+    assert [(i["name"], k) for i, k in briefs["alpha"]["schedule_closed"]] == [("old-shot.timer", ("beta-repo", 21))]
+    page = board.render_brief("alpha", briefs["alpha"], gen)
+    assert page.startswith("# 배차 — alpha (2026-11-27)") and "merge ok?" in page
+    assert BODY not in page and "Outside report title" not in page and "forged" not in page
+    assert "## 오너 차례로 남긴 것 (1건)" in page and "## 닫힌 이슈에 남은 예약 (1건)" in page
+    assert "| check-fail | 11-25 10:00 | 실패(종료 3) |" in page and "check-done" not in page
+    assert "이 지시문은 승인이 아니다" in page and page.count("\n- ") == len(board.BRIEF_RULES)
+    later = board.build_briefs(snap, today=date(2026, 11, 29))
+    assert [i["number"] for i in later["beta"]["due"]] == [2]
+
+
+def test_briefs_cli_writes_one_file_per_named_node(tmp_path, capsys):
+    snap = fixture_snapshot(tmp_path)
+    snap["items"].append({**next(i for i in snap["items"] if i.get("number") == 1), "number": 31,
+                          "status": {"waiting": "node", "node": "Bad Name", "due": "", "next": "x"}})
+    path = tmp_path / "snap.json"
+    path.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+    out = tmp_path / "briefs"
+    assert board.main(["briefs", "--snapshot", str(path), "--out-dir", str(out)]) == 0
+    res = json.loads(capsys.readouterr().out)
+    assert sorted(res["briefs"]) == ["alpha"] and res["briefs"]["alpha"] == {"owner": 1} and res["unassigned"] == 1
+    assert sorted(p.name for p in out.iterdir()) == ["alpha.md"]  # no file for the unsafe name or for ""
+    out2 = tmp_path / "briefs2"
+    assert board.main(["briefs", "--snapshot", str(path), "--out-dir", str(out2), "--nodes", "beta"]) == 0
+    assert list(out2.iterdir()) == [] and json.loads(capsys.readouterr().out)["briefs"] == {}
