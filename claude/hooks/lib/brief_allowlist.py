@@ -30,7 +30,9 @@ Everything else is denied: Read/Grep/Glob (the brief arrives on stdin; the run
 needs no local file), Write/Edit, every other tool, ``git``, ``ssh``,
 ``systemctl``, ``rm`` … Unreadable input is denied too (fail closed). A denial
 prints the Claude Code PreToolUse decision JSON; an allowed call prints
-nothing. The hook always exits 0.
+nothing. The hook always exits 0. With ``CCC_BRIEF_GUARD_LOG`` set it appends
+one line per decision — time, tool, allow/deny, refusal reason — and never the
+command or its arguments.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ import os
 import re
 import shlex
 import sys
+import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -191,7 +194,9 @@ def check_bash(command: str) -> str:
         return _gh(argv)
     if argv[0] == "python3":
         return _python(argv)
-    return f"{argv[0]!r} is not on the brief-run allow-list"
+    if "=" in argv[0]:
+        return "an environment assignment before the command is not allowed"
+    return f"{Path(argv[0]).name[:40]!r} is not on the brief-run allow-list"
 
 
 def decide(event: dict) -> str:
@@ -218,13 +223,32 @@ def _mark_seen() -> None:
             pass
 
 
+def _log(tool: object, reason: str) -> None:
+    """One body-free line per decision for the pilot's numbers: time, tool,
+    allow/deny and the refusal reason. Never the command or its arguments."""
+    path = os.environ.get("CCC_BRIEF_GUARD_LOG") or ""
+    if not path.startswith("/"):
+        return
+    row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "tool": str(tool or "")[:40],
+           "decision": "deny" if reason else "allow", "reason": reason[:120]}
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 def main() -> int:
     _mark_seen()
+    tool: object = ""
     try:
         event = json.loads(sys.stdin.read() or "")
+        tool = event.get("tool_name") if isinstance(event, dict) else ""
         reason = decide(event) if isinstance(event, dict) else "event is not an object"
     except (ValueError, TypeError):
         reason = "unreadable hook input"
+    _log(tool, reason)
     if reason:
         json.dump({"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny",

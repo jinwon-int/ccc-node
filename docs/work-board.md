@@ -236,9 +236,19 @@ observed as unguarded (exit 3). It honours the autonomy switches
 cannot edit an existing comment, it leaves new markers with
 `ccc_issue_status.py set`.
 
-Checked with a real headless run on a node whose settings allow all shell
-commands (2026-11-29): `echo` denied, `gh issue view` ran, `gh api` denied.
-That single run cost about 0.75 USD, most of it session-start context.
+The run is isolated from the node: it loads no user, project or local
+settings (`--setting-sources ""`), no MCP servers (`--strict-mcp-config`), and
+starts in an empty folder, so a repository's hooks, `env` block or `.mcp.json`
+and the node's session-start memory injection do not reach it. The node's
+audit hooks are not loaded either, so the allow-list hook keeps its own
+decision log — time, tool, allow/deny and the refusal reason, never the
+command — in `<state>/board-brief/guard-YYYYMM.jsonl`.
+
+Checked with real headless runs on a node whose settings allow all shell
+commands (2026-11-29): `echo` denied, `gh issue view` ran, `gh api` denied,
+with and without the isolation. Isolation cut the first-call context from
+42.7k to 19.2k tokens and the cost of that three-command test from about 0.75
+to 0.34 USD.
 
 agent-cron has no per-task token budget; the limits are one run a day and the
 wall-clock `--timeout-sec`. Measure token use afterwards from the node's daily

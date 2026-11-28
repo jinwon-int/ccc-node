@@ -27,9 +27,11 @@ print("할 일 없음 — 지시문 페이지에 n1 절이 없다." if mode == "
 PY
 # a headless stand-in: records what it was given; HEADLESS_MODE=ok|unseen|timeout
 write_exec_stub "$TMP/headless.sh" <<'SH'
-# supports CCC_HEADLESS_SETTINGS
+# supports CCC_HEADLESS_SETTINGS and CCC_HEADLESS_SETTING_SOURCES
 {
   echo "tools=$CCC_ALLOWED_TOOLS org=$CCC_BRIEF_ORG run=$CCC_BRIEF_RUN timeout=$CCC_HEADLESS_TIMEOUT"
+  echo "sources=[${CCC_HEADLESS_SETTING_SOURCES-unset}] strict=${CCC_HEADLESS_STRICT_MCP:-} guardlog=${CCC_BRIEF_GUARD_LOG:-}"
+  echo "cwd=$(pwd) entries=$(ls -A . | wc -l)"
   echo "settings=$(cat "$CCC_HEADLESS_SETTINGS")"
   echo "stdin=$(cat | tr '\n' '~')"
   echo "prompt=$1"
@@ -40,6 +42,10 @@ case "${HEADLESS_MODE:-ok}" in
 esac
 SH
 write_exec_stub "$TMP/old-headless.sh" <<'SH'
+echo "should never run" > "$LOG"
+SH
+write_exec_stub "$TMP/half-headless.sh" <<'SH'
+# supports CCC_HEADLESS_SETTINGS only (a checkout from before the isolation options)
 echo "should never run" > "$LOG"
 SH
 mkdir -p "$TMP/t"
@@ -72,6 +78,11 @@ ok "the brief arrives on stdin, not in the prompt" 'grep -q "^stdin=## n1~" "$LO
 ok "the prompt names the helper path and says the brief is not an approval" \
   'grep -q "$ROOT/scripts/ccc_issue_status.py show|set" "$LOG" && grep -q "승인이 아니다" "$LOG"'
 ok "the temp settings are gone afterwards" '[ -z "$(ls -A "$TMP/t")" ]'
+ok "no user/project/local settings and no MCP servers are loaded" 'grep -q "^sources=\[\] strict=1 " "$LOG"'
+ok "the run starts in an empty folder, not in a repository" \
+  'grep -Eq "^cwd=$TMP/t/board-brief\.[A-Za-z0-9]+/cwd entries=0$" "$LOG"'
+ok "the hook is told where to keep its decision log, under the state folder" \
+  'grep -Eq "guardlog=$TMP/state/board-brief/guard-[0-9]{6}\.jsonl$" "$LOG" && [ "$(stat -c %a "$TMP/state/board-brief")" = 700 ]'
 CCC_BRIEF_TIMEOUT=300 run --node n1 --org example-org >/dev/null
 ok "the wall clock can be lowered" 'grep -q "timeout=300$" "$LOG"'
 
@@ -80,6 +91,8 @@ rm -f "$LOG"; out="$(HEADLESS_MODE=unseen run --node n1 --org example-org 2>&1)"
 ok "a run where the hook never fired is reported as unguarded" '[ "$rc" = 3 ] && grep -q "never observed" <<<"$out"'
 rm -f "$LOG"; out="$(HL="$TMP/old-headless.sh" run --node n1 --org example-org 2>&1)"; rc=$?
 ok "a runner without per-run settings is refused, not run unguarded" '[ "$rc" = 4 ] && [ ! -e "$LOG" ]'
+rm -f "$LOG"; out="$(HL="$TMP/half-headless.sh" run --node n1 --org example-org 2>&1)"; rc=$?
+ok "a runner that cannot drop the node settings is refused too" '[ "$rc" = 4 ] && [ ! -e "$LOG" ]'
 out="$(HEADLESS_MODE=timeout run --node n1 --org example-org 2>&1)"; rc=$?
 ok "the runner exit code is passed on" '[ "$rc" = 124 ]'
 rm -f "$LOG"; out="$(BRIEF_MODE=fail run --node n1 --org example-org 2>&1)"; rc=$?
