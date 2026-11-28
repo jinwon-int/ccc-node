@@ -55,21 +55,31 @@ except ImportError:
 # YAML-safe SKILL.md description lines (#2032): same install convention —
 # setup.sh installs bridge/utils/skill_frontmatter.py as
 # ~/.claude/hooks/ccc_skill_frontmatter.py; the repository tree loads the
-# canonical file under the same module name.
-try:
-    import ccc_skill_frontmatter
-except ImportError:
-    import importlib.util
+# canonical file under the same module name. Loaded on first use (#2960): the
+# module imports PyYAML (~30 ms), and the PostToolUse(Skill) curator bump that
+# loads this file on every skill call never touches a frontmatter helper.
+_SKILL_FM_MODULE: Any = None
 
-    _SKILL_FM_SPEC = importlib.util.spec_from_file_location(
-        "ccc_skill_frontmatter",
-        Path(__file__).resolve().parents[3] / "bridge/utils/skill_frontmatter.py",
-    )
-    if _SKILL_FM_SPEC is None or _SKILL_FM_SPEC.loader is None:
-        raise RuntimeError("skill_frontmatter_unavailable") from None
-    ccc_skill_frontmatter = importlib.util.module_from_spec(_SKILL_FM_SPEC)
-    sys.modules["ccc_skill_frontmatter"] = ccc_skill_frontmatter
-    _SKILL_FM_SPEC.loader.exec_module(ccc_skill_frontmatter)
+
+def _skill_frontmatter() -> Any:
+    global _SKILL_FM_MODULE
+    if _SKILL_FM_MODULE is None:
+        try:
+            import ccc_skill_frontmatter as module
+        except ImportError:
+            import importlib.util
+
+            spec = importlib.util.spec_from_file_location(
+                "ccc_skill_frontmatter",
+                Path(__file__).resolve().parents[3] / "bridge/utils/skill_frontmatter.py",
+            )
+            if spec is None or spec.loader is None:
+                raise RuntimeError("skill_frontmatter_unavailable") from None
+            module = importlib.util.module_from_spec(spec)
+            sys.modules["ccc_skill_frontmatter"] = module
+            spec.loader.exec_module(module)
+        _SKILL_FM_MODULE = module
+    return _SKILL_FM_MODULE
 
 
 _NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -3092,7 +3102,7 @@ def _validate_skill_md_structure(name: str, payload: bytes) -> str:
         if line.startswith("name:")
     ]
     descriptions = [
-        ccc_skill_frontmatter.unquote_scalar(line.split(":", 1)[1])
+        _skill_frontmatter().unquote_scalar(line.split(":", 1)[1])
         for line in frontmatter
         if line.startswith("description:")
     ]
@@ -3111,7 +3121,7 @@ def _skill_md_description(payload: bytes) -> str | None:
         return None
     for line in lines[1:closing]:
         if line.startswith("description:"):
-            return ccc_skill_frontmatter.unquote_scalar(line.split(":", 1)[1])
+            return _skill_frontmatter().unquote_scalar(line.split(":", 1)[1])
     return None
 
 
@@ -3127,7 +3137,7 @@ def _yaml_safe_skill_md(payload: bytes) -> bytes:
     except UnicodeDecodeError:
         return payload
     try:
-        return ccc_skill_frontmatter.normalize_skill_md(text).encode("utf-8")
+        return _skill_frontmatter().normalize_skill_md(text).encode("utf-8")
     except ValueError:
         raise ContractError("incremental_description_yaml_unsafe") from None
 

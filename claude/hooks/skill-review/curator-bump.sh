@@ -9,10 +9,27 @@
 # ledger — which is precisely the distinction the retirement audit (#1648)
 # depends on. Each silent exit now leaves one bounded line behind. The
 # foreground contract is unchanged: still never blocks, still always exit 0.
+#
+# #2960: "never delays" was not true. A PostToolUse hook is synchronous, and
+# the python bump (interpreter start, curator.py compile, ownership imports)
+# held every Skill call for ~240 ms while the bump itself takes ~6 ms. The
+# hook now reads its payload and returns; the bump runs in a detached
+# background job with stdio on /dev/null (an inherited pipe would make the
+# caller wait for it anyway). Every degraded line below is still written, by
+# that job, in the same format. curator.py goes through curator_run.py, which
+# imports it from cached bytecode instead of recompiling it on every call.
+# Back-to-back skill calls now overlap their bumps, so the detached bump waits
+# up to BUMP_LOCK_WAIT_SECONDS for the curator lock (--lock-wait) instead of
+# degrading to bump_lock_busy at once; waiting no longer delays the caller.
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CURATOR="$HERE/curator.py"
+RUNNER="$HERE/curator_run.py"
+# Upper bound for one background bump; the hook's own settings timeout no
+# longer applies once the job is detached.
+BUMP_TIMEOUT_SECONDS=10
+BUMP_LOCK_WAIT_SECONDS=2
 STATE_DIR="${CCC_CLAUDE_DIR:-$HOME/.claude}/state/skill-usage"
 DEGRADED_LOG="$STATE_DIR/degraded.log"
 MAX_DEGRADED_BYTES=$((256 * 1024))
@@ -47,29 +64,46 @@ note_degraded() { # note_degraded <reason> [skill_name]
   return 0
 }
 
+bump_main() { # runs detached; every outcome is a degraded line or a recorded bump
+  command -v jq >/dev/null 2>&1 || { note_degraded "wrapper:jq_missing"; return 0; }
+  command -v python3 >/dev/null 2>&1 || { note_degraded "wrapper:python3_missing"; return 0; }
+  [ -f "$CURATOR" ] || { note_degraded "wrapper:curator_missing"; return 0; }
+
+  local name out reason entry
+  name="$(printf '%s' "$payload" | jq -r '.tool_input.skill // empty' 2>/dev/null)" \
+    || { note_degraded "wrapper:payload_unparsable"; return 0; }
+  [ -n "$name" ] || { note_degraded "wrapper:skill_name_absent"; return 0; }
+
+  # The launcher reuses curator.py's cached bytecode; a tree that predates it
+  # (partial install) still runs curator.py directly.
+  entry="$CURATOR"
+  [ -f "$RUNNER" ] && entry="$RUNNER"
+  if command -v timeout >/dev/null 2>&1; then
+    out="$(timeout "$BUMP_TIMEOUT_SECONDS" python3 "$entry" bump --event use --name "$name" --lock-wait "$BUMP_LOCK_WAIT_SECONDS" 2>/dev/null)" || {
+      note_degraded "wrapper:curator_nonzero" "$name"
+      return 0
+    }
+  else
+    out="$(python3 "$entry" bump --event use --name "$name" --lock-wait "$BUMP_LOCK_WAIT_SECONDS" 2>/dev/null)" || {
+      note_degraded "wrapper:curator_nonzero" "$name"
+      return 0
+    }
+  fi
+  # curator is fail-open: a non-recording bump still exits 0 and says so.
+  case "$out" in
+    *'"recorded": true'*) : ;;
+    *)
+      reason="$(printf '%s' "$out" | jq -r '.reason // "unreported"' 2>/dev/null)" || reason="unreported"
+      note_degraded "curator:${reason}" "$name"
+      ;;
+  esac
+  return 0
+}
+
 payload="$(cat 2>/dev/null)" || exit 0
 # An empty payload is the hook being invoked outside a tool call, not a
 # failure — the only silent exit that stays silent.
 [ -n "$payload" ] || exit 0
 
-command -v jq >/dev/null 2>&1 || { note_degraded "wrapper:jq_missing"; exit 0; }
-command -v python3 >/dev/null 2>&1 || { note_degraded "wrapper:python3_missing"; exit 0; }
-[ -f "$CURATOR" ] || { note_degraded "wrapper:curator_missing"; exit 0; }
-
-name="$(printf '%s' "$payload" | jq -r '.tool_input.skill // empty' 2>/dev/null)" \
-  || { note_degraded "wrapper:payload_unparsable"; exit 0; }
-[ -n "$name" ] || { note_degraded "wrapper:skill_name_absent"; exit 0; }
-
-out="$(python3 "$CURATOR" bump --event use --name "$name" 2>/dev/null)" || {
-  note_degraded "wrapper:curator_nonzero" "$name"
-  exit 0
-}
-# curator is fail-open: a non-recording bump still exits 0 and says so.
-case "$out" in
-  *'"recorded": true'*) : ;;
-  *)
-    reason="$(printf '%s' "$out" | jq -r '.reason // "unreported"' 2>/dev/null)" || reason="unreported"
-    note_degraded "curator:${reason}" "$name"
-    ;;
-esac
+( bump_main ) </dev/null >/dev/null 2>&1 &
 exit 0

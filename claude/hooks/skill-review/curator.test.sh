@@ -698,5 +698,53 @@ rc=$?
 ok "decision table: use since the mark restarts the recheck; no evidence holds" '[ "$rc" = 0 ]'
 rm -rf "$A_TMP"
 
+# --- #2960: bump --lock-wait retries a busy lock instead of degrading ----------
+# The detached PostToolUse(Skill) bump passes --lock-wait; without it a bump
+# still gives up at once (11e above). Isolated dirs keep the counts above.
+LW_TMP="$(mktemp -d)"; LW_STATE="$LW_TMP/state"; LW_SKILLS="$LW_TMP/skills"
+mkdir -m 700 "$LW_STATE" "$LW_SKILLS" "$LW_SKILLS/lw"
+printf -- '---\nname: lw\ndescription: A sufficiently detailed recurring workflow for lock-wait tests.\n---\n\n# lw\n' > "$LW_SKILLS/lw/SKILL.md"
+chmod 600 "$LW_SKILLS/lw/SKILL.md"
+lw() { python3 "$TOOL" --provider claude --skills-dir "$LW_SKILLS" --state-dir "$LW_STATE" "$@"; }
+lw bump --event use --name lw >/dev/null # creates the lock file and the record
+python3 - "$LW_STATE" <<'PY' &
+import fcntl, os, sys, time
+fd = os.open(os.path.join(sys.argv[1], ".skill-autosave-ownership.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+time.sleep(1.5)
+PY
+lw_pid=$!
+sleep 0.5
+out="$(lw bump --event use --name lw)"
+ok "lock-wait: default bump still degrades at once behind a held lock" \
+  'jq -e ".recorded == false and .reason == \"contract:bump_lock_busy\"" >/dev/null <<<"$out"'
+out="$(lw bump --event use --name lw --lock-wait 4)"
+ok "lock-wait: --lock-wait 4 records once the holder releases" 'jq -e ".recorded == true" >/dev/null <<<"$out"'
+wait "$lw_pid" 2>/dev/null
+out="$(lw status lw)"
+ok "lock-wait: exactly the two recorded bumps counted" 'jq -e ".skills[0].telemetry.use_count == 2" >/dev/null <<<"$out"'
+python3 - "$LW_STATE" <<'PY' &
+import fcntl, os, sys, time
+fd = os.open(os.path.join(sys.argv[1], ".skill-autosave-ownership.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+time.sleep(3)
+PY
+lw_pid=$!
+sleep 0.5
+start="$(date +%s%N)"
+out="$(lw bump --event use --name lw --lock-wait 0.5)"
+# shellcheck disable=SC2034  # lw_ms is read via eval inside ok()
+lw_ms=$(( ($(date +%s%N) - start) / 1000000 ))
+ok "lock-wait: a holder past the wait still degrades, bounded by the wait" \
+  'jq -e ".recorded == false and .reason == \"contract:bump_lock_busy\"" >/dev/null <<<"$out" && [ "$lw_ms" -lt 2000 ]'
+wait "$lw_pid" 2>/dev/null
+for bad in -1 6 nan inf abc; do
+  rc=0
+  # shellcheck disable=SC2034  # rc is read via eval inside ok()
+  lw bump --event use --name lw --lock-wait "$bad" >/dev/null 2>&1 || rc=$?
+  ok "lock-wait: rejects --lock-wait $bad" '[ "$rc" -ne 0 ]'
+done
+rm -rf "$LW_TMP"
+
 echo "PASS=$pass FAIL=$fail"
 [ "$fail" -eq 0 ]

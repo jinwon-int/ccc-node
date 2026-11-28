@@ -53,6 +53,7 @@ import re
 import shutil
 import stat
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 import uuid
@@ -2024,11 +2025,21 @@ class _BumpLock:
     A bump must never stall a foreground skill call behind curator work
     (a mutating run holds the lock for the whole backup). If the lock is
     busy the bump degrades instead of waiting.
+
+    ``wait_seconds`` (#2960) retries the non-blocking acquire for at most that
+    long before degrading. Only a caller that is already off the foreground
+    path passes it: the PostToolUse(Skill) hook runs the bump detached, and
+    back-to-back skill calls then overlap their bumps, which lost about one
+    use count in four to ``bump_lock_busy`` with no wait. The default 0 keeps
+    the historical give-up-at-once behavior.
     """
 
-    def __init__(self, context):
+    _RETRY_INTERVAL_SECONDS = 0.025
+
+    def __init__(self, context, wait_seconds: float = 0.0):
         self.context = context
         self.descriptor: int | None = None
+        self.wait_seconds = max(0.0, wait_seconds)
 
     def __enter__(self) -> "_BumpLock":
         ownership._prepare_state(self.context)
@@ -2041,10 +2052,15 @@ class _BumpLock:
             raise ContractError("unsafe_ownership_lock") from None
         except OSError:
             raise ContractError("bump_lock_busy") from None
-        try:
-            acquired = ccc_secure_fs.acquire_flock(self.descriptor, blocking=False)
-        except OSError:
-            acquired = False
+        deadline = time.monotonic() + self.wait_seconds
+        while True:
+            try:
+                acquired = ccc_secure_fs.acquire_flock(self.descriptor, blocking=False)
+            except OSError:
+                acquired = False
+            if acquired or time.monotonic() >= deadline:
+                break
+            time.sleep(self._RETRY_INTERVAL_SECONDS)
         if not acquired:
             os.close(self.descriptor)
             self.descriptor = None
@@ -2081,7 +2097,7 @@ def _degrade_reason(error: Exception) -> str:
     return f"os:{name}"
 
 
-def _command_bump(context, name: str, event: str) -> dict[str, Any]:
+def _command_bump(context, name: str, event: str, lock_wait: float = 0.0) -> dict[str, Any]:
     """Fail-open telemetry increment; never blocks the foreground caller."""
     try:
         ownership._validate_name(name)
@@ -2090,7 +2106,7 @@ def _command_bump(context, name: str, event: str) -> dict[str, Any]:
         if ownership._lstat(context.skills_dir / name / "SKILL.md") is None:
             raise ContractError("skill_missing")
         now = _now()
-        with _BumpLock(context):
+        with _BumpLock(context, wait_seconds=lock_wait):
             usage = _load_usage(context, strict=False)
             key = _record_key(context, name)
             record = usage["records"].get(key)
@@ -2224,6 +2240,20 @@ def _command_list_backups(context) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+_MAX_LOCK_WAIT_SECONDS = 5.0
+
+
+def _lock_wait_seconds(raw: str) -> float:
+    """``--lock-wait``: a finite number of seconds in [0, 5]."""
+    try:
+        value = float(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError("lock wait must be a number of seconds") from None
+    if not 0.0 <= value <= _MAX_LOCK_WAIT_SECONDS:
+        raise argparse.ArgumentTypeError(f"lock wait must be between 0 and {_MAX_LOCK_WAIT_SECONDS:g} seconds")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=["claude", "codex"], default=None)
@@ -2258,6 +2288,8 @@ def _parser() -> argparse.ArgumentParser:
     bump_parser = subparsers.add_parser("bump")
     bump_parser.add_argument("--event", choices=sorted(_EVENTS), required=True)
     bump_parser.add_argument("--name", required=True)
+    # Seconds to retry a busy lock before degrading (#2960); detached callers only.
+    bump_parser.add_argument("--lock-wait", type=_lock_wait_seconds, default=0.0)
     return parser
 
 
@@ -2274,7 +2306,7 @@ def _dispatch(context, args) -> dict[str, Any]:
         "backup": lambda: _command_backup(context, args.reason, args.dry_run),
         "rollback": lambda: _command_rollback(context, args.backup_id, args.dry_run),
         "list-backups": lambda: _command_list_backups(context),
-        "bump": lambda: _command_bump(context, args.name, args.event),
+        "bump": lambda: _command_bump(context, args.name, args.event, args.lock_wait),
     }
     return handlers[args.command]()
 
