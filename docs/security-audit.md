@@ -90,7 +90,8 @@ changes, and rotate the agent OAuth/API tokens.
   changes since the previous session.
 - **PostToolUse** (`Bash|Write|Edit|MultiEdit`) — compares the mtimes of
   `~/.claude/settings.json`, `settings.local.json`, `~/.claude.json` and
-  `~/.codex/config.toml` in shell (≈0.03 s); only when one moved does it
+  `~/.codex/config.toml` in shell with a single `stat` (≈9 ms on a VPS,
+  ≈50 ms on Termux; #2960); only when one moved does it
   recompute the fingerprint (endpoint `scheme://host`, MCP name → command
   basename/host) and warn about additions/removals once.
 
