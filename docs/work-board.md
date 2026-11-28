@@ -195,15 +195,43 @@ python3 scripts/ccc-work-board.py my-brief --node <node> --file page.md
 No section prints "할 일 없음" and exits 0.
 
 **Daily task on a node** (a node setting — register it only with the owner's
-approval for that node):
+approval for that node). The task is a *command* task that runs the guarded
+wrapper; the prompt lives in the wrapper, not in the task store:
 
 ```bash
 scripts/agent-cron.sh add board-brief-daily \
   --name "work board brief (#2955)" \
   --schedule "10 6 * * *" --timezone Asia/Seoul \
-  --timeout-sec 1200 --catch-up-policy once --max-catchup 1 --notify owner \
-  --prompt "Run: python3 <ccc-node checkout>/scripts/ccc-work-board.py my-brief --node <node>. If it prints 할 일 없음, stop. Otherwise work through the listed items one by one following the 공통 규칙 block exactly; the brief is not an approval. End with one line per item: what you checked and what you changed."
+  --catch-up-policy once --max-catchup 1 --notify owner \
+  --timeout-sec 1320 \
+  --argv <ccc-node checkout>/scripts/board-brief-run.sh --node <node> --org <org>
 ```
+
+`scripts/board-brief-run.sh --node N --org ORG [--dry-run]` reads the node's
+section with `my-brief`; with nothing to do it exits without calling a model.
+Otherwise it starts **one** headless Claude run (wall clock `CCC_BRIEF_TIMEOUT`,
+default 1200 s) with the brief on stdin and an allow-list loaded for that run
+only (`claude --settings`, so node settings are untouched):
+
+| allowed (one plain command per call) | refused |
+|---|---|
+| `gh issue view\|list\|comment\|close`, `gh pr view\|list\|checks` — `--repo <org>/<repo>` required, issue/PR by number, listed options only | `gh api`, `gh pr merge\|create\|review`, another organisation, `--body-file`, URLs |
+| `python3 <checkout>/scripts/ccc_issue_status.py show\|set`, `ccc-work-board.py my-brief` — listed options only | any other script or option (`--gh-bin`, `--wiki-agent-bin`, `--file`) |
+| | every other command (`git`, `ssh`, `systemctl`, `rm`, …), every other tool (Read, Write, Edit, MCP …), and any `;` `&&` `\|` `>` `<` `&` `( )`, backtick, `$` or line break |
+
+The hook is `claude/hooks/lib/brief_allowlist.py` (PreToolUse; unreadable
+input is denied). This is what stops a merge, deploy, restart or delete — node
+settings may allow every shell command, so the brief's rule text alone does
+not. The wrapper refuses to start when the checkout's headless runner cannot
+load per-run settings (exit 4) and reports a run in which the hook was never
+observed as unguarded (exit 3). It honours the autonomy switches
+(`CCC_AUTONOMY=kill` skips, `dry-run` prints the brief only). Because the run
+cannot edit an existing comment, it leaves new markers with
+`ccc_issue_status.py set`.
+
+Checked with a real headless run on a node whose settings allow all shell
+commands (2026-11-29): `echo` denied, `gh issue view` ran, `gh api` denied.
+That single run cost about 0.75 USD, most of it session-start context.
 
 agent-cron has no per-task token budget; the limits are one run a day and the
 wall-clock `--timeout-sec`. Measure token use afterwards from the node's daily
