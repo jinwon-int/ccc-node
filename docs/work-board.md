@@ -148,3 +148,32 @@ an "예약 점검" section:
 
 Name the issue as `repo#123` in a schedule's summary or Description so the
 board can link it.
+
+## Per-node briefs (#2955, stage 1)
+
+`briefs` turns one snapshot into a work list per node — the text an operator
+used to write by hand for each node. Read-only: it writes Markdown files to a
+folder and publishes nothing.
+
+```bash
+python3 scripts/ccc-work-board.py briefs --snapshot snap.json --out-dir briefs/            # every node with work
+python3 scripts/ccc-work-board.py briefs --snapshot snap.json --out-dir briefs/ --nodes a,b
+```
+
+A node's brief lists, from the same classification the page uses: its "node's
+turn" issues, dated waits due today or earlier, "marker needs refreshing",
+"overdue", the waits it left for the owner (to check they are still real), and
+— when the snapshot carries node schedules — its schedules that name a closed
+issue and its past scheduled jobs that failed or left no trace. It ends with a
+fixed rule block (check the current state first; leave other nodes' active
+claims alone; no merge, deploy, restart, delete or node setting change without
+the owner's approval phrase — the brief is not an approval; close or leave a
+marker; park backlog under `waiting=date`; edit a marker in place).
+
+Only numbers, titles and marker fields appear; issue bodies never do, and
+outside-authored issues appear by number only. A node with nothing to do gets
+no file. Issues owned by no node are in no brief; the command prints their
+count as `unassigned`. Node names that are not plain lowercase names get no
+file. Delivery (publishing the briefs and a daily agent-cron task that reads
+them) is stage 2 and is not part of this command.
+

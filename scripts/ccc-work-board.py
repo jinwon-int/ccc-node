@@ -588,6 +588,21 @@ _SOURCE_TITLE = {"systemd": "타이머", "systemd-user": "타이머(사용자)",
                  "agent-cron": "agent-cron"}
 
 
+def _past_jobs(items: list, gen: datetime) -> tuple:
+    """Scheduled jobs more than an hour past: (finished with EXIT=0, the rest).
+
+    The rest is a failed job, one that left no trace, or a row from an older
+    collector that could not tell."""
+    past = [i for i in items if i.get("source") == "detached-job"
+            and (_sched_at(i.get("next_at") or "") or gen) < gen - timedelta(hours=1)]
+    return [i for i in past if i.get("result") == "0"], [i for i in past if i.get("result") != "0"]
+
+
+def _job_state(item: dict) -> str:
+    result = item.get("result")
+    return "구분 불가" if result is None else ("실행 흔적 없음" if result == "" else f"실패(종료 {result})")
+
+
 def _render_schedules(out: list, schedules: Optional[dict], issues: list, closed: Optional[list],
                       gen: datetime) -> None:
     if not schedules:  # stage 3 not wired on this hub, or an older snapshot
@@ -606,10 +621,7 @@ def _render_schedules(out: list, schedules: Optional[dict], issues: list, closed
         c = Counter(i.get("source") for i in items)
         timers = c["systemd"] + c["systemd-user"]
         transient = sum(1 for i in items if i.get("source", "").startswith("systemd") and i.get("persistent") is False)
-        past = [i for i in items if i.get("source") == "detached-job"
-                and (_sched_at(i.get("next_at") or "") or gen) < gen - timedelta(hours=1)]
-        finished = [i for i in past if i.get("result") == "0"]
-        trouble = [i for i in past if i.get("result") != "0"]  # failed, no trace, or an older collector
+        finished, trouble = _past_jobs(items, gen)
         stale_jobs += [(doc.get("node"), i) for i in trouble]
         enabled_ac = sum(1 for i in items if i.get("source") == "agent-cron" and i.get("enabled"))
         state = doc.get("error") or ("일부 실패" if doc.get("errors") else "ok")
@@ -670,9 +682,7 @@ def _render_schedules(out: list, schedules: Optional[dict], issues: list, closed
     if stale_jobs:
         out += ["| 노드 | 이름 | 예정 | 상태 | 설명 |", "|---|---|---|---|---|"]
         for n, i in sorted(stale_jobs, key=lambda r: (r[0] or "", r[1].get("next_at") or "")):
-            result = i.get("result")
-            state = "구분 불가" if result is None else ("실행 흔적 없음" if result == "" else f"실패(종료 {result})")
-            out.append(f"| {_cell(n)} | {_cell(i.get('name'), 60)} | {_when(i)} | {_cell(state)} | "
+            out.append(f"| {_cell(n)} | {_cell(i.get('name'), 60)} | {_when(i)} | {_cell(_job_state(i))} | "
                        f"{_cell(i.get('summary') or '—', 80)} |")
     else:
         out.append("없음.")
@@ -694,6 +704,13 @@ def _render_howto(out: list) -> None:
     ]
 
 
+def _classified_issues(snapshot: dict, today: date, gen: datetime) -> list:
+    issues = [dict(i) for i in snapshot.get("items") or [] if i.get("kind") == "issue"]
+    for item in issues:
+        item["_bucket"] = classify(item, today, gen)
+    return issues
+
+
 def render(snapshot: dict, doc_id: str, today: Optional[date] = None) -> str:
     if snapshot.get("schema") != SCHEMA:
         raise BoardError("snapshot schema mismatch")
@@ -703,11 +720,10 @@ def render(snapshot: dict, doc_id: str, today: Optional[date] = None) -> str:
     if gen is None:
         raise BoardError("snapshot has no generated_at")
     today = today or gen.date()
-    issues = [dict(i) for i in snapshot.get("items") or [] if i.get("kind") == "issue"]
+    issues = _classified_issues(snapshot, today, gen)
     prs = [i for i in snapshot.get("items") or [] if i.get("kind") == "pr"]
     by_bucket: dict = defaultdict(list)
     for item in issues:
-        item["_bucket"] = classify(item, today, gen)
         by_bucket[item["_bucket"]].append(item)
     stale_cut = (datetime.combine(today, datetime.min.time(), KST) - timedelta(days=STALE_DAYS))
     stale = [i for i in issues if (_kst(last_activity(i)) or gen) < stale_cut]
@@ -722,6 +738,104 @@ def render(snapshot: dict, doc_id: str, today: Optional[date] = None) -> str:
     _render_repos(out, issues, prs, stale)
     _render_howto(out)
     return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------- briefs (#2955)
+
+# What a node is told to do with its own items. The order is the order of the
+# brief. "owner" is listed so the node can check whether the wait is still real.
+BRIEF_SECTIONS = (
+    ("node", "지금 할 일 (노드 작업)", "네가 할 차례로 표시된 일이다."),
+    ("due", "기한이 온 날짜 대기", "기한이 오늘이거나 지났다. 예약된 확인의 결과를 보고 닫거나 새 표식을 남겨라."),
+    ("refresh", "표식 갱신 필요", "기한 뒤에 결과 코멘트가 달렸는데 표식이 그대로다. 결과를 보고 닫거나 표식을 고쳐라."),
+    ("overdue", "기한 지남", "기한이 하루 넘게 지났고 새 표식이 없다."),
+    ("owner", "오너 차례로 남긴 것", "아직 오너 답이 필요한지 확인해라. 이미 풀렸으면 표식을 고쳐라. 답이 필요하면 "
+                                 "「답변 필요」 카드 하나로 묶어 올려라."),
+)
+BRIEF_RULES = (
+    "건마다 먼저 지금 상태를 확인하고, 이미 끝났으면 근거와 함께 닫거나 표식을 고친다.",
+    "다른 노드의 claim이 active인 이슈는 건드리지 않는다.",
+    "머지 · 배포 · 재시작 · 삭제 · 노드 설정 변경은 오너의 승인 문구를 받기 전에는 하지 않는다. 이 지시문은 승인이 아니다.",
+    "끝나면 닫거나 `ccc_issue_status.py set`으로 표식(next 80자 이하, node=<네 노드>)을 남긴다.",
+    "당장 손댈 일이 아닌 백로그는 「노드 작업」으로 두지 말고 waiting=date에 재검토 날짜를 적는다.",
+    "기존 표식을 고칠 때는 새 코멘트를 달지 말고 원래 표식 코멘트를 수정한다.",
+)
+
+
+def build_briefs(snapshot: dict, today: Optional[date] = None) -> dict:
+    """Per-node work lists from one snapshot: ``{node: {section: [items]}}``.
+
+    A node appears only when it has something to do. Issues with no node (no
+    ``node=`` in the marker and no active claim) belong to no brief and are
+    counted under ``""`` so the caller can report them."""
+    if snapshot.get("schema") != SCHEMA:
+        raise BoardError("snapshot schema mismatch")
+    gen = _kst(snapshot.get("generated_at") or "")
+    if gen is None:
+        raise BoardError("snapshot has no generated_at")
+    today = today or gen.date()
+    issues = _classified_issues(snapshot, today, gen)
+    briefs: dict = defaultdict(lambda: defaultdict(list))
+    for item in issues:
+        bucket = item["_bucket"]
+        if bucket == "date":
+            due = _due_date((item.get("status") or {}).get("due") or "")
+            if due is None or due > today:
+                continue
+            bucket = "due"
+        if bucket not in {key for key, _, _ in BRIEF_SECTIONS}:
+            continue
+        briefs[owner_node(item)][bucket].append(item)
+    open_keys = {(i["repo"], i["number"]) for i in issues}
+    closed_keys = {(i["repo"], i["number"]): i for i in snapshot.get("closed") or []}
+    for doc in ((snapshot.get("schedules") or {}).get("nodes") or []):
+        node = doc.get("node") or ""
+        items = doc.get("items") or []
+        for i in items:
+            for ref in i.get("issues") or []:
+                key = (ref.get("repo") or "", int(ref.get("number") or 0))
+                if key in closed_keys and key not in open_keys:
+                    briefs[node]["schedule_closed"].append((i, key))
+        _, trouble = _past_jobs(items, gen)
+        if trouble:
+            briefs[node]["schedule_trouble"] += trouble
+    return {node: dict(sections) for node, sections in briefs.items() if sections}
+
+
+def render_brief(node: str, sections: dict, gen: datetime) -> str:
+    out = [f"# 배차 — {node} ({gen.strftime('%Y-%m-%d')})", "",
+           f"> 자동 생성: {gen.strftime('%Y-%m-%d %H:%M')} KST · 현황판 스냅샷에서 만든 {node}의 할 일이다. "
+           "번호 · 제목 · 표식만 싣고 이슈 본문은 싣지 않는다. 손으로 고치지 말 것 — 다음 실행 때 덮어쓴다.", ""]
+    for key, title, hint in BRIEF_SECTIONS:
+        rows = sorted(sections.get(key) or [], key=_by_due if key in ("due", "refresh", "overdue") else _by_marker)
+        if not rows:
+            continue
+        out += [f"## {title} ({len(rows)}건)", "", hint, "", _STATUS_HEADER, "|---|---|---|---|---|---|"]
+        out += [_status_row(i) for i in rows]
+        out.append("")
+    on_closed = sections.get("schedule_closed") or []
+    if on_closed:
+        out += [f"## 닫힌 이슈에 남은 예약 ({len(on_closed)}건)", "",
+                "이슈는 닫혔는데 네 노드에 예약이 남아 있다. 끝난 확인이면 예약을 지워라(지우기 전에 무엇을 지우는지 보고).",
+                "", "| 이름 | 종류 | 다음 실행 · 일정 | 이슈 |", "|---|---|---|---|"]
+        out += [f"| {_cell(i.get('name'), 60)} | {_cell(_SOURCE_TITLE.get(i.get('source'), ''))} | {_when(i)} | "
+                f"{_cell(k[0])} #{k[1]} |" for i, k in sorted(on_closed, key=lambda r: (r[1], r[0].get("name") or ""))]
+        out.append("")
+    trouble = sections.get("schedule_trouble") or []
+    if trouble:
+        out += [f"## 지난 예약 작업 — 실패했거나 실행 흔적 없음 ({len(trouble)}건)", "",
+                "결과를 확인하고, 아직 필요한 확인이면 `schedule --durable`로 다시 걸어라. 끝났으면 "
+                "`detached_jobs.py ack --unit <이름>`으로 닫아라.", "",
+                "| 이름 | 예정 | 상태 | 설명 |", "|---|---|---|---|"]
+        out += [f"| {_cell(i.get('name'), 60)} | {_when(i)} | {_cell(_job_state(i))} | {_cell(i.get('summary') or '—', 80)} |"
+                for i in sorted(trouble, key=lambda r: r.get("next_at") or "")]
+        out.append("")
+    out += ["## 공통", ""] + [f"- {rule}" for rule in BRIEF_RULES] + [""]
+    return "\n".join(out)
+
+
+def brief_counts(sections: dict) -> dict:
+    return {key: len(rows) for key, rows in sorted(sections.items())}
 
 
 # ---------------------------------------------------------------------------- publish
@@ -822,7 +936,33 @@ def _summary(snapshot: dict, result: dict) -> str:
             f"기한 지남 {c.get('overdue', 0)} · 분류 안 됨 {c.get('unclassified', 0)}")
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def _cmd_schedules(args: argparse.Namespace) -> int:
+    doc = collect_schedules(_node_list(args.nodes), args.self_node, args.ssh_bin)
+    Path(args.out).write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+    failed = [d["node"] for d in doc["nodes"] if d.get("error")]
+    print(json.dumps({"ok": True, "nodes": len(doc["nodes"]), "failed": failed}, ensure_ascii=False))
+    return 0
+
+
+def _cmd_briefs(args: argparse.Namespace) -> int:
+    snap = json.loads(Path(args.snapshot).read_text(encoding="utf-8"))
+    briefs = build_briefs(snap)
+    only = set(_node_list(args.nodes))
+    gen = _kst(snap.get("generated_at") or "")
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = {}
+    for node, sections in sorted(briefs.items()):
+        if not node or not NODE_RE.match(node) or (only and node not in only):
+            continue
+        (out_dir / f"{node}.md").write_text(render_brief(node, sections, gen), encoding="utf-8")
+        written[node] = brief_counts(sections)
+    unassigned = sum(len(rows) for rows in (briefs.get("") or {}).values())
+    print(json.dumps({"ok": True, "briefs": written, "unassigned": unassigned}, ensure_ascii=False))
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="fleet work board (#2914)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("collect")
@@ -836,6 +976,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.add_argument("--self", dest="self_node", default="", help="this hub's own node name (collected without ssh)")
     p.add_argument("--out", required=True)
     p.add_argument("--ssh-bin", default="ssh")
+    p = sub.add_parser("briefs")
+    p.add_argument("--snapshot", required=True)
+    p.add_argument("--out-dir", required=True, help="one <node>.md per node that has something to do")
+    p.add_argument("--nodes", default="", help="only these nodes (space/comma separated); default: all")
     p = sub.add_parser("render")
     p.add_argument("--snapshot", required=True)
     p.add_argument("--doc-id", default="DOC-0")
@@ -858,7 +1002,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         p.add_argument("--wiki-agent-bin", default="wiki-agent")
         p.add_argument("--dry-run", action="store_true")
         p.add_argument("--result-file", default="")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = _parser().parse_args(argv)
 
     try:
         if args.cmd == "collect":
@@ -869,11 +1017,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps({"ok": True, "items": len(snap["items"]), "repos": len(snap["repos"])}))
             return 0
         if args.cmd == "schedules":
-            doc = collect_schedules(_node_list(args.nodes), args.self_node, args.ssh_bin)
-            Path(args.out).write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
-            failed = [d["node"] for d in doc["nodes"] if d.get("error")]
-            print(json.dumps({"ok": True, "nodes": len(doc["nodes"]), "failed": failed}, ensure_ascii=False))
-            return 0
+            return _cmd_schedules(args)
+        if args.cmd == "briefs":
+            return _cmd_briefs(args)
         if args.cmd == "render":
             snap = json.loads(Path(args.snapshot).read_text(encoding="utf-8"))
             page = render(snap, args.doc_id if args.doc_id != "DOC-0" else "DOC-1")
