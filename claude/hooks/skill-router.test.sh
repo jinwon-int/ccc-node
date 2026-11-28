@@ -356,5 +356,32 @@ CLAUDE_CODE_ENTRYPOINT=sdk-cli run_hook "$REQ" sess-s8
 ok "#2748: an unwritable state dir never fails the hook" '[ "$rc" = 0 ] && [ -z "$out" ]'
 chmod 700 "$CCC_STATE_DIR/skill-router"
 
+# ---- #2960: cached-bytecode launcher -------------------------------------------
+LAUNCHER="$HERE/lib/skill_router_run.py"
+ok "#2960: launcher ships beside the module" '[ -f "$LAUNCHER" ]'
+REQ2960="브리지 재시작 전에 분리 유닛으로 돌려서 검증까지 해줘"
+p1="$(jq -nc --arg p "$REQ2960" '{prompt:$p, session_id:"sess-2960-a"}')"
+p2="$(jq -nc --arg p "$REQ2960" '{prompt:$p, session_id:"sess-2960-b"}')"
+out_mod="$(printf '%s' "$p1" | python3 "$MOD" suggest 2>/dev/null)"
+out_run="$(printf '%s' "$p2" | python3 "$LAUNCHER" suggest 2>/dev/null)"
+ok "#2960: launcher output matches the module run (fresh sessions)" \
+  '[ -n "$out_mod" ] && [ "$out_mod" = "$out_run" ]'
+rc=0; out_run="$(python3 "$LAUNCHER" no-such-command 2>/dev/null)" || rc=$?
+ok "#2960: launcher passes the module exit status through" '[ "$rc" = 2 ] && [ -z "$out_run" ]'
+# A launcher whose sibling module cannot import still exits 0, silently.
+mkdir -p "$TMP/broken-lib"
+cp "$LAUNCHER" "$TMP/broken-lib/skill_router_run.py"
+printf 'raise RuntimeError("broken")\n' > "$TMP/broken-lib/skill_router.py"
+rc=0; out_run="$(printf '%s' "$p1" | python3 "$TMP/broken-lib/skill_router_run.py" suggest 2>&1)" || rc=$?
+ok "#2960: a failing import is fail-open (exit 0, no output)" '[ "$rc" = 0 ] && [ -z "$out_run" ]'
+# A tree that predates the launcher still routes through the module.
+mkdir -p "$TMP/old-tree/lib"
+cp "$HOOK" "$TMP/old-tree/skill-router.sh"
+cp "$MOD" "$TMP/old-tree/lib/skill_router.py"
+cp "$HERE"/lib/skill-router-synonyms.txt "$TMP/old-tree/lib/" 2>/dev/null || true
+p3="$(jq -nc --arg p "$REQ2960" '{prompt:$p, session_id:"sess-2960-c"}')"
+out_old="$(printf '%s' "$p3" | bash "$TMP/old-tree/skill-router.sh" 2>/dev/null)"
+ok "#2960: without the launcher the hook falls back to the module" '[ -n "$out_old" ] && [ "$out_old" = "$out_mod" ]'
+
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]
