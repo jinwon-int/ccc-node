@@ -45,6 +45,24 @@
 #      hande bridge kept serving the previous generation after every
 #      self-update (one Termux node, 2026-10-28: two days on 192aef5 behind f43b29a).
 #      A busy hande bridge gets its own detached follower (--hande-only).
+#   5. Pointer rollback when nothing is left serving (#2935 B): when every
+#      followed frontend (Matrix if enabled, hande if present) failed the
+#      survival check (exit 3) AND no other frontend is serving — Telegram
+#      retired or not alive, no frontend verified on the new generation — the
+#      pointer goes back ONCE to the newest ~/.ccc-node/bridge-current.prev-*
+#      target (it must exist and differ from the current one), the frontends
+#      are restarted once more and judged with the same rule. The move is
+#      recorded in ~/.ccc-node/bridge-current.autorollback-<ts>
+#      (failed=<target> / restored=<target>); a pointer that an earlier
+#      auto-rollback restored is never rolled back again, and a restored
+#      generation that also fails is left as it is. The log gets
+#      recovery=pointer-rollback-ok|pointer-rollback-failed|pointer-rollback-
+#      skipped and stdout one `ccc-restart-outcome:` line for self-update; the
+#      exit stays 3 either way, so self-update still records the update as not
+#      activated and notifies. A live Telegram keeps today's behaviour
+#      (operator decision). CCC_TERMUX_POINTER_ROLLBACK=0 disables. The 2026-11-
+#      27 outage on two Termux nodes (5h20m, hande-only, left on a generation
+#      that crashed at start) is the case this covers.
 #   Telegram-retired nodes (#2342): when the operator-owned frontend list
 #      (CCC_FRONTENDS, else ~/.claude/frontends — one name per line, `#`
 #      comments) exists and does NOT name `telegram`, step 1 is skipped
@@ -67,7 +85,7 @@
 #        termux-restart-frontends.sh --dry-run                    (read-only)
 # Env:   CCC_TERMUX_CCC_NODE_DIR (~/.ccc-node), CCC_TERMUX_LAUNCHER (see 1.),
 #        CCC_TERMUX_TELEGRAM_HEALTH (~/.telegram_bot/health.json),
-#        CCC_TERMUX_RECOVERY (1), CCC_TERMUX_MATRIX_DIR
+#        CCC_TERMUX_RECOVERY (1), CCC_TERMUX_POINTER_ROLLBACK (1, see 5.), CCC_TERMUX_MATRIX_DIR
 #        (~/.ccc-matrix), CCC_TERMUX_MATRIX_SERVICE (ccc-matrix-bridge),
 #        CCC_TERMUX_HANDE_DIR (~/.ccc-hande), CCC_TERMUX_HANDE_SERVICE
 #        (ccc-hande-bridge), SVDIR ($PREFIX/var/service), CCC_TERMUX_RESTART_LOG
@@ -111,6 +129,7 @@ MIN_WINDOW="${CCC_MATRIX_MIN_WINDOW_SECONDS:-20}"
 FOLLOWER_WAIT="${CCC_TERMUX_FOLLOWER_WAIT_SECONDS:-3600}"
 DEFERRED_FILE="${CCC_SELF_UPDATE_RESTART_DEFERRED_FILE:-$H/.claude/state/self-update.restart-deferred}"
 FRONTENDS_FILE="${CCC_FRONTENDS_FILE:-$H/.claude/frontends}"
+POINTER_ROLLBACK="${CCC_TERMUX_POINTER_ROLLBACK:-1}"
 
 # Operator-owned frontend list (#2342). Absent = legacy default: Telegram runs.
 telegram_enabled() {
@@ -317,6 +336,72 @@ rollback_pointer() { # after start.sh exit 7: the previous generation is serving
   fi
 }
 
+# --- #2935 B: pointer rollback when nothing is left serving ------------------
+# prev_target → the newest bridge-current.prev-* target as recorded (relative
+# to $CN or absolute), or empty when there is none, it is gone, or it is the
+# current target.
+prev_target() {
+  local rec t abs cur
+  rec="$(compgen -G "$CN/bridge-current.prev-*" | sort -r | head -n 1)"
+  [ -n "$rec" ] || return 0
+  t="$(head -n 1 "$rec" 2>/dev/null)"
+  [ -n "$t" ] || return 0
+  case "$t" in /*) abs="$t" ;; *) abs="$CN/$t" ;; esac
+  abs="$(readlink -e "$abs" 2>/dev/null)" || return 0
+  [ -d "$abs" ] || return 0
+  cur="$(readlink -e "$POINTER" 2>/dev/null)"
+  [ "$abs" != "$cur" ] || return 0
+  printf '%s' "$t"
+}
+# already_rolled_back → 0 when the current pointer is what the newest
+# auto-rollback restored (a rolled-back pointer is never rolled back again).
+already_rolled_back() {
+  local rec
+  rec="$(compgen -G "$CN/bridge-current.autorollback-*" | sort -r | head -n 1)"
+  [ -n "$rec" ] && grep -qxF "restored=$(readlink "$POINTER" 2>/dev/null)" "$rec"
+}
+telegram_alive() { # an enabled Telegram frontend whose process is alive
+  telegram_enabled || return 1
+  local pid src job; read -r pid src job < <(telegram_fields); alive "$pid"
+}
+outcome_line() { # <recovery> <serving> — one line for self-update's record_restart_failure
+  printf 'ccc-restart-outcome: {"schema":"ccc.restart-outcome.v1","candidate":"start-error","recovery":"%s","serving":"%s"}\n' "$1" "$2"
+}
+# pointer_rollback <failed frontends> → 0 restored generation verified · 1 not
+pointer_rollback() {
+  local failed target ts deadline mrc=0 hrc=0
+  failed="$(readlink "$POINTER" 2>/dev/null)"
+  if [ "$POINTER_ROLLBACK" != 1 ]; then
+    log "recovery=pointer-rollback-skipped reason=disabled (CCC_TERMUX_POINTER_ROLLBACK=$POINTER_ROLLBACK) pointer=$failed failed=$1: operator decision"
+    outcome_line pointer-rollback-skipped none; return 1
+  fi
+  if already_rolled_back; then
+    log "recovery=pointer-rollback-skipped reason=already-rolled-back pointer=$failed failed=$1: the restored generation failed too — left as it is, operator decision"
+    outcome_line pointer-rollback-skipped none; return 1
+  fi
+  target="$(prev_target)"
+  if [ -z "$target" ]; then
+    log "recovery=pointer-rollback-skipped reason=no-previous pointer=$failed failed=$1: no usable bridge-current.prev-* — operator decision"
+    outcome_line pointer-rollback-skipped none; return 1
+  fi
+  ts="$(date +%Y%m%dT%H%M%S)"
+  if ! { ln -sfn "$target" "$POINTER" && [ "$(readlink "$POINTER" 2>/dev/null)" = "$target" ]; }; then
+    log "recovery=pointer-rollback-failed reason=repoint pointer=$(readlink "$POINTER" 2>/dev/null) target=$target: operator decision"
+    outcome_line pointer-rollback-failed none; return 1
+  fi
+  printf 'failed=%s\nrestored=%s\n' "$failed" "$target" > "$CN/bridge-current.autorollback-$ts" 2>/dev/null || :
+  log "pointer rolled back $failed -> $target: no frontend serving after the restart (failed=$1), record bridge-current.autorollback-$ts"
+  deadline=$(( $(now) + START_WAIT + SURVIVE + 60 ))
+  if matrix_enabled; then matrix_follow "$deadline"; mrc=$?; fi
+  if hande_present; then as_hande matrix_follow "$deadline"; hrc=$?; fi
+  if [ "$mrc" = 0 ] && [ "$hrc" = 0 ]; then
+    log "recovery=pointer-rollback-ok restored=$target failed=$failed"
+    outcome_line pointer-rollback-ok available; return 0
+  fi
+  log "recovery=pointer-rollback-failed restored=$target failed=$failed matrix_rc=$mrc hande_rc=$hrc: left on $target, operator decision"
+  outcome_line pointer-rollback-failed none; return 1
+}
+
 matrix_follow() { # <until_epoch> → 0 ok · 2 busy until deadline · 3 unhealthy
   local w h restart_epoch rc; w="$(want)"; h="$(have)"
   if [ "$h" = "$w" ]; then log "$LABEL up to date ($h)"; return 0; fi
@@ -352,6 +437,9 @@ case "${1:-}" in
     if matrix_enabled; then mline="$(dry_run_line "$w")"; else mline="matrix=retired"; fi
     line="bridge-current=$w $mline survive=${SURVIVE}s telegram=$(telegram_enabled && echo enabled || echo retired)"
     if hande_present; then line="$line | $(as_hande dry_run_line "$w")"; else line="$line | hande=absent"; fi
+    pt="$(prev_target)"; line="$line | pointer_rollback=${pt:-none}"
+    [ "$POINTER_ROLLBACK" = 1 ] || line="$line(disabled)"
+    already_rolled_back && line="$line(already-rolled-back)"
     echo "$line"
     exit 0 ;;
   --verify)
@@ -404,6 +492,19 @@ if hande_present; then
     ( nohup setsid bash "$0" --hande-only "$FOLLOWER_WAIT" > /dev/null 2>&1 < /dev/null & )
     log "hande follower detached (waits up to ${FOLLOWER_WAIT}s for idle)"
     hn=0
+  fi
+fi
+# #2935 B: every followed frontend failed and nothing else is serving → roll the
+# pointer back once to the previous generation (see 5.). Exit stays 3.
+if [ "$m" = 3 ] || [ "$hn" = 3 ]; then
+  failed_fe=""; serving_fe=""
+  if matrix_enabled; then [ "$m" = 3 ] && failed_fe="$failed_fe matrix" || serving_fe="$serving_fe matrix"; fi
+  if hande_present; then [ "$hn" = 3 ] && failed_fe="$failed_fe hande" || serving_fe="$serving_fe hande"; fi
+  telegram_alive && serving_fe="$serving_fe telegram"
+  if [ -z "$serving_fe" ]; then
+    pointer_rollback "${failed_fe# }" || :
+  else
+    log "recovery=none: failed=${failed_fe# } still serving=${serving_fe# } — pointer unchanged, operator decision"
   fi
 fi
 [ "$rc" != 0 ] && exit "$rc"

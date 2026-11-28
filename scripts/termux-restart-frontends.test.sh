@@ -54,7 +54,11 @@ case "$1" in
     [ "${FAKE_RESTART_NOOP:-0}" = 1 ] && exit 0
     date +%s > "$FAKE_STARTED_FILE"
     case "$2" in ccc-hande-bridge) export WH_DIR="$HOME/.ccc-hande" ;; *) export WH_DIR="$HOME/.ccc-matrix" ;; esac
-    write_health "$FAKE_NEW_PID" "$(date +%s)" "${FAKE_STATE:-available}" "$FAKE_NEW_GEN" 0 ;;
+    # #2935 B: FAKE_NEW_GEN=pointer starts the generation the pointer names now;
+    # a generation listed in FAKE_FAIL_GEN crashes at start (dead pid in health).
+    gen="$FAKE_NEW_GEN"; [ "$gen" = pointer ] && gen="$(basename "$(readlink -f "$HOME/.ccc-node/bridge-current")")"
+    case " ${FAKE_FAIL_GEN:-} " in *" $gen "*) write_health "$FAKE_DEAD_PID" "$(date +%s)" starting "$gen" 0; exit 0 ;; esac
+    write_health "$FAKE_NEW_PID" "$(date +%s)" "${FAKE_STATE:-available}" "$gen" 0 ;;
   status)
     if [ -n "${FAKE_KILL_ON_STATUS:-}" ]; then
       kill "$FAKE_KILL_ON_STATUS" 2>/dev/null
@@ -402,6 +406,68 @@ reset; write_health "$LIVE1" "$(( $(date +%s) - 500 ))" available gen-A 0
 out="$(CCC_FRONTENDS="matrix,hande" run)"; rc=$?
 ok "CCC_FRONTENDS naming matrix keeps the Matrix restart" '[ "$rc" = 0 ] && grep -q "sv restart ccc-matrix-bridge" "$CALLS" && grep -q "matrix verified: gen=gen-B" "$LOG"'
 kill "$LIVEH" "$LIVEH2" 2>/dev/null; unset SVDIR
+
+# ---------------------------------------------------------------- #2935 B: pointer rollback when nothing is left serving
+export SVDIR="$TMP/svdir"; mkdir -p "$SVDIR/ccc-hande-bridge" "$HOME/.ccc-hande"
+sleep 600 & LIVEH=$!
+sleep 600 & LIVEH2=$!
+sleep 600 & LIVET=$!
+CN="$HOME/.ccc-node"
+clear_records() { rm -f "$CN"/bridge-current.prev-* "$CN"/bridge-current.autorollback-* "$CN"/bridge-current.rolledback-*; }
+prev_rec() { printf 'preparations/%s\n' "$1" > "$CN/bridge-current.prev-20990101T00000$2"; }
+
+# 1) hande-only node, new generation crashes at start → back to the previous one, restarted and verified
+clear_records; prev_rec gen-A 0
+reset; point gen-B; hwrite "$LIVEH" "$(( $(date +%s) - 500 ))" available gen-A 0
+setfake "FAKE_NEW_PID=$LIVEH2" "FAKE_NEW_GEN=pointer" "FAKE_FAIL_GEN=gen-B" "FAKE_DEAD_PID=$DEAD"
+out="$(CCC_FRONTENDS=hande run)"; rc=$?
+ok "B1 hande-only + crash → pointer rolled back to the previous generation" '[ "$(readlink "$CN/bridge-current")" = "preparations/gen-A" ] && grep -q "pointer rolled back preparations/gen-B -> preparations/gen-A" "$LOG"'
+ok "B1 the restored generation was restarted and verified" '[ "$(grep -c "sv restart ccc-hande-bridge" "$CALLS")" = 2 ] && grep -q "hande verified: gen=gen-A pid=$LIVEH2" "$LOG" && grep -q "recovery=pointer-rollback-ok restored=preparations/gen-A failed=preparations/gen-B" "$LOG"'
+ok "B1 exit stays 3 and self-update gets the outcome line" '[ "$rc" = 3 ] && [[ "$out" == *"ccc-restart-outcome: {\"schema\":\"ccc.restart-outcome.v1\",\"candidate\":\"start-error\",\"recovery\":\"pointer-rollback-ok\",\"serving\":\"available\"}"* ]]'
+ok "B1 the move is recorded (failed/restored)" 'r=$(compgen -G "$CN/bridge-current.autorollback-*") && grep -qx "failed=preparations/gen-B" $r && grep -qx "restored=preparations/gen-A" $r'
+out="$(CCC_FRONTENDS=hande run --dry-run)"
+ok "B1 dry-run afterwards says a rollback already happened" '[[ "$out" == *"pointer_rollback=none(already-rolled-back)"* ]] || [[ "$out" == *"(already-rolled-back)"* ]]'
+
+# 2) no previous generation recorded → pointer untouched, skipped
+clear_records
+reset; point gen-B; hwrite "$LIVEH" "$(( $(date +%s) - 500 ))" available gen-A 0
+setfake "FAKE_NEW_PID=$LIVEH2" "FAKE_NEW_GEN=pointer" "FAKE_FAIL_GEN=gen-B" "FAKE_DEAD_PID=$DEAD"
+out="$(CCC_FRONTENDS=hande run)"; rc=$?
+ok "B2 no previous record → no rollback, exit 3" '[ "$rc" = 3 ] && [ "$(readlink "$CN/bridge-current")" = "preparations/gen-B" ] && grep -q "recovery=pointer-rollback-skipped reason=no-previous" "$LOG" && [ "$(grep -c "sv restart" "$CALLS")" = 1 ]'
+ok "B2 outcome says skipped" '[[ "$out" == *"\"recovery\":\"pointer-rollback-skipped\""* ]]'
+prev_rec gen-B 0
+out="$(CCC_FRONTENDS=hande run --dry-run)"
+ok "B2 a previous record naming the current generation does not count" '[[ "$out" == *"pointer_rollback=none"* ]]'
+
+# 3) the previous generation fails too → recorded failure, left there; a second run never rolls back again
+clear_records; prev_rec gen-A 0
+reset; point gen-B; hwrite "$LIVEH" "$(( $(date +%s) - 500 ))" available gen-A 0
+setfake "FAKE_NEW_PID=$LIVEH2" "FAKE_NEW_GEN=pointer" "FAKE_FAIL_GEN='gen-B gen-A'" "FAKE_DEAD_PID=$DEAD"
+out="$(CCC_FRONTENDS=hande run)"; rc=$?
+ok "B3 previous generation also fails → pointer-rollback-failed, left on it, exit 3" '[ "$rc" = 3 ] && [ "$(readlink "$CN/bridge-current")" = "preparations/gen-A" ] && grep -q "recovery=pointer-rollback-failed restored=preparations/gen-A" "$LOG" && [[ "$out" == *"\"recovery\":\"pointer-rollback-failed\""* ]]'
+prev_rec gen-B 1
+reset; out="$(CCC_FRONTENDS=hande run)"; rc=$?
+ok "B3 a rolled-back pointer is never rolled back again" '[ "$rc" = 3 ] && [ "$(readlink "$CN/bridge-current")" = "preparations/gen-A" ] && grep -q "recovery=pointer-rollback-skipped reason=already-rolled-back" "$LOG" && [ "$(compgen -G "$CN/bridge-current.autorollback-*" | wc -l)" = 1 ]'
+
+# 4) Telegram alive → today's behaviour (operator decision), nothing moved
+clear_records; prev_rec gen-A 0
+python3 -c 'import json,sys; json.dump({"process":{"pid":int(sys.argv[2])}}, open(sys.argv[1],"w"))' "$TMP/tg-health.json" "$LIVET"
+reset; point gen-B; hwrite "$LIVEH" "$(( $(date +%s) - 500 ))" available gen-A 0
+setfake "FAKE_NEW_PID=$LIVEH2" "FAKE_NEW_GEN=pointer" "FAKE_FAIL_GEN=gen-B" "FAKE_DEAD_PID=$DEAD"
+out="$(CCC_TERMUX_TELEGRAM_HEALTH="$TMP/tg-health.json" CCC_FRONTENDS="telegram,hande" run)"; rc=$?
+ok "B4 Telegram alive → no rollback, pointer unchanged, exit 3" '[ "$rc" = 3 ] && [ "$(readlink "$CN/bridge-current")" = "preparations/gen-B" ] && grep -q "recovery=none: failed=hande still serving=telegram" "$LOG" && ! compgen -G "$CN/bridge-current.autorollback-*" >/dev/null'
+ok "B4 no outcome line (Telegram path unchanged)" '[[ "$out" != *"pointer-rollback"* ]]'
+
+# kill switch
+clear_records; prev_rec gen-A 0
+reset; point gen-B; hwrite "$LIVEH" "$(( $(date +%s) - 500 ))" available gen-A 0
+setfake "FAKE_NEW_PID=$LIVEH2" "FAKE_NEW_GEN=pointer" "FAKE_FAIL_GEN=gen-B" "FAKE_DEAD_PID=$DEAD"
+out="$(CCC_TERMUX_POINTER_ROLLBACK=0 CCC_FRONTENDS=hande run)"; rc=$?
+ok "CCC_TERMUX_POINTER_ROLLBACK=0 → skipped (disabled), pointer unchanged" '[ "$rc" = 3 ] && [ "$(readlink "$CN/bridge-current")" = "preparations/gen-B" ] && grep -q "recovery=pointer-rollback-skipped reason=disabled" "$LOG"'
+out="$(CCC_TERMUX_POINTER_ROLLBACK=0 CCC_FRONTENDS=hande run --dry-run)"
+ok "dry-run shows the previous target and the disabled switch" '[[ "$out" == *"pointer_rollback=preparations/gen-A(disabled)"* ]]'
+clear_records
+kill "$LIVEH" "$LIVEH2" "$LIVET" 2>/dev/null; unset SVDIR
 
 # ---------------------------------------------------------------- usage
 out="$(run --bogus)"; rc=$?
