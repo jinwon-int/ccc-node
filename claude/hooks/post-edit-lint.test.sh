@@ -199,5 +199,44 @@ rc=0; out="$(CCC_POST_EDIT_LINT_SCOPE=all lint "$TMP/outside2/loose.py")" || rc=
 ok "non-git path (scope=all): whole-file report with --select E,F" \
   '[ "$rc" = 0 ] && ctx_of "$out" | head -1 | grep -q "2 finding(s)" && grep -q -- "--select E,F" "$CCC_TEST_RUFF_ARGS"'
 
+# --- #2983: builtin config scan and exec budget ------------------------------------
+CM="$TMP/comment"; mkdir -p "$CM"; git -C "$CM" init -q
+printf '[project]\nname = "x"\n# [tool.ruff] lives elsewhere\n' > "$CM/pyproject.toml"
+printf '%s\n' "$LONG" > "$CM/long.py"
+rc=0; out="$(lint "$CM/long.py")" || rc=$?
+ok "#2983: a commented [tool.ruff] line is not a ruff config (--select E,F)" \
+  '[ "$rc" = 0 ] && grep -q -- "--select E,F" "$CCC_TEST_RUFF_ARGS"'
+CR="$TMP/crlf"; mkdir -p "$CR"; git -C "$CR" init -q
+printf '[project]\r\nname = "x"\r\n[tool.ruff]\r\nline-length = 120\r\n' > "$CR/pyproject.toml"
+printf '%s\n' "$LONG" > "$CR/long.py"
+rc=0; out="$(lint "$CR/long.py")" || rc=$?
+ok "#2983: a CRLF pyproject [tool.ruff] table counts" '[ "$rc" = 0 ] && ! grep -q -- "--select" "$CCC_TEST_RUFF_ARGS"'
+NL="$TMP/nonl"; mkdir -p "$NL"; git -C "$NL" init -q
+printf '[project]\nname = "x"\n[tool.ruff.lint]' > "$NL/pyproject.toml"   # no trailing newline
+printf '%s\n' "$LONG" > "$NL/long.py"
+rc=0; out="$(lint "$NL/long.py")" || rc=$?
+ok "#2983: a [tool.ruff.lint] header on a last line without newline counts" \
+  '[ "$rc" = 0 ] && ! grep -q -- "--select" "$CCC_TEST_RUFF_ARGS"'
+rc=0; out="$(CCC_POST_EDIT_LINT_RUFF="$TMP/bin/ruff" run_hook "$(jq -nc --arg p "$REPO/pkg/notes.md" '{tool_name:"Edit",tool_input:{file_path:$p,new_string:"see \"pkg/unused.py\""}}')")" || rc=$?
+ok "#2983: a non-.py edit whose text names a .py file stays silent" '[ "$rc" = 0 ] && [ -z "$out" ]'
+rc=0; out="$(cd "$HERE" && printf '%s' "$(payload Edit "$REPO/pkg/unused.py")" | CCC_POST_EDIT_LINT_RUFF="$TMP/bin/ruff" bash post-edit-lint.sh)" || rc=$?
+ok "#2983: invoked by a bare relative name it still lints" '[ "$rc" = 0 ] && ctx_of "$out" | grep -q F401'
+tail -1 "$CCC_STATE_DIR/post-edit-lint.log" > "$TMP/lastlog"
+ok "#2983: the log timestamp stays ISO-8601 UTC" \
+  'grep -qE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z tool=Edit mode=ruff " "$TMP/lastlog"'
+if command -v strace >/dev/null 2>&1; then
+  trace_execs() { # trace_execs <payload-file> — exec'd basenames, sorted
+    strace -f -qq -e trace=execve -o "$TMP/tr" env CCC_POST_EDIT_LINT_RUFF="$TMP/bin/ruff" bash "$HOOK" < "$1" >/dev/null 2>&1
+    grep -E 'execve\(.*= 0' "$TMP/tr" | sed -E 's/^[0-9]+ +execve\("([^"]+)".*/\1/;s#.*/##' | sort | tr '\n' ' '
+  }
+  payload Edit "$REPO/pkg/notes.md" > "$TMP/p-md"
+  execs="$(trace_execs "$TMP/p-md")"
+  ok "#2983: a non-.py Edit execs nothing past bash (got: $execs)" '[ "$execs" = "bash env " ]'
+  payload Edit "$REPO/pkg/clean.py" > "$TMP/p-py"
+  execs="$(trace_execs "$TMP/p-py")"
+  ok "#2983: a clean in-repo .py runs no cat/dirname/grep/date (got: $execs)" \
+    '! grep -qwE "cat|dirname|grep|date" <<<"$execs" && grep -qw ruff <<<"$execs" && grep -qw git <<<"$execs"'
+fi
+
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]
