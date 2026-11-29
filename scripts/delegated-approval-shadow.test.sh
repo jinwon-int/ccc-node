@@ -14,7 +14,7 @@ if python3 "$D/delegated_approval_reconcile_test.py" >"$TMP/unit2.out" 2>&1; the
 for sub in "collect" "reconcile"; do
   if python3 "$D/delegated_approval_reconcile.py" "$sub" --help >/dev/null 2>&1; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: reconcile.py $sub --help"; fi
 done
-for sub in "record" "ask" "decide" "summary"; do
+for sub in "record" "ask" "decide" "summary" "tier"; do
   if python3 "$D/delegated_approval_shadow.py" "$sub" --help >/dev/null 2>&1; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: $sub --help"; fi
 done
 # The recorder must never write to stdout in record mode (the caller's stdout is the approval JSON).
