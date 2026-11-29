@@ -7,7 +7,8 @@
           {
             "type": "command",
             "command": "bash /root/.claude/hooks/audit.sh",
-            "timeout": 10
+            "timeout": 10,
+            "async": true
           }
         ]
       },
@@ -27,7 +28,8 @@
           {
             "type": "command",
             "command": "bash /root/.claude/hooks/skill-usage-log.sh",
-            "timeout": 5
+            "timeout": 5,
+            "async": true
           }
         ]
       },

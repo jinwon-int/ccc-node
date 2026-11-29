@@ -12,6 +12,10 @@
 # Best-effort by contract: every failure path exits 0. A telemetry problem
 # must never block a read or fail a session. `report [days]` aggregates the
 # ledger for the monthly audit.
+#
+# Registered with `"async": true` (#2979): it prints nothing, so Claude Code
+# does not wait for it (on a Read call it was the only hook). Keep it
+# output-free (hook-async-policy.test.sh pins it).
 set -uo pipefail
 trap 'exit 0' EXIT
 

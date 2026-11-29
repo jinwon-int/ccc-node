@@ -114,5 +114,31 @@ ok "malformed stdin is fail-open" '[ "$rc" = 0 ] && [ -z "$out" ]'
 rc=0; out="$(run_hook "$(jq -nc '{tool_name:"Bash", tool_input:{command:"x"}}')")" || rc=$?
 ok "a call without session_id is ignored" '[ "$rc" = 0 ] && [ -z "$out" ]'
 
+# #2979: the state is written in place (no tmp + mv), chmod runs only on the
+# directory it creates, and the warning JSON is assembled in bash.
+sym_sid="symlink-sess"
+sym_file="$STATE/$(printf '%s' "$sym_sid" | sha256sum | cut -c1-16)"
+victim="$TMP/victim"; printf 'keep\n' > "$victim"
+ln -s "$victim" "$sym_file"
+run_hook "$(bash_call "$sym_sid" "s1")" >/dev/null
+ok "#2979: a symlink at the state path is not followed" '[ "$(cat "$victim")" = keep ] && [ -L "$sym_file" ]'
+rm -f "$sym_file"
+ok "#2979: no tmp file is left behind" '[ -z "$(find "$STATE" -name "*.tmp.*" 2>/dev/null)" ]'
+run_hook "$(bash_call "trace-sess" "t0")" >/dev/null
+printf '%s' "$(bash_call "trace-sess" "t1")" > "$TMP/p1"
+if command -v strace >/dev/null 2>&1; then
+  strace -f -qq -e trace=execve -o "$TMP/tr" bash "$HOOK" < "$TMP/p1" >/dev/null 2>&1
+  execs="$(grep -E 'execve\(.*= 0' "$TMP/tr" | sed -E 's/^[0-9]+ +execve\("([^"]+)".*/\1/;s#.*/##' | sort | tr '\n' ' ')"
+  ok "#2979: a steady call execs only bash, jq and sha256sum (got: $execs)" '[ "$execs" = "bash jq sha256sum " ]'
+fi
+rm -rf "$TMP/fresh"
+CCC_STATE_DIR="$TMP/fresh" bash "$HOOK" < "$TMP/p1" >/dev/null
+ok "#2979: a directory it creates is still 0700" '[ "$(stat -c %a "$TMP/fresh/tool-streak")" = 700 ]'
+for i in 1 2 3; do out="$(run_hook "$(bash_call "json-sess" "same")")"; done
+ok "#2979: the warning is valid hookSpecificOutput JSON" \
+  'jq -e ".hookSpecificOutput.hookEventName == \"PostToolUse\" and (.hookSpecificOutput.additionalContext | startswith(\"tool-streak: the same Bash call was issued 3 times\"))" <<<"$out" >/dev/null'
+ok "#2979: the warning keeps the former jq -n layout" \
+  '[ "$out" = "$(jq -n --arg ctx "$(jq -r .hookSpecificOutput.additionalContext <<<"$out")" "{hookSpecificOutput:{hookEventName:\"PostToolUse\",additionalContext:\$ctx}}")" ]'
+
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]
