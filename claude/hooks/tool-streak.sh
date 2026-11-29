@@ -62,8 +62,12 @@ sid_hash="${sid_digest:0:16}"
 call_hash="${call_digest:0:32}"
 
 STATE_DIR="${CCC_STATE_DIR:-${HOME:-/root}/.claude/state}/tool-streak"
-[ -d "$STATE_DIR" ] || mkdir -p "$STATE_DIR" 2>/dev/null || exit 0
-chmod 700 "$STATE_DIR" 2>/dev/null || :
+# umask 077 already makes a new directory 0700; chmod only the one we create
+# instead of exec'ing it on every call (#2979).
+if [ ! -d "$STATE_DIR" ]; then
+  mkdir -p "$STATE_DIR" 2>/dev/null || exit 0
+  chmod 700 "$STATE_DIR" 2>/dev/null || :
+fi
 state="$STATE_DIR/$sid_hash"
 
 prev_hash=""; count=0; warned=0
@@ -78,10 +82,12 @@ if [ "$prev_hash" = "$call_hash" ]; then count=$((count + 1)); else count=1; war
 emit=0
 if [ "$count" -ge "$LIMIT" ] && [ "$warned" -eq 0 ]; then emit=1; warned=1; fi
 
-tmp="$state.tmp.$$"
-if printf '%s %s %s\n' "$call_hash" "$count" "$warned" > "$tmp" 2>/dev/null; then
-  mv -f "$tmp" "$state" 2>/dev/null || rm -f "$tmp" 2>/dev/null
-fi
+# One short write in place instead of tmp + mv (#2979: the mv exec was paid on
+# every call). A concurrent reader that catches the file mid-write parses a
+# bad line and resets to count=1, so the worst case is one missed warning.
+# A symlink at the state path is never followed.
+[ -L "$state" ] && exit 0
+printf '%s %s %s\n' "$call_hash" "$count" "$warned" 2>/dev/null > "$state" || :
 # Prune stale sessions on about one call in CCC_TOOL_STREAK_PRUNE_EVERY
 # (default 16): a 2-day-old file of three fields can wait a few more calls,
 # and the find exec was paid on every mutating call (#2960). 1 = every call.
@@ -93,5 +99,8 @@ fi
 [ "$emit" -eq 1 ] || exit 0
 
 ctx="tool-streak: the same $tool call was issued $count times in a row with identical input. Repeating it is unlikely to change the result — re-read the error, change the approach, or stop and report the blocker."
-jq -n --arg ctx "$ctx" '{hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:$ctx}}' 2>/dev/null || :
+# Closed-form values (an allowlisted tool name and a number), so the JSON is
+# assembled in bash; byte-identical to the former `jq -n` output.
+case "$tool" in Bash|Edit|Write|MultiEdit|NotebookEdit) ;; *) exit 0 ;; esac
+printf '{\n  "hookSpecificOutput": {\n    "hookEventName": "PostToolUse",\n    "additionalContext": "%s"\n  }\n}\n' "$ctx"
 exit 0

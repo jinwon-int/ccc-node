@@ -2,6 +2,12 @@
 # PostToolUse audit hook — body-free record of mutating tool completions.
 # PostToolUse cannot block; always exit 0. Raw commands, paths and session ids
 # are inspected only to derive booleans/opaque refs and are never persisted.
+#
+# Registered with `"async": true` (#2979): it prints nothing, so Claude Code
+# does not wait for it. A record can therefore land a moment after the tool
+# call returns; the opt-in Stop gate (evidence-gate.sh) reads this log seconds
+# later, and a `claude -p` run that exits at once may drop its last record.
+# Keep this hook output-free (hook-async-policy.test.sh pins it).
 set -uo pipefail
 
 # #2960: builtins instead of forks wherever the result is the same. This hook
