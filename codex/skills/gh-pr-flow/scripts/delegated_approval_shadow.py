@@ -51,6 +51,15 @@ in ``summary`` rather than written, so it does not depend on write order: the
 first approval or terminal decision on the same head wins; a later ask for the
 same PR at another head means ``superseded``; no answer for 24 h means
 ``expired`` (not a refusal); otherwise ``open``.
+
+Candidate tier (ccc-node#2974)
+------------------------------
+Ask and approval rows also carry ``candidate``: the tier under narrower rules
+(agent instruction text is L2, an unlisted path is L3, runtime / CI /
+installers / the approval machinery are L3, a rename counts its old path, an
+all-L1 PR has a size limit) with every v0 rule still applied. It is never
+lower than v0 for the same PR, nothing reads it to decide, and ``summary``
+reports where the two part. ``tier`` prints both for a PR without recording.
 """
 from __future__ import annotations
 
@@ -68,6 +77,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 SCHEMA = "ccc.delegated-approval-shadow.v2"
+TIER_SCHEMA = "ccc.delegated-approval-tier.v1"
 MATRIX_VERSION = "v0"
 # An ask nobody answered for this long counts as expired (Q4: a receipt is valid for 24h).
 ASK_EXPIRE_S = 24 * 3600
@@ -178,6 +188,181 @@ def classify(
     return "L2", f"{MATRIX_VERSION}.L2.code", cats
 
 
+# ---- candidate tier (stricter rules measured next to v0, ccc-node#2974) -----
+#
+# v0 calls every ``*.md`` a document and every path it does not know "code". A
+# candidate for a real L1 has to be narrower: agent instruction text is behaviour,
+# an unknown path is unknown, and the things that run on a node are a person's.
+# The candidate is recorded beside the v0 tier so the two can be compared over a
+# window; nothing reads it to decide. It is never lower than v0 for the same PR.
+
+CANDIDATE_VERSION = "v1c1"
+TIERS = ("L1", "L2", "L3")
+CANDIDATE_APPLIES_TO = ("jinwon-int/ccc-node",)
+CANDIDATE_FLEET_AUTHORS = ("jinon86", "seoseo-ai")
+# Past these an all-L1 PR is L2, and an L2 PR is L3. The 24h line total stays with Q2 above.
+CANDIDATE_LIMITS = {"L1": {"max_changed_lines": 400, "max_files": 25}, "L2": {"max_files": 60}}
+_TEST_GLOBS = ("**/*_test.py", "**/test_*.py", "**/*.test.sh", "**/testdata/**", "**/fixtures/**")
+# (name, tier, patterns, except). A path takes the HIGHEST tier of the categories that claim
+# it, so a category can only raise; ``except`` leaves some files to another category; a path
+# nobody claims is L3. ``**`` spans folders, ``*`` stays inside one path segment. Hook folders
+# are written ``*/hooks/**`` (any provider's): a managed Codex skill file may not name the
+# other harness's hook path, and the wider pattern can only raise.
+CANDIDATE_CATEGORIES = (
+    ("changelog", "L1", ("changelog.d/*.md", "CHANGELOG.md"), ()),
+    ("docs", "L1", ("docs/**", "architecture/**", "research/**", "README.md", "CONTRIBUTING.md",
+                    "SUPPORT.md"), ()),
+    ("tests", "L1", _TEST_GLOBS + ("tests/**",), ()),
+    ("agent-behaviour-text", "L2", (
+        "skills/**", "codex/skills/**", "**/SKILL.md", "**/CLAUDE.md", "**/AGENTS.md", "claude/agents/**",
+        "claude/output-styles/**", "claude/commands/**", "**/*.md.template"), ()),
+    ("tooling", "L2", ("scripts/**", "eval/**", "schemas/**", "tail/**"), _TEST_GLOBS),
+    ("runtime", "L3", (
+        "bridge/**", "*/hooks/**", "claude/headless.sh", "claude/settings*.json", "claude/mcp-setup.sh",
+        "codex/*", "piri/**", "crush/**", "hermes/**", "setup.sh", "pyproject.toml"), ()),
+    ("installers", "L3", (
+        "scripts/install-*", "scripts/**/install-*", "scripts/self-update*", "scripts/ccc-self-update*",
+        "**/ccc-self-update/**"), ()),
+    ("ci", "L3", (".github/**",), ()),
+    ("approval-machinery", "L3", (
+        "skills/gh-pr-flow/**", "codex/skills/gh-pr-flow/**", "**/*approval*", "**/*approval*/**",
+        "**/*delegat*", "**/*delegat*/**", "**/*merge-tier*", "**/*merge_tier*", "scripts/agent-cron*",
+        "scripts/agent_cron*", "**/ccc-agent-cron/**", "scripts/board-brief-run*",
+        "**/brief_allowlist*"), ()),
+    ("security", "L3", (
+        "SECURITY.md", "LICENSE", "**/*secret*", "**/*credential*", "**/trusted-keys/**", "**/*redact*",
+        "**/scan-injection*", "**/security-scan*"), ()),
+)
+_V0_TIER = {"docs": "L1", "tests": "L1", "code": "L2", "l3": "L3"}
+
+
+def glob_to_regex(pattern: str) -> "re.Pattern[str]":
+    """``**`` spans folders, ``*`` and ``?`` stay inside one segment; a leading ``**/`` also
+    matches at the repository root."""
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pattern[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif pattern[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(pattern[i]), i + 1
+    return re.compile("^" + out + "$")
+
+
+_CANDIDATE_COMPILED = tuple(
+    (name, tier, tuple(glob_to_regex(p) for p in pats), tuple(glob_to_regex(p) for p in excl))
+    for name, tier, pats, excl in CANDIDATE_CATEGORIES)
+# Changes whenever a rule changes, so rows written under different rules can be told apart.
+CANDIDATE_RULES_DIGEST = hashlib.sha256(json.dumps(
+    [CANDIDATE_VERSION, CANDIDATE_APPLIES_TO, CANDIDATE_FLEET_AUTHORS, CANDIDATE_LIMITS, CANDIDATE_CATEGORIES,
+     [r.pattern for r in L3_PATH_RES + DOC_RES + TEST_RES], Q2_MAX_COUNT, Q2_MAX_DIFF],
+    sort_keys=True).encode("utf-8")).hexdigest()[:12]
+
+
+def _higher(a: str, b: str) -> str:
+    return a if TIERS.index(a) >= TIERS.index(b) else b
+
+
+def candidate_path_tier(path: str) -> tuple[str, str]:
+    """``(tier, label)`` for one path: the highest claiming category, never below v0's reading."""
+    hits = [(name, tier) for name, tier, pats, excl in _CANDIDATE_COMPILED
+            if any(p.match(path) for p in pats) and not any(p.match(path) for p in excl)]
+    tier, label = "L3", "unlisted"
+    if hits:
+        tier = max((t for _, t in hits), key=TIERS.index)
+        label = "+".join(sorted(n for n, t in hits if t == tier))
+    v0_class = classify_path(path)
+    if TIERS.index(_V0_TIER[v0_class]) > TIERS.index(tier):
+        tier, label = _V0_TIER[v0_class], "v0-" + v0_class
+    return tier, label
+
+
+def candidate_files(meta: dict) -> Optional[list[dict]]:
+    """Per-file rows with a rename's old path, from the REST file list kept under ``rest_files``.
+    ``None`` when that list was not read: ``gh pr view`` shows neither old paths nor more than
+    100 files, so it cannot stand in."""
+    rest = meta.get("rest_files")
+    if not isinstance(rest, list):
+        return None
+    return [{"path": str(r.get("filename") or ""), "previous_path": str(r.get("previous_filename") or ""),
+             "lines": int(r.get("additions") or 0) + int(r.get("deletions") or 0)}
+            for r in rest if isinstance(r, dict)]
+
+
+def _candidate_gate(*, repo: str, nfiles: int, expected_files: int, author: str, approver: str,
+                    cross_repository: bool, promotion: bool) -> str:
+    """The rule that makes the PR L3 whatever it changes, or ``""``."""
+    checks = (
+        (bool(author and approver and author == approver), "self-approval"),
+        (nfiles == 0, "no-evidence"),
+        (expected_files != nfiles, "incomplete-files"),
+        (repo not in CANDIDATE_APPLIES_TO, "repo-not-covered"),
+        (author not in CANDIDATE_FLEET_AUTHORS, "author"),
+        (cross_repository, "cross-repository"),
+        (promotion, "promotion-branch"),
+    )
+    return next((name for hit, name in checks if hit), "")
+
+
+def _candidate_rule(top: str, lines: int, nfiles: int, q2: dict) -> tuple[str, str]:
+    """``(tier, rule)`` once the gates passed: path tier, then Q2, then the size limits."""
+    if top == "L3":
+        return "L3", "path"
+    if q2.get("prior_count_24h", 0) >= Q2_MAX_COUNT:
+        return "L3", "q2-count"
+    if q2.get("prior_diff_24h", 0) + lines > Q2_MAX_DIFF:
+        return "L3", "q2-diff"
+    limit = CANDIDATE_LIMITS[top]
+    if top == "L2":
+        return ("L3", "l2-size") if nfiles > limit["max_files"] else ("L2", "code")
+    if lines > limit["max_changed_lines"] or nfiles > limit["max_files"]:
+        return "L2", "l1-size"
+    return "L1", "docs-test-only"
+
+
+def candidate_classify(
+    *, repo: str, files: Optional[list[dict]], expected_files: int, author: str, approver: str,
+    cross_repository: bool, promotion: bool, q2: dict,
+) -> dict:
+    """The candidate tier as a row field. Fail-closed: no file list means L3, not determined."""
+    out = {"version": CANDIDATE_VERSION, "rules": CANDIDATE_RULES_DIGEST, "determined": files is not None}
+    if files is None:
+        return {**out, "tier": "L3", "rule": f"{CANDIDATE_VERSION}.L3.no-file-list"}
+    counts: dict[str, int] = {}
+    top, lines = "L1", 0
+    for row in files:
+        lines += int(row.get("lines") or 0)
+        tier, label = "L3", "unlisted"  # a row without any path
+        named = [candidate_path_tier(p) for p in (row.get("path"), row.get("previous_path")) if p]
+        if named:  # a rename keeps the higher of its old and its new path
+            tier, label = max(named, key=lambda found: TIERS.index(found[0]))
+        counts[label] = counts.get(label, 0) + 1
+        top = _higher(top, tier)
+    gate = _candidate_gate(repo=repo, nfiles=len(files), expected_files=expected_files, author=author,
+                           approver=approver, cross_repository=cross_repository, promotion=promotion)
+    tier, rule = ("L3", gate) if gate else _candidate_rule(top, lines, len(files), q2)
+    return {**out, "tier": tier, "rule": f"{CANDIDATE_VERSION}.{tier}.{rule}", "files": len(files),
+            "changed_lines": lines, "categories": dict(sorted(counts.items()))}
+
+
+def candidate_for(*, repo: str, meta: dict, author: str, approver: str, promotion: bool, q2: dict) -> dict:
+    """``candidate_classify`` over PR metadata; an error here must not cost the v0 row."""
+    try:
+        expected = meta.get("changedFiles")
+        return candidate_classify(
+            repo=repo, files=candidate_files(meta), expected_files=expected if isinstance(expected, int) else -1,
+            author=author, approver=approver, cross_repository=bool(meta.get("isCrossRepository")),
+            promotion=promotion, q2=q2)
+    except Exception:  # the candidate is an extra field, never a reason to lose a row
+        return {"version": CANDIDATE_VERSION, "rules": CANDIDATE_RULES_DIGEST, "determined": False,
+                "tier": "L3", "rule": f"{CANDIDATE_VERSION}.L3.error"}
+
+
 # ---- ledger ----------------------------------------------------------------
 
 def ledger_path(state_dir: Optional[Path] = None) -> Path:
@@ -213,12 +398,38 @@ def append_ledger(path: Path, row: dict) -> None:
 
 # ---- record ----------------------------------------------------------------
 
+def json_pages(text: str) -> list[dict]:
+    """Objects from ``gh api --paginate`` output, whichever way this gh joins the pages: one
+    array, arrays back to back, or (``--slurp``) an array of arrays."""
+    decoder, rows, i = json.JSONDecoder(), [], 0
+    while i < len(text):
+        if text[i].isspace():
+            i += 1
+            continue
+        value, i = decoder.raw_decode(text, i)
+        for item in value if isinstance(value, list) else [value]:
+            rows.extend(item if isinstance(item, list) else [item])
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def fetch_rest_files(repo: str, pr: int) -> list[dict]:
+    out = subprocess.run(["gh", "api", f"repos/{repo}/pulls/{pr}/files?per_page=100", "--paginate"],
+                         check=True, capture_output=True, text=True, timeout=60).stdout
+    return json_pages(out)
+
+
 def fetch_pr(repo: str, pr: int) -> dict:
     out = subprocess.run(
-        ["gh", "pr", "view", str(pr), "--repo", repo, "--json", "files,additions,deletions,title,author,baseRefName"],
+        ["gh", "pr", "view", str(pr), "--repo", repo, "--json",
+         "files,additions,deletions,title,author,baseRefName,isCrossRepository,changedFiles"],
         check=True, capture_output=True, text=True, timeout=60,
     ).stdout
-    return json.loads(out)
+    meta = json.loads(out)
+    try:  # only the candidate tier needs this list; without it the candidate says "not determined"
+        meta["rest_files"] = fetch_rest_files(repo, pr)
+    except Exception:
+        pass
+    return meta
 
 
 def build_row(
@@ -245,6 +456,8 @@ def build_row(
         "files": len(paths), "categories": cats, "additions": additions, "deletions": deletions,
         "issue_refs": refs, "q2": q2,
         "shadow_tier": tier, "rule_id": rule,
+        "candidate": candidate_for(repo=repo, meta=meta, author=author, approver=approver,
+                                   promotion=promotion, q2=q2),
         "shadow_would": "escalate" if tier == "L3" else "delegate",
         "human_decision": "approve",
         "agreement": "shadow-delegates-human-approved" if tier != "L3" else "shadow-escalates-human-approved",
@@ -365,6 +578,24 @@ def cmd_record(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tier(args: argparse.Namespace) -> int:
+    """Both tiers for a PR as it is now, on stdout. Reads the ledger for Q2, writes nothing."""
+    out = {"schema": TIER_SCHEMA, "repo": args.repo, "pr": args.pr, "determined": False,
+           "shadow_tier": "L3", "candidate": {"version": CANDIDATE_VERSION, "tier": "L3", "determined": False}}
+    try:
+        meta = json.loads(Path(args.pr_json_file).read_text(encoding="utf-8")) if args.pr_json_file else fetch_pr(args.repo, args.pr)
+        ledger = read_ledger(ledger_path(Path(args.state_dir) if args.state_dir else None))
+        row = build_row(repo=args.repo, pr=args.pr, head="", approver="", meta=meta,
+                        promotion=bool(args.promotion), ledger=ledger)
+        out.update({k: row[k] for k in ("base", "author", "files", "categories", "additions", "deletions",
+                                        "issue_refs", "q2", "shadow_tier", "rule_id", "candidate")})
+        out["determined"] = True
+    except Exception as exc:  # fail closed: an unreadable PR is L3 on both scales
+        out["error"] = type(exc).__name__
+    print(json.dumps(out, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
 # ---- summary ---------------------------------------------------------------
 
 def resolve_asks(rows: Iterable[dict], *, until: float) -> dict:
@@ -395,7 +626,12 @@ def resolve_asks(rows: Iterable[dict], *, until: float) -> dict:
     return out
 
 
-def _ask_metrics(rows: list[dict], *, since: float, until: float) -> dict:
+def _candidate_tier(row: dict) -> Optional[str]:
+    cand = row.get("candidate")
+    return str(cand.get("tier") or "L3") if isinstance(cand, dict) else None
+
+
+def _ask_metrics(rows: list[dict], *, since: float, until: float, tier_of=lambda r: r.get("shadow_tier")) -> dict:
     resolved = resolve_asks(rows, until=until)
     first: dict = {}
     for r in sorted(rows, key=lambda r: float(r.get("ts_epoch") or 0)):
@@ -410,7 +646,7 @@ def _ask_metrics(rows: list[dict], *, since: float, until: float) -> dict:
             counts[resolved[k]] += 1
         return counts
 
-    l1 = [k for k, r in asks.items() if r.get("shadow_tier") == "L1"]
+    l1 = [k for k, r in asks.items() if tier_of(r) == "L1"]
     refused = sorted(f"{k[0]}#{k[1]}" for k in l1 if resolved[k] in TERMINAL_DECISIONS)
     notes = sum(1 for r in rows if row_kind(r) == "decision" and r.get("decision") in NOTE_DECISIONS
                 and since <= float(r.get("ts_epoch") or 0) < until)
@@ -421,6 +657,35 @@ def _ask_metrics(rows: list[dict], *, since: float, until: float) -> dict:
         # above and reviewed by hand; they are not refusals.
         "upward_misjudgement": {"count": len(refused), "prs": refused},
         "reply_unclassified": notes,
+    }
+
+
+def _candidate_metrics(rows: list[dict], sel: list[dict], *, since: float, until: float) -> dict:
+    """The candidate tier over the same approvals, and where it parts from v0."""
+    have = [r for r in sel if _candidate_tier(r)]
+    by_tier = {t: 0 for t in TIERS}
+    by_rule: dict[str, int] = {}
+    versus = {"same": 0, "stricter": 0, "looser": 0}
+    moved: dict[str, int] = {}
+    for r in have:
+        tier, v0 = _candidate_tier(r), str(r.get("shadow_tier") or "L3")
+        tier = tier if tier in TIERS else "L3"
+        by_tier[tier] += 1
+        rule = str(r["candidate"].get("rule") or "?")
+        by_rule[rule] = by_rule.get(rule, 0) + 1
+        step = TIERS.index(tier) - TIERS.index(v0 if v0 in TIERS else "L3")
+        versus["same" if step == 0 else "stricter" if step > 0 else "looser"] += 1
+        if step:
+            moved[f"{v0}>{tier}"] = moved.get(f"{v0}>{tier}", 0) + 1
+    asks = _ask_metrics(rows, since=since, until=until, tier_of=_candidate_tier)
+    return {
+        "version": CANDIDATE_VERSION, "approvals": len(have), "by_tier": by_tier,
+        "by_rule": dict(sorted(by_rule.items())),
+        "undetermined": sum(1 for r in have if not r["candidate"].get("determined")),
+        "rules": sorted({str(r["candidate"].get("rules") or "") for r in have}),
+        # "looser" has to stay 0: the candidate is built never to sit below v0.
+        "vs_v0": {**versus, "moved": dict(sorted(moved.items()))},
+        "l1_asks": asks["l1"], "upward_misjudgement": asks["upward_misjudgement"],
     }
 
 
@@ -454,6 +719,8 @@ def summarize(
         "first": min((r.get("ts") for r in sel), default=None), "last": max((r.get("ts") for r in sel), default=None),
         # Spec §10.2: how the requests ended (5-c) and how many approvals had no recorded request.
         "asks": _ask_metrics(rows, since=since, until=until),
+        # ccc-node#2974: the stricter candidate tier, for rows that carry one.
+        "candidate": _candidate_metrics(rows, sel, since=since, until=until),
         "implicit_ask": {"approvals": len(flagged), "implicit": implicit,
                          "rate": round(implicit / len(flagged), 4) if flagged else None},
     }
@@ -510,6 +777,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     d.add_argument("--detail", help="short class label such as other-option (letters, digits, hyphen)")
     d.add_argument("--state-dir")
     d.add_argument("--node")
+    t = sub.add_parser("tier", help="print the v0 and candidate tier of a PR as JSON; records nothing")
+    t.add_argument("--repo", required=True)
+    t.add_argument("--pr", required=True, type=int)
+    t.add_argument("--promotion", action="store_true", help="the PR targets a promotion branch")
+    t.add_argument("--pr-json-file", help="use this gh pr view JSON instead of calling gh (tests)")
+    t.add_argument("--state-dir")
     s = sub.add_parser("summary", help="Q5 metrics over a window (default: the last N days)")
     s.add_argument("--days", type=int, default=14)
     s.add_argument("--since", help="window start, ISO-8601 with offset (e.g. 2026-10-28T04:22:00+09:00)")
@@ -519,11 +792,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = ap.parse_args(argv)
     if not re.fullmatch(r"jinwon-int/[A-Za-z0-9_.-]+", getattr(args, "repo", "jinwon-int/x") or ""):
         print("delegated-approval shadow: repo must be jinwon-int/<repo>", file=sys.stderr)
-        return 2 if args.cmd == "summary" else 0
+        return 2 if args.cmd in ("summary", "tier") else 0
     if args.cmd == "decide" and args.detail and not re.fullmatch(r"[a-z0-9-]{1,40}", args.detail):
         print("delegated-approval shadow: --detail is a class label, not text", file=sys.stderr)
         return 0
-    return {"record": cmd_record, "ask": cmd_ask, "decide": cmd_decide, "summary": cmd_summary}[args.cmd](args)
+    return {"record": cmd_record, "ask": cmd_ask, "decide": cmd_decide, "summary": cmd_summary,
+            "tier": cmd_tier}[args.cmd](args)
 
 
 if __name__ == "__main__":

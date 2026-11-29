@@ -40,6 +40,70 @@ jinwon-int/ccc-node#2137.
 Each approval row also carries `shadow_would` (`delegate` for L1/L2, `escalate`
 for L3), `human_decision: approve`, and `agreement`.
 
+## Candidate tier (`v1c1`, recorded next to v0 — #2974)
+
+v0 reads every `*.md` as a document and every path it does not know as code.
+That is too wide for a tier that may one day merge without a person, so each
+`ask` and `approve` row also carries a **candidate** tier from narrower rules.
+It is a second column, not a second judge: the same recorder, the same
+evidence, nothing reads it to decide, and v0's fields and metrics are
+unchanged. (#2978 had added a standalone judge script for this; it overlapped
+this recorder and lacked the Q2, self-approval and promotion-branch rules, so
+its rules moved here and the script was removed.)
+
+```json
+"candidate": {"version": "v1c1", "rules": "<12-hex digest of the rules>", "determined": true,
+              "tier": "L2", "rule": "v1c1.L2.code", "files": 3, "changed_lines": 120,
+              "categories": {"docs": 1, "tooling": 2}}
+```
+
+A changed path — and a rename's old path — takes the **highest** tier of the
+categories that claim it, and never a tier below v0's reading of the same path
+(labels `v0-l3`, `v0-code`). A category can only raise. A path no category
+claims is L3.
+
+| tier | categories (ccc-node) |
+|---|---|
+| L1 | changelog fragments, `docs/` `architecture/` `research/`, tests (outside guarded folders) |
+| L2 | skill and agent instruction text (`skills/**`, `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, agents, output styles, templates), `scripts/` tooling, eval, schemas |
+| L3 | bridge, hooks, settings, top-level `codex/` files, installers and self-update, CI, the approval machinery (this recorder, `gh-pr-flow`, the reply hook, agent-cron, the brief-run guard), security files, anything unlisted |
+
+| rule (`v1c1.<tier>.<name>`) | when |
+|---|---|
+| `L3.self-approval` · `L3.promotion-branch` · `L3.q2-count` · `L3.q2-diff` | the v0 rules, applied unchanged |
+| `L3.no-evidence` · `L3.incomplete-files` | no file read, or fewer files read than the PR reports |
+| `L3.no-file-list` · `L3.error` | the REST file list could not be read / the candidate failed — `determined: false`, the v0 row is still written |
+| `L3.repo-not-covered` | the categories describe ccc-node only; every other repository is L3 until it has its own |
+| `L3.author` · `L3.cross-repository` | author outside the fleet accounts, or a PR from another repository |
+| `L3.path` | any path in an L3 category or unlisted |
+| `L3.l2-size` | an L2 PR with more than 60 files |
+| `L2.l1-size` | an all-L1 PR over 400 changed lines or 25 files |
+| `L2.code` · `L1.docs-test-only` | as in v0, over the categories above |
+
+Tests that live in a guarded folder stay L3: a weakened safety test is a
+runtime change. The recorder, its tests and this page are L3 themselves, so a
+change to what counts as low-risk always goes to a person.
+
+`gh pr view` shows neither a rename's old path nor more than 100 files, so the
+recorder also reads `repos/<repo>/pulls/<n>/files` (one more read-only call per
+row).
+
+```bash
+python3 "$S" tier --repo jinwon-int/ccc-node --pr 123   # both tiers as JSON; reads the ledger for Q2, records nothing
+```
+
+`summary` gains a `candidate` object: `by_tier`, `by_rule`, `undetermined`,
+`vs_v0` (`same` / `stricter` / `looser` and the moves such as `L1>L2`;
+`looser` must stay 0), and `l1_asks` / `upward_misjudgement` counted on the
+candidate's L1 instead of v0's. Rows written before this field are skipped
+there and counted as before everywhere else.
+
+Replayed read-only over the 77 PRs merged into ccc-node from 2026-11-22 to
+2026-11-29 (no Q2 history): v0 **L1 4 · L2 60 · L3 13**, candidate **L1 3 ·
+L2 25 · L3 49**, none looser, none undetermined. 35 PRs v0 calls plain code
+touch runtime, CI, installers or the approval machinery; the one L1 that moved
+was a Markdown file under `claude/hooks/` that is injected into every session.
+
 ## Requests and refusals (spec §10.2 5-d, schema v2)
 
 An approval row exists only when a person approved, so a refusal left nothing
@@ -161,6 +225,7 @@ python3 "$S" summary --since 2026-10-28T04:22:00+09:00 --until 2026-11-11T04:22:
   --ledger nodes/a.jsonl --ledger nodes/b.jsonl   # a fixed window over collected ledgers
 # → total, by_tier, by_rule, agreement_rate (= L1+L2 share), escalation_rate, repos, first/last,
 #   asks{total, by_resolution, l1, upward_misjudgement, reply_unclassified}, implicit_ask{…}
+#   candidate{version, approvals, by_tier, by_rule, undetermined, rules, vs_v0, l1_asks, upward_misjudgement}
 ```
 
 A ledger is per node (each node approves from its own checkout). **A window

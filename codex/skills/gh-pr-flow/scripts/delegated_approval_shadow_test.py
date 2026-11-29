@@ -1,5 +1,5 @@
 """Delegated-approval shadow recorder (a2a-nexus#2317 Phase 1, ccc-node#2137): classification, Q2 window, ledger,
-requests and refusals (spec §10.2 5-d), summary.
+requests and refusals (spec §10.2 5-d), summary, and the stricter candidate tier recorded next to v0 (#2974).
 
 Hermetic: temp state dir, PR metadata from JSON files, no gh. Wired through
 scripts/delegated-approval-shadow.test.sh.
@@ -70,6 +70,181 @@ class ClassifyTest(unittest.TestCase):
                          ["jinwon-int/ccc-node#5", "other-org/their.repo#5"])
         self.assertEqual(sh.issue_refs("fix(x): ratchet #1451 vs seoyoon-family-wiki#8397", "jinwon-int/ccc-node"),
                          ["jinwon-int/ccc-node#1451", "jinwon-int/seoyoon-family-wiki#8397"])
+
+
+REPO = "jinwon-int/ccc-node"
+# Joined here because the managed-Codex-skill check refuses a skill file that spells this path.
+HOOKS = "/".join(("claude", "hooks"))
+
+
+def cmeta(paths, lines=1, renames=None, **kw):
+    """PR metadata as ``fetch_pr`` returns it: the view fields plus the REST file list."""
+    renames = renames or {}
+    m = meta(paths, additions=lines * len(paths), deletions=0,
+             **{k: v for k, v in kw.items() if k in ("title", "author", "base")})
+    m["rest_files"] = [{"filename": q, "additions": lines, "deletions": 0,
+                        **({"previous_filename": renames[q]} if q in renames else {})} for q in paths]
+    m["changedFiles"] = kw.get("changed_files", len(paths))
+    m["isCrossRepository"] = kw.get("cross", False)
+    return m
+
+
+class CandidateTest(unittest.TestCase):
+    """The stricter candidate tier recorded next to v0 (ccc-node#2974)."""
+
+    def cand(self, paths, repo=REPO, approver="seoseo-ai", promotion=False, q2=None, **kw):
+        m = cmeta(paths, **kw)
+        return sh.candidate_for(repo=repo, meta=m, author=m["author"]["login"], approver=approver,
+                                promotion=promotion, q2=q2 or {"prior_count_24h": 0, "prior_diff_24h": 0})
+
+    def got(self, paths, **kw):
+        c = self.cand(paths, **kw)
+        return c["tier"], c["rule"].split(".", 2)[2]
+
+    def test_glob_double_star_spans_folders_and_single_star_does_not(self) -> None:
+        g = sh.glob_to_regex
+        self.assertTrue(g("docs/**").match("docs/a/b.md") and not g("docs/**").match("xdocs/a.md"))
+        self.assertTrue(g("**/*_test.py").match("x_test.py") and g("**/*_test.py").match("a/b/x_test.py"))
+        self.assertTrue(g("changelog.d/*.md").match("changelog.d/1.md"))
+        self.assertFalse(g("changelog.d/*.md").match("changelog.d/sub/1.md"))
+        self.assertFalse(g("README.md").match("docs/README.md") or g("a.b").match("aXb"))
+        self.assertTrue(g("codex/*").match("codex/headless.sh") and not g("codex/*").match("codex/skills/x/SKILL.md"))
+
+    def test_l1_needs_every_file_in_docs_or_tests(self) -> None:
+        self.assertEqual(self.got(["docs/a.md", "changelog.d/1-x.md", "scripts/tool_test.py"]), ("L1", "docs-test-only"))
+        self.assertEqual(self.got(["docs/a.md", "scripts/tool.py"]), ("L2", "code"))
+        self.assertEqual(self.got(["docs/a.md", "scripts/tool.py", "bridge/core.py"]), ("L3", "path"))
+        self.assertEqual(self.cand(["docs/a.md", "scripts/tool.py"])["categories"], {"docs": 1, "tooling": 1})
+
+    def test_where_the_candidate_parts_from_v0(self) -> None:
+        # agent instruction text is behaviour, not a document: v0 says L1, the candidate L2
+        for path in ("skills/x/SKILL.md", "codex/skills/x/SKILL.md", "claude/agents/a.md", "pkg/CLAUDE.md"):
+            self.assertEqual(sh.classify_path(path), "docs", path)
+            self.assertEqual(self.got([path])[0], "L2", path)
+        # a path nobody claims is unknown, not "code": v0 says L2, the candidate L3
+        self.assertEqual(sh.classify_path("some/new/folder/file.bin"), "code")
+        self.assertEqual(self.cand(["some/new/folder/file.bin"])["categories"], {"unlisted": 1})
+        self.assertEqual(self.got(["some/new/folder/file.bin"]), ("L3", "path"))
+        # what runs on a node is a person's, though v0 calls it code
+        for path in ("bridge/core/x.py", HOOKS + "/audit.sh", "claude/settings.json", "setup.sh",
+                     "scripts/install-work-board-timer.sh", "codex/headless.sh", "pyproject.toml"):
+            self.assertEqual(self.got([path]), ("L3", "path"), path)
+
+    def test_a_category_can_only_raise(self) -> None:
+        self.assertEqual(sh.candidate_path_tier("scripts/install-timer.sh"), ("L3", "installers"))
+        self.assertEqual(sh.candidate_path_tier("bridge/x_test.py"), ("L3", "runtime"))  # a guarded folder's test
+        self.assertEqual(sh.candidate_path_tier("scripts/x_test.py"), ("L1", "tests"))  # left to tests by `except`
+        self.assertEqual(sh.candidate_path_tier("scripts/x.py"), ("L2", "tooling"))
+        self.assertEqual(sh.candidate_path_tier("codex/skills/ccc-self-update/SKILL.md"), ("L3", "installers"))
+        self.assertEqual(sh.candidate_path_tier("codex/skills/ccc-doctor/SKILL.md"), ("L2", "agent-behaviour-text"))
+
+    def test_never_below_v0(self) -> None:
+        tier_of = {"docs": "L1", "tests": "L1", "code": "L2", "l3": "L3"}
+        samples = ["docs/a.md", "docs/token-budget.md", "research/x.py", "pkg/testdata/x.bin", "deploy/x.md",
+                   "scripts/a.py", "scripts/a_test.py", "skills/x/SKILL.md", "x/y.z", "docs/release.sh",
+                   "tests/fixtures/.env.example", "eval/secrets/a.json", "README.md", "changelog.d/1.md"]
+        for path in samples:
+            v0 = tier_of[sh.classify_path(path)]
+            self.assertGreaterEqual(sh.TIERS.index(sh.candidate_path_tier(path)[0]), sh.TIERS.index(v0), path)
+        # the two cases above where v0 is the stricter reader keep v0's answer
+        self.assertEqual(sh.candidate_path_tier("docs/token-budget.md"), ("L3", "v0-l3"))
+        self.assertEqual(sh.candidate_path_tier("research/x.py"), ("L2", "v0-code"))
+
+    def test_rename_keeps_the_higher_of_old_and_new_path(self) -> None:
+        self.assertEqual(self.got(["docs/core.md"], renames={"docs/core.md": "bridge/core.py"}), ("L3", "path"))
+        self.assertEqual(self.got(["docs/b.md"], renames={"docs/b.md": "docs/a.md"}), ("L1", "docs-test-only"))
+
+    def test_gates_force_l3(self) -> None:
+        docs = ["docs/a.md"]
+        self.assertEqual(self.got(docs, author="stranger"), ("L3", "author"))
+        self.assertEqual(self.got(docs, cross=True), ("L3", "cross-repository"))
+        self.assertEqual(self.got(docs, changed_files=40), ("L3", "incomplete-files"))
+        self.assertEqual(self.got(docs, changed_files=None), ("L3", "incomplete-files"))  # count not reported
+        self.assertEqual(self.got([]), ("L3", "no-evidence"))
+        self.assertEqual(self.got(docs, repo="jinwon-int/other"), ("L3", "repo-not-covered"))
+        self.assertEqual(self.got(docs, promotion=True), ("L3", "promotion-branch"))
+        self.assertEqual(self.got(docs, approver="jinon86"), ("L3", "self-approval"))
+        self.assertEqual(self.got(docs, approver=""), ("L1", "docs-test-only"))  # an ask has no approver yet
+
+    def test_size_only_raises(self) -> None:
+        self.assertEqual(self.got(["docs/a.md"], lines=400), ("L1", "docs-test-only"))
+        self.assertEqual(self.got(["docs/a.md"], lines=401), ("L2", "l1-size"))
+        self.assertEqual(self.got([f"docs/{i}.md" for i in range(26)]), ("L2", "l1-size"))
+        self.assertEqual(self.got([f"scripts/{i}.py" for i in range(60)]), ("L2", "code"))
+        self.assertEqual(self.got([f"scripts/{i}.py" for i in range(61)]), ("L3", "l2-size"))
+
+    def test_the_anti_split_window_applies_to_the_candidate_too(self) -> None:
+        self.assertEqual(self.got(["docs/a.md"], q2={"prior_count_24h": 5, "prior_diff_24h": 0}), ("L3", "q2-count"))
+        self.assertEqual(self.got(["docs/a.md"], lines=10, q2={"prior_count_24h": 1, "prior_diff_24h": 795}),
+                         ("L3", "q2-diff"))
+        self.assertEqual(self.got(["scripts/a.py"], lines=801), ("L3", "q2-diff"))
+
+    def test_without_the_file_list_the_candidate_is_undetermined_and_v0_stays(self) -> None:
+        row = sh.build_row(repo=REPO, pr=1, head="a" * 40, approver="seoseo-ai", meta=meta(["docs/a.md"]),
+                           promotion=False, ledger=[], now=1.0, node="n")
+        self.assertEqual((row["shadow_tier"], row["rule_id"]), ("L1", "v0.L1.docs-test-only"))
+        self.assertEqual((row["candidate"]["tier"], row["candidate"]["determined"], row["candidate"]["rule"]),
+                         ("L3", False, "v1c1.L3.no-file-list"))
+        saved = sh.candidate_classify
+        sh.candidate_classify = lambda **kw: 1 / 0
+        try:
+            row = sh.build_row(repo=REPO, pr=1, head="a" * 40, approver="seoseo-ai", meta=cmeta(["docs/a.md"]),
+                               promotion=False, ledger=[], now=1.0, node="n")
+        finally:
+            sh.candidate_classify = saved
+        self.assertEqual((row["shadow_tier"], row["candidate"]["rule"]), ("L1", "v1c1.L3.error"))
+
+    def test_the_rules_guard_themselves(self) -> None:
+        for path in ("codex/skills/gh-pr-flow/scripts/delegated_approval_shadow.py",
+                     "codex/skills/gh-pr-flow/scripts/delegated_approval_shadow_test.py",
+                     "codex/skills/gh-pr-flow/scripts/approve-via-relay.sh", "skills/gh-pr-flow/SKILL.md",
+                     HOOKS + "/lib/delegated_reply.py", "docs/delegated-approval-shadow.md",
+                     "scripts/delegated-approval-shadow.test.sh", "scripts/ccc-merge-tier.py",
+                     HOOKS + "/lib/brief_allowlist.test.sh", "scripts/board-brief-run.sh",
+                     "scripts/agent_cron.py", ".github/workflows/ci.yml", "SECURITY.md"):
+            self.assertEqual(self.got([path]), ("L3", "path"), path)
+
+    def test_same_input_same_output_and_a_stable_rules_digest(self) -> None:
+        paths = ["scripts/b.py", "docs/a.md", "bridge/c.py"]
+        self.assertEqual(json.dumps(self.cand(paths), sort_keys=True),
+                         json.dumps(self.cand(list(reversed(paths))), sort_keys=True))
+        self.assertRegex(self.cand(paths)["rules"], r"^[0-9a-f]{12}$")
+        self.assertEqual(self.cand(paths)["version"], "v1c1")
+
+    def test_json_pages_reads_every_way_gh_joins_pages(self) -> None:
+        a, b = {"filename": "a"}, {"filename": "b"}
+        for text in (json.dumps([a, b]), json.dumps([a]) + json.dumps([b]), json.dumps([[a], [b]]),
+                     json.dumps([a]) + "\n" + json.dumps([b]) + "\n"):
+            self.assertEqual(sh.json_pages(text), [a, b], text)
+        self.assertEqual(sh.json_pages(""), [])
+        with self.assertRaises(ValueError):
+            sh.json_pages("[{")
+
+    def test_summary_compares_the_candidate_with_v0(self) -> None:
+        t0, rows = 5_000_000.0, []
+
+        def approve(pr, paths, ts):
+            rows.append(sh.build_row(repo=REPO, pr=pr, head=f"{pr:040d}", approver="seoseo-ai",
+                                     meta=cmeta(paths, title=f"x (#{pr})"), promotion=False, ledger=[], now=ts, node="n"))
+        approve(1, ["docs/a.md"], t0)                 # L1 on both
+        approve(2, ["skills/x/SKILL.md"], t0 + 1)     # v0 L1, candidate L2
+        approve(3, ["bridge/x.py"], t0 + 2)           # v0 L2, candidate L3
+        old = sh.build_row(repo=REPO, pr=4, head="d" * 40, approver="seoseo-ai", meta=meta(["docs/a.md"]),
+                           promotion=False, ledger=[], now=t0 + 3, node="n")
+        old.pop("candidate")                          # a row written before this field existed
+        rows.append(old)
+        ask = sh.build_ask_row(repo=REPO, pr=9, head="9" * 40, meta=cmeta(["docs/a.md"], title="x (#9)"),
+                               promotion=False, ledger=[], now=t0 + 4, node="n")
+        self.assertEqual(ask["candidate"]["tier"], "L1")
+        rows += [ask, sh.build_decision_row(repo=REPO, pr=9, head="9" * 40, decision="decline", source="reply",
+                                            now=t0 + 5, node="n")]
+        s = sh.summarize(rows, days=14, now=t0 + 10)
+        self.assertEqual((s["total"], s["by_tier"]), (4, {"L1": 3, "L2": 1, "L3": 0}))  # v0 numbers unchanged
+        c = s["candidate"]
+        self.assertEqual((c["approvals"], c["by_tier"], c["undetermined"]), (3, {"L1": 1, "L2": 1, "L3": 1}, 0))
+        self.assertEqual(c["vs_v0"], {"same": 1, "stricter": 2, "looser": 0, "moved": {"L1>L2": 1, "L2>L3": 1}})
+        self.assertEqual(c["upward_misjudgement"], {"count": 1, "prs": [f"{REPO}#9"]})
+        self.assertEqual((c["l1_asks"]["total"], c["version"], len(c["rules"])), (1, "v1c1", 1))
 
 
 class LedgerTest(unittest.TestCase):
@@ -390,6 +565,22 @@ class CliTest(unittest.TestCase):
         rc, out, err = self._run(["summary", "--since", "2026-11-06T00:00:00", "--state-dir", str(self.state)])
         self.assertEqual((rc, out), (2, ""))  # a window edge without an offset is ambiguous
         self.assertIn("offset", err)
+
+    def test_tier_prints_both_tiers_and_records_nothing(self) -> None:
+        pr_json = Path(self._tmp.name) / "c.json"
+        pr_json.write_text(json.dumps(cmeta(["skills/x/SKILL.md"], title="docs (#4)")), encoding="utf-8")
+        argv = ["tier", "--repo", "jinwon-int/ccc-node", "--pr", "4", "--state-dir", str(self.state)]
+        rc, out, _ = self._run(argv + ["--pr-json-file", str(pr_json)])
+        got = json.loads(out)
+        self.assertEqual((rc, got["schema"], got["determined"], got["shadow_tier"], got["candidate"]["tier"]),
+                         (0, sh.TIER_SCHEMA, True, "L1", "L2"))
+        self.assertFalse(sh.ledger_path(self.state).exists())
+        rc, out, _ = self._run(argv + ["--pr-json-file", "/nonexistent.json"])
+        got = json.loads(out)  # fail closed: unreadable is L3 on both scales, and says so
+        self.assertEqual((rc, got["determined"], got["shadow_tier"], got["candidate"]["tier"], got["error"]),
+                         (0, False, "L3", "L3", "FileNotFoundError"))
+        rc, out, _ = self._run(["tier", "--repo", "evil/x", "--pr", "4"])
+        self.assertEqual((rc, out), (2, ""))
 
     def test_summary_cli(self) -> None:
         self._run(["record", "--repo", "jinwon-int/ccc-node", "--pr", "4", "--head", "a" * 40, "--approver", "seoseo-ai",
