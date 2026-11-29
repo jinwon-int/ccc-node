@@ -34,18 +34,27 @@
 #     pre-existing count) for before/after measurement
 #     in $CCC_STATE_DIR/post-edit-lint.log; the path, code and findings are never
 #     persisted. Off switch: CCC_POST_EDIT_LINT=0.
+#   - Cost (#2983): Claude waits for this hook on every Edit/Write, and on
+#     Termux each exec costs 22-36 ms. A payload without `.py"` exits before
+#     any exec; path, stdin, timestamp and the config search use bash builtins.
 set -uo pipefail
 
-HERE="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+HERE="${BASH_SOURCE[0]%/*}"; [ "$HERE" != "${BASH_SOURCE[0]}" ] || HERE=.
 # shellcheck source=claude/hooks/lib/hook-common.sh
 [ -r "$HERE/lib/hook-common.sh" ] && . "$HERE/lib/hook-common.sh"
 command -v is_disabled >/dev/null 2>&1 || is_disabled() { case "${1:-}" in 0|false|FALSE|off|OFF|no|NO) return 0;; *) return 1;; esac; }
 umask 077
 
 is_disabled "${CCC_POST_EDIT_LINT:-1}" && exit 0
-command -v jq >/dev/null 2>&1 || exit 0
 
-input="$(cat 2>/dev/null)"; [ -n "$input" ] || exit 0
+input=""; IFS= read -r -d '' input || true; [ -n "$input" ] || exit 0
+# Hot-path exit before any exec: only a payload whose JSON holds a string
+# ending in `.py` can name a lintable file (the jq filter below decides).
+case "$input" in
+  *'.py"'*) ;;
+  *) exit 0 ;;
+esac
+command -v jq >/dev/null 2>&1 || exit 0
 
 meta="$(printf '%s' "$input" | jq -r '
   (.tool_name // "") as $tool
@@ -64,13 +73,15 @@ LOG="$STATE_DIR/post-edit-lint.log"
 TIMEOUT="${CCC_POST_EDIT_LINT_TIMEOUT:-5}"; case "$TIMEOUT" in ''|*[!0-9]*) TIMEOUT=5 ;; esac
 MAX_BYTES="${CCC_POST_EDIT_LINT_MAX_BYTES:-2048}"; case "$MAX_BYTES" in ''|*[!0-9]*) MAX_BYTES=2048 ;; esac
 
+fdir="${fpath%/*}"; fdir="${fdir:-/}"   # dirname of an absolute path, no exec
+
 # Scope gate: repo (default) requires a git work tree around the file.
-repo_root="$(git -C "$(dirname "$fpath")" rev-parse --show-toplevel 2>/dev/null || true)"
+repo_root="$(git -C "$fdir" rev-parse --show-toplevel 2>/dev/null || true)"
 case "${CCC_POST_EDIT_LINT_SCOPE:-repo}" in
   all) ;;
   *) [ -n "$repo_root" ] || exit 0 ;;
 esac
-cwd="${repo_root:-$(dirname "$fpath")}"
+cwd="${repo_root:-$fdir}"
 
 # Locate ruff: explicit override, PATH, repo venvs, user bin.
 ruff=""
@@ -86,13 +97,22 @@ run_bounded() { # run_bounded <cmd...> — timeout when available, never fatal
 
 # has_ruff_config <dir> <stop-dir> — a ruff config in <dir> or an ancestor, up to
 # <stop-dir> (the git root) or `/`. Mirrors ruff's own discovery file set.
+# Builtins only: the pyproject scan is a bash read loop, the parent a suffix strip.
+RUFF_TABLE_RE='^[[:space:]]*\[tool\.ruff[].]'
+has_ruff_table() { # <pyproject.toml> — a `[tool.ruff` table header line
+  local line
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ $line =~ $RUFF_TABLE_RE ]] && return 0
+  done < "$1"
+  return 1
+} 2>/dev/null
 has_ruff_config() {
   local d="$1" stop="$2"
   while [ -n "$d" ]; do
     { [ -f "$d/ruff.toml" ] || [ -f "$d/.ruff.toml" ]; } && return 0
-    [ -f "$d/pyproject.toml" ] && grep -qE '^[[:space:]]*\[tool\.ruff[].]' "$d/pyproject.toml" 2>/dev/null && return 0
+    [ -f "$d/pyproject.toml" ] && has_ruff_table "$d/pyproject.toml" && return 0
     { [ "$d" = "/" ] || { [ -n "$stop" ] && [ "$d" = "$stop" ]; }; } && return 1
-    d="$(dirname "$d")"
+    d="${d%/*}"; d="${d:-/}"
   done
   return 1
 }
@@ -114,13 +134,13 @@ mode=""; findings=""; count=0; rules="-"; hidden=0
 if [ -n "$ruff" ]; then
   mode="ruff"
   select=(--select "E,F"); rules="default"
-  if has_ruff_config "$(dirname "$fpath")" "$repo_root"; then select=(); rules="repo"; fi
+  if has_ruff_config "$fdir" "$repo_root"; then select=(); rules="repo"; fi
   findings="$(cd "$cwd" 2>/dev/null && run_bounded "$ruff" check ${select[@]+"${select[@]}"} --no-fix --output-format concise -- "$fpath" 2>/dev/null)"
   rc=$?
   # ruff: 0 clean, 1 findings, 2+ tool/usage error (treat as nothing to say).
   if [ "$rc" -eq 0 ]; then findings=""; elif [ "$rc" -ne 1 ]; then findings=""; mode="ruff-error"; fi
   # Drop ruff's trailing "Found N errors." summary; one finding per line stays.
-  findings="$(printf '%s\n' "$findings" | grep -E '^.+:[0-9]+:[0-9]+: ' || true)"
+  [ -z "$findings" ] || findings="$(printf '%s\n' "$findings" | grep -E '^.+:[0-9]+:[0-9]+: ' || true)"
   # Keep rule findings on edited lines only, when those lines are known.
   if [ -n "$findings" ] && ranges="$(changed_ranges)"; then
     all="$(printf '%s\n' "$findings" | grep -c .)"
@@ -146,7 +166,8 @@ fi
 
 # Body-free measurement log; mirrors audit.sh (counts only, no path or code).
 if [ -d "$STATE_DIR" ] || mkdir -p "$STATE_DIR" 2>/dev/null; then
-  printf '%s tool=%s mode=%s findings=%s rules=%s preexisting=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$tool" "$mode" "$count" "$rules" "$hidden" 2>/dev/null >> "$LOG" || :
+  TZ=UTC printf -v ts '%(%Y-%m-%dT%H:%M:%SZ)T' -1 2>/dev/null || ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
+  printf '%s tool=%s mode=%s findings=%s rules=%s preexisting=%s\n' "$ts" "$tool" "$mode" "$count" "$rules" "$hidden" 2>/dev/null >> "$LOG" || :
 fi
 
 [ "$count" -gt 0 ] || exit 0
