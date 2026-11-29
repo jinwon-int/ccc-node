@@ -100,8 +100,12 @@ ok "#2960: CCC_TOOL_STREAK_PRUNE_EVERY=1 prunes a >2-day state file on this call
 printf '%s 1 0\n' "$(printf 'x%.0s' $(seq 1 32))" > "$stale"
 touch -d '5 days ago' "$stale"
 CCC_TOOL_STREAK_PRUNE_EVERY=1000000 run_hook "$(bash_call "prune-sess" "p2")" >/dev/null
-CCC_TOOL_STREAK_PRUNE_EVERY=bogus run_hook "$(bash_call "prune-sess" "p3")" >/dev/null || true
-ok "#2960: a rare prune setting leaves the stale file; a bad value is fail-open" '[ -e "$stale" ]'
+ok "#2960: a rare prune setting leaves the stale file" '[ -e "$stale" ]'
+# A bad value falls back to the default 1-in-16 sample, so whether this call
+# prunes is random: assert only that it is fail-open (asserting the file
+# survives failed about one run in 16 — #2981 CI, run 46208412097).
+rc=0; CCC_TOOL_STREAK_PRUNE_EVERY=bogus run_hook "$(bash_call "prune-sess" "p3")" >/dev/null || rc=$?
+ok "#2960: a bad prune value is fail-open" '[ "$rc" = 0 ]'
 rm -f "$stale"
 sid_expect="$(printf '%s' "prune-sess" | sha256sum | cut -c1-16)"
 ok "#2960: state file name is still sha256(session)[:16]" '[ -f "$STATE/$sid_expect" ]'
@@ -127,7 +131,8 @@ ok "#2979: no tmp file is left behind" '[ -z "$(find "$STATE" -name "*.tmp.*" 2>
 run_hook "$(bash_call "trace-sess" "t0")" >/dev/null
 printf '%s' "$(bash_call "trace-sess" "t1")" > "$TMP/p1"
 if command -v strace >/dev/null 2>&1; then
-  strace -f -qq -e trace=execve -o "$TMP/tr" bash "$HOOK" < "$TMP/p1" >/dev/null 2>&1
+  # The sampled prune (1 in 16) would add a find exec; pin it off here.
+  CCC_TOOL_STREAK_PRUNE_EVERY=1000000 strace -f -qq -e trace=execve -o "$TMP/tr" bash "$HOOK" < "$TMP/p1" >/dev/null 2>&1
   execs="$(grep -E 'execve\(.*= 0' "$TMP/tr" | sed -E 's/^[0-9]+ +execve\("([^"]+)".*/\1/;s#.*/##' | sort | tr '\n' ' ')"
   ok "#2979: a steady call execs only bash, jq and sha256sum (got: $execs)" '[ "$execs" = "bash jq sha256sum " ]'
 fi
