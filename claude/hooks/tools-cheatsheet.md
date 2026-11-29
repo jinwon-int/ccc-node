@@ -53,7 +53,7 @@ A2A 태스크를 claim하면 업무량에 맞춰 소환(예산 0–3, 하드캡 
 - 생성: `gh pr create --repo <owner/repo> --base main --head <branch> --title .. --body ..`
 - 머지가능 확인: `gh pr view <n> --repo <r> --json state,mergeable,mergeStateStatus,statusCheckRollup`
 - green & mergeable → `gh pr merge <n> --repo <r> --squash --delete-branch`
-  - 머지 큐 레포(ccc-node·family-messenger·nclex 등)는 `--delete-branch`를 거부하고 auto-merge도 꺼져 있다 → GraphQL `enqueuePullRequest`(`expectedHeadOid` 고정)로 넣고, MERGED 뒤 브랜치를 따로 지운다(`github-merge-queue-enqueue-landing` 스킬)
+  - 머지 큐 레포(ccc-node·fleet-skills·family-messenger·nclex 등)에서는 `gh pr merge`를 어떤 플래그로도 쓰지 않는다(`--delete-branch`는 gh 버전에 따라 거부되거나, 큐에 넣은 직후 브랜치를 지워 PR을 닫는다) → GraphQL `enqueuePullRequest`에 `expectedHeadOid`로 승인받은 head를 고정해 넣고, MERGED 뒤 브랜치를 따로 지운다(`gh-pr-flow` 스킬 6단계)
 - main 직접 푸시 금지(브랜치 먼저); 커밋에 `Co-Authored-By` trailer
 
 ## 문서 렌더 미리보기 (#2262 — 렌더 PNG Read가 대형 도구출력의 주원인, 절감폭은 측정 중)

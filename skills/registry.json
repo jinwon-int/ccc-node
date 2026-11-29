@@ -76,7 +76,7 @@
       "name": "gh-pr-flow",
       "source": "codex/skills/gh-pr-flow",
       "status": "active",
-      "tree_sha256": "5de53fa59c8ba391fe1ff8cd6085f5e65b1fd03d79d873d2640c739fac01d8a1"
+      "tree_sha256": "d3f239c5075be6465f0b852df0b29a51463ad2107bfb0b7e35bba0f466503a92"
     },
     {
       "audience": "codex",
@@ -285,7 +285,7 @@
       "name": "gh-pr-flow",
       "source": "skills/gh-pr-flow",
       "status": "active",
-      "tree_sha256": "0e85e00cdd8e86690fadde92de4a066a072e72a6390ab3e5db0333795e2ade17"
+      "tree_sha256": "88ebc9bdc78478af76bf911f1c5eb2049a6f19e2463d7af8775c1efd8373def7"
     },
     {
       "audience": "claude",
@@ -373,7 +373,7 @@
       "name": "nclex-a2a-content-pipeline",
       "source": "skills/nclex-a2a-content-pipeline",
       "status": "active",
-      "tree_sha256": "40b1f930ada7498b194c5cba3d61fc82d3cd2949364733dab5a6a1652d504d6f"
+      "tree_sha256": "bcbb84fefa234228b012450097f62d10d360e319e3386dfe3c1d648b375cbae5"
     },
     {
       "audience": "claude",
