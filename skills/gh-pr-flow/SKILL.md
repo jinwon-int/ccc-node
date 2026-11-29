@@ -98,6 +98,13 @@ so the account name is not an identity.
      --title "<type>(<scope>): <summary>" --body "<what / why / evidence>"
    ```
 
+   The line that lands on the default branch is not always the PR title:
+   `ccc-node`, `fleet-skills` and `seoyoon-family-wiki` squash with
+   `COMMIT_OR_PR_TITLE`, so a PR with exactly **one** commit lands under that
+   commit's subject (ccc-node#2941: a Korean PR title, the English commit
+   subject on `main`). Write the single commit's subject as the line you want
+   in the history.
+
 4. Inspect identity, review, exact head, checks, and merge state:
 
    ```bash
@@ -381,18 +388,30 @@ are unchanged, and the queue re-runs every required check on a speculative
 
 ```bash
 pr_id="$(gh pr view <n> --repo <owner/repo> --json id --jq .id)"
+head_sha="<the full 40-hex head that was approved>"   # the SHA you passed to --expected-head; do not re-read it here
 gh api graphql \
-  -f query='mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){clientMutationId}}' \
-  -f id="$pr_id"
+  -f query='mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{position state}}}' \
+  -f id="$pr_id" -f head="$head_sha"
 # then register the queue wait (#2603) — it watches the PR state AND the queue
 # entry, ends merged / evicted (names the failed group run) / closed, shows the
 # ⏳ Waiting line, and resumes the conversation:
 python -m telegram_bot.core.external_wait_cli register \
-  --repo <owner/repo> --pr <n> --head-sha "$(gh pr view <n> --repo <owner/repo> --json headRefOid --jq .headRefOid)" \
+  --repo <owner/repo> --pr <n> --head-sha "$head_sha" \
   --source merge-queue --summary "<one-line next step after the queue result>"
 # fallback ONLY if registration fails (route-unavailable) — never both:
 bash "$HOME/.claude/skills/gh-pr-flow/merge-queue-watch.sh" --repo <owner/repo> --pr <n>
 ```
+
+**Pin the approved head when you enqueue.** `expectedHeadOid` makes GitHub
+refuse the enqueue when the PR head is no longer the commit that was reviewed.
+Without it the queue takes whatever the head is at that moment: on a repo that
+does not dismiss stale approvals, a push made after the approval would land
+under the old approval. That is the setting on `fleet-skills` and
+`seoyoon-family-wiki` (`dismiss_stale_reviews: false`, read 2026-11-29);
+`ccc-node` dismisses them, so there the approval disappears instead. Check a
+repo with `gh api repos/<owner>/<repo>/branches/<base>/protection --jq
+.required_pull_request_reviews.dismiss_stale_reviews`, and pin the head either
+way — it costs one argument.
 
 **Watch for eviction, not just for MERGED.** When the speculative group run
 fails, GitHub drops the queue entry silently: the PR stays `OPEN`/`CLEAN`
@@ -412,6 +431,18 @@ act on the exit code; on `10`, classify the failing job first — an unrelated
 flaky test means re-enqueue the same approved head (and record the flake on
 its issue); a real failure means push the fix, get fresh exact-head approval
 for the new head, then re-enqueue, as with any other push.
+
+GitHub records why it dropped an entry in the PR timeline — read it before
+guessing from the runs:
+
+```bash
+gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
+  timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],last:5){nodes{... on RemovedFromMergeQueueEvent{reason createdAt}}}}}}' \
+  -F o=<owner> -F r=<repo> -F n=<n> --jq '.data.repository.pullRequest.timelineItems.nodes'
+```
+
+Values seen in the fleet: `failed_checks` (ccc-node#2113), `checks_timed_out`
+and `manual` (a2a-nexus#2500), and `merged` for a normal landing.
 
 **Never call `gh pr merge` on a queued repo — with any flag.** The merge
 strategy message is informational: gh goes on to enqueue, and `--delete-branch`

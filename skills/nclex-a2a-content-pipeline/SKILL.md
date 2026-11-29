@@ -167,9 +167,10 @@ T2 레인은 **역할마다 lineage 1개**에 묶는다(PR×역할). lineage는 
 
    ```bash
    pr_id="$(gh pr view <n> --repo <owner>/<repo> --json id --jq .id)"
+   head_sha="<승인받은 40자리 head>"   # 여기서 다시 읽지 않는다 — 리뷰가 본 그 head로 고정
    gh api graphql \
-     -f query='mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){clientMutationId}}' \
-     -f id="$pr_id"
+     -f query='mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{position state}}}' \
+     -f id="$pr_id" -f head="$head_sha"
    gh pr view <n> --repo <owner>/<repo> --json state   # MERGED 폴링(실패 시 큐에서 축출)
    ```
 

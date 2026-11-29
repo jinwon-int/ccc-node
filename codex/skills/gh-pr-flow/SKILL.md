@@ -65,12 +65,16 @@ so the account name is not an identity.
    done
    ```
 
-   Enqueue instead, then poll until `state` is `MERGED` (the queue evicts on
-   failing group checks; a new head needs fresh approval before re-enqueueing):
+   Enqueue instead, pinning the approved head with `expectedHeadOid` (without
+   it, a push made after the approval lands under the old approval on a repo
+   that does not dismiss stale reviews), then poll until `state` is `MERGED`
+   (the queue evicts on failing group checks; a new head needs fresh approval
+   before re-enqueueing):
 
    ```bash
    pr_id="$(gh pr view NUMBER --repo OWNER/REPO --json id --jq .id)"
-   gh api graphql -f query='mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){clientMutationId}}' -f id="$pr_id"
+   head_sha="FULL_APPROVED_HEAD_SHA"   # the SHA the review approved (--expected-head)
+   gh api graphql -f query='mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{position state}}}' -f id="$pr_id" -f head="$head_sha"
    gh pr view NUMBER --repo OWNER/REPO --json state,mergeStateStatus
    ```
 
