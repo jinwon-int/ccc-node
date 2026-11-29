@@ -445,9 +445,11 @@ Values seen in the fleet: `failed_checks` (ccc-node#2113), `checks_timed_out`
 and `manual` (a2a-nexus#2500), and `merged` for a normal landing.
 
 **Never call `gh pr merge` on a queued repo — with any flag.** The merge
-strategy message is informational: gh goes on to enqueue, and `--delete-branch`
-then removes the head ref, which closes the PR and drops the queue entry
-(a2a-nexus#2500, 2026-11-06). Land with the GraphQL mutation above only. If it
+strategy message is informational: gh goes on to enqueue, and on an older gh
+`--delete-branch` then removes the head ref, which closes the PR and drops the
+queue entry (gh 2.45.0, a2a-nexus#2500, 2026-11-06). A newer gh refuses the
+flag instead (see below) — what happens depends on the node's gh version, so
+the rule does not. Land with the GraphQL mutation above only. If it
 has already happened: push the same commit again, `gh pr reopen <n>`, and
 enqueue over GraphQL — the exact-head approval survives the reopen; the checks
 re-run on the re-push, so wait for them before enqueueing.
@@ -468,13 +470,16 @@ Enqueue needs the head up to date and its checks green; a stale `BEHIND` head
 goes through the update-branch loop above first.
 
 **A queue merge does not clean up the head branch, and `--delete-branch`
-must never be used to make it.** `gh pr merge -d` is *not* refused on a queued
-repo (that was the belief until 2026-11-06): gh 2.45.0 printed `! The merge
-strategy for main is set by the merge queue`, then **enqueued the PR and
-deleted its head branch in the same second** — a2a-nexus#2500's timeline reads
-`added_to_merge_queue` → `closed` → `head_ref_deleted` →
-`removed_from_merge_queue` within three seconds, and an approved PR was closed
-unmerged (ccc-node#2685). Cleanup therefore falls entirely to the repo's own
+must never be used to make it.** Whether `gh pr merge -d` is refused on a
+queued repo depends on the gh version, and fleet nodes do not all run the same
+one. gh 2.45.0 printed `! The merge strategy for main is set by the merge
+queue`, then **enqueued the PR and deleted its head branch in the same
+second** — a2a-nexus#2500's timeline reads `added_to_merge_queue` → `closed` →
+`head_ref_deleted` → `removed_from_merge_queue` within three seconds, and an
+approved PR was closed unmerged (ccc-node#2685). gh 2.96.0 carries the message
+``Cannot use `-d` or `--delete-branch` when merge queue enabled`` and a refusal
+was seen on 2026-11-28 (ccc-node#2965). Do not rely on the refusal: a node with
+an older gh closes the PR. Cleanup therefore falls entirely to the repo's own
 `delete_branch_on_merge` setting — which is off on `ccc-node`:
 
 ```

@@ -76,7 +76,7 @@
       "name": "gh-pr-flow",
       "source": "codex/skills/gh-pr-flow",
       "status": "active",
-      "tree_sha256": "c7d5521d25e076bb20e2d6e9a4dbba4629ff59592442e675dd11de137cb20149"
+      "tree_sha256": "d3f239c5075be6465f0b852df0b29a51463ad2107bfb0b7e35bba0f466503a92"
     },
     {
       "audience": "codex",
@@ -285,7 +285,7 @@
       "name": "gh-pr-flow",
       "source": "skills/gh-pr-flow",
       "status": "active",
-      "tree_sha256": "e79ad3a98b3a91ea2f9ecc8236029e2cf49a2b27c018c31b1999c384dba88033"
+      "tree_sha256": "88ebc9bdc78478af76bf911f1c5eb2049a6f19e2463d7af8775c1efd8373def7"
     },
     {
       "audience": "claude",

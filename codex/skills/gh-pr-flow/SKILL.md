@@ -79,8 +79,9 @@ so the account name is not an identity.
    ```
 
    **Never run `gh pr merge` on a queued repo, with any flag** — the merge-
-   strategy line is informational and gh still enqueues; `--delete-branch`
-   then removes the head and closes the PR (a2a-nexus#2500). Recovery: push
+   strategy line is informational and gh still enqueues; on an older gh
+   `--delete-branch` then removes the head and closes the PR (gh 2.45.0,
+   a2a-nexus#2500), while a newer gh refuses the flag. Recovery: push
    the same commit, `gh pr reopen`, wait for the re-run checks, enqueue over
    GraphQL; the exact-head approval survives.
 
@@ -98,9 +99,11 @@ so the account name is not an identity.
 4. Verify the merged commit and remote branch deletion before removing a local
    squash-merged branch.
 
-   A queue merge does **not** clean up the head branch, and `gh pr merge -d` is
-   **not refused** on a queued repo: it enqueues and then deletes the head ref,
-   which closes the PR unmerged (a2a-nexus#2500, 2026-11-06, ccc-node#2685).
+   A queue merge does **not** clean up the head branch, and `gh pr merge -d`
+   must not be used to make it. What the flag does depends on the gh version:
+   gh 2.45.0 enqueued and then deleted the head ref, which closed the PR
+   unmerged (a2a-nexus#2500, 2026-11-06, ccc-node#2685); gh 2.96.0 carries a
+   refusal message and a refusal was seen on 2026-11-28 (ccc-node#2965).
    Cleanup therefore falls entirely to the repo's `delete_branch_on_merge` — off on `ccc-node`, on for `piri`/`fleet-skills`.
    The same flow therefore self-cleans on one repo and leaks branches on
    another; `ccc-node` carries 95 remote heads as of 2026-09-21. Check and
