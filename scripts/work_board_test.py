@@ -400,7 +400,10 @@ def test_run_cli_writes_result_line_and_holds_lock(tmp_path):
     out = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     assert out.returncode == 0, out.stdout + out.stderr
     line = result.read_text(encoding="utf-8")
-    assert line.startswith("현황판 갱신: 열린 이슈 8 · 오너 차례 1 · 날짜 대기 1")
+    # `run` reads the real clock, so issue 2 (due 2026-11-29T20:00) moves from 날짜 대기
+    # to 기한 지남 as days pass; their sum and the other counts do not.
+    m = re.match(r"현황판 갱신: 열린 이슈 8 · 오너 차례 1 · 날짜 대기 (\d+) · 기한 지남 (\d+) · 분류 안 됨 2\n", line)
+    assert m and int(m[1]) + int(m[2]) == 2 and int(m[2]) >= 1, line
     assert BODY not in out.stdout + line
     import fcntl
     with open(tmp_path / "state" / "work-board.lock", "w") as fh:
