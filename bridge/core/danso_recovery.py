@@ -5,6 +5,7 @@ import asyncio
 from dataclasses import dataclass
 import hashlib
 import json
+from typing import Any, Callable, Iterator
 
 from telegram_bot.memory.danso_snapshot import _read_locked
 from telegram_bot.utils.redaction import redact_credentials
@@ -26,7 +27,7 @@ WRITE_TOOLS = {'write', 'edit'}
 WRITE_SHELL_MARKERS = ('cat >', 'tee ', '>>', ' > ', 'git commit', 'git add', 'git push', 'mkdir ')
 
 
-def _tool_calls(message):
+def _tool_calls(message: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
     blocks = message.get('content', [])
     if not isinstance(blocks, list):
         return
@@ -44,7 +45,7 @@ def _tool_calls(message):
             yield name, arguments
 
 
-def _read_path(arguments):
+def _read_path(arguments: dict[str, Any]) -> str | None:
     for key in ('path', 'file_path', 'file', 'filename'):
         value = arguments.get(key)
         if isinstance(value, str) and value:
@@ -53,12 +54,12 @@ def _read_path(arguments):
     return None
 
 
-def _is_shell_write(arguments):
+def _is_shell_write(arguments: dict[str, Any]) -> bool:
     command = arguments.get('command')
     return isinstance(command, str) and any(marker in command for marker in WRITE_SHELL_MARKERS)
 
 
-def recovery_record(data):
+def recovery_record(data: Any) -> dict[str, Any]:
     """Reject inconsistent enums/types instead of inferring authority from text."""
     if (type(data) is not dict or set(data) != RECOVERY_KEYS
             or type(data['version']) is not int or data['version'] != 1
@@ -80,7 +81,12 @@ def recovery_record(data):
     return data
 
 
-def recovery_detail(text, category, code, unique_object):
+def recovery_detail(
+    text: str,
+    category: str,
+    code: int | None,
+    unique_object: Callable[[list[tuple[str, Any]]], dict[str, Any]],
+) -> str:
     if category not in {'runtime', 'session', 'run_timeout'} or code not in {2, 3, 124}:
         return ''
     lines = [line[len('DANSO_RECOVERY='):] for line in text.splitlines()
@@ -97,7 +103,7 @@ def recovery_detail(text, category, code, unique_object):
     return f" Task state={data['state']}, reason={data['reason']}. {advice}"
 
 
-def _text(message):
+def _text(message: dict[str, Any]) -> str:
     blocks = message.get('content', [])
     if not isinstance(blocks, list):
         return ''
@@ -126,15 +132,15 @@ class RecoverySnapshot:
     recent_notes: tuple = ()        # up to NOTE_LIMIT recent assistant texts, oldest first
 
     @property
-    def max_repeat(self):
+    def max_repeat(self) -> int:
         return max((count for _, count in self.read_paths), default=0)
 
     @property
-    def stalled(self):
+    def stalled(self) -> bool:
         """Only read, never wrote: a resume that starts by reading again will loop."""
         return self.writes == 0 and self.reads >= STALLED_READS
 
-    def ledger_lines(self):
+    def ledger_lines(self) -> str:
         if not self.reads:
             return ''
         line = (f"읽기 {self.reads}회(고유 파일 {len(self.read_paths)}개, 최다 반복 {self.max_repeat}회) "
@@ -145,7 +151,7 @@ class RecoverySnapshot:
             line += "같은 파일을 여러 번 다시 읽었습니다. 이어가면 읽은 파일 목록을 함께 전달합니다.\n"
         return line
 
-    def render(self):
+    def render(self) -> str:
         states = {
             'ready': '체크포인트', 'paused': '일시 정지',
             'failed': '요청 실패', 'pending_provider': '모델 요청 결과 미확인',
@@ -175,8 +181,8 @@ class RecoverySnapshot:
             f"{instruction}"
         )
 
-    def continuation(self):
-        reference = {'last_request': self.task, 'last_agent_note': self.last_note,
+    def continuation(self) -> str:
+        reference: dict[str, Any] = {'last_request': self.task, 'last_agent_note': self.last_note,
                      'interruption_state': self.state}
         guidance = ''
         if self.reads:
@@ -219,12 +225,13 @@ class RecoverySnapshot:
         )
 
 
-def _summarize(payload, status):
+def _summarize(payload: bytes, status: Any) -> RecoverySnapshot:
     rows = [json.loads(line) for line in payload.splitlines()]
     task = note = ''
     settled = 0
-    reads, writes = {}, 0
-    notes = []
+    reads: dict[str, int] = {}
+    writes = 0
+    notes: list[str] = []
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -257,7 +264,7 @@ def _summarize(payload, status):
                             ledger, sum(reads.values()), writes, tuple(notes))
 
 
-async def inspect_session(session):
+async def inspect_session(session: Any) -> RecoverySnapshot:
     """Native validates state/bindings; matching locked reads bind the summary."""
     before, _ = await asyncio.to_thread(_read_locked, session.runtime.root, session.session_id)
     status = await session._read_task_status()

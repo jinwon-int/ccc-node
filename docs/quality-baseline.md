@@ -116,6 +116,11 @@ and `_save_session_id` returns nothing. No runtime bug was found.
 Stage 2, batch 3 annotated `continuation`, `bot_delivery` and
 `danso_progress` (27 errors), leaving 7 modules and 165 errors. The newly
 checked bodies raised no further errors.
+Stage 2, batch 4 annotated `bot_voice`, `danso_recovery` and `external_wait`
+(42 errors), leaving 4 modules and 123 errors. The body check raised 2 more in
+`external_wait.mark_resume_started`, where a `None` record was guarded only
+through the derived `wake` value. It was restructured to an explicit early
+return, which behaves the same.
 
 ## Test time and flakiness baseline
 

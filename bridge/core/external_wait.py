@@ -33,7 +33,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 try:
     import fcntl
@@ -167,6 +167,9 @@ _FILE_LOCK_TIMEOUT_SECONDS = 5.0
 _FILE_LOCK_POLL_SECONDS = 0.02
 
 #: ``acknowledge`` outcomes (#2730).
+# The registry file: wait id -> its record (JSON object).
+_Records = Dict[str, Dict[str, Any]]
+
 ACK_ACKED = "acked"
 ACK_ALREADY = "already-acked"
 ACK_NOT_FOUND = "not-found"
@@ -426,7 +429,7 @@ class ExternalWaitRegistry:
     retention/reaping never mixes wall-clock with a caller's test clock.
     """
 
-    def __init__(self, path: Path, *, clock=lambda: time.time()):
+    def __init__(self, path: Path, *, clock: Callable[[], float] = lambda: time.time()) -> None:
         self._path = Path(path)
         self._lock = threading.Lock()
         self._clock = clock
@@ -486,7 +489,7 @@ class ExternalWaitRegistry:
             logger.warning("External-wait registry dir-fsync unconfirmed; state written")
         self._last_payload = payload
 
-    def _mutate(self, fn) -> Any:
+    def _mutate(self, fn: Callable[[_Records], Any]) -> Any:
         with self._lock, _registry_file_lock(self._path):
             try:
                 records = self._read()
@@ -628,7 +631,7 @@ class ExternalWaitRegistry:
                 rec.get("chat_id"),
             )
 
-        def _do(records):
+        def _do(records: _Records) -> str:
             self._prune(records, now=now)
             for wait_id, rec in records.items():
                 if rec.get("state") != STATE_MONITORING:
@@ -668,7 +671,7 @@ class ExternalWaitRegistry:
     def cancel(self, wait_id: str, *, now: Optional[float] = None) -> bool:
         """Owner cancellation; idempotent. Returns True when it transitioned."""
 
-        def _do(records):
+        def _do(records: _Records) -> bool:
             rec = records.get(wait_id)
             if rec is None or rec.get("state") != STATE_MONITORING:
                 return False
@@ -681,7 +684,7 @@ class ExternalWaitRegistry:
         return bool(self._mutate(_do))
 
     def reschedule(self, wait_id: str, *, next_poll_epoch: float, poll_interval_seconds: float) -> None:
-        def _do(records):
+        def _do(records: _Records) -> None:
             rec = records.get(wait_id)
             if rec is None or rec.get("state") != STATE_MONITORING:
                 return
@@ -707,7 +710,7 @@ class ExternalWaitRegistry:
         True on the monitoring → notify-only transition; idempotent.
         """
 
-        def _do(records):
+        def _do(records: _Records) -> bool:
             rec = records.get(wait_id)
             if rec is None or rec.get("state") != STATE_MONITORING or rec.get("notify_only"):
                 return False
@@ -736,7 +739,7 @@ class ExternalWaitRegistry:
         if len(full_sha) != 40:
             return False
 
-        def _do(records):
+        def _do(records: _Records) -> bool:
             rec = records.get(wait_id)
             if rec is None or rec.get("state") != STATE_MONITORING:
                 return False
@@ -760,7 +763,7 @@ class ExternalWaitRegistry:
         send did not land.
         """
 
-        def _do(records):
+        def _do(records: _Records) -> bool:
             rec = records.get(wait_id)
             if rec is None:
                 return False
@@ -780,7 +783,7 @@ class ExternalWaitRegistry:
         before that it may simply not be enqueued yet.
         """
 
-        def _do(records):
+        def _do(records: _Records) -> bool:
             rec = records.get(wait_id)
             if rec is None or rec.get("state") != STATE_MONITORING or rec.get("queue_seen"):
                 return False
@@ -799,7 +802,7 @@ class ExternalWaitRegistry:
         """
         value = max(0, int(count))
 
-        def _do(records):
+        def _do(records: _Records) -> bool:
             rec = records.get(wait_id)
             if rec is None or rec.get("state") != STATE_MONITORING:
                 return False
@@ -823,7 +826,7 @@ class ExternalWaitRegistry:
         if not _RUN_STATUS_RE.match(value):
             return False
 
-        def _do(records):
+        def _do(records: _Records) -> bool:
             rec = records.get(wait_id)
             if rec is None or rec.get("state") != STATE_MONITORING:
                 return False
@@ -858,7 +861,7 @@ class ExternalWaitRegistry:
             raise ValueError(f"invalid terminal status: {terminal_status}")
         clean_detail = _bounded_detail(detail)
 
-        def _do(records):
+        def _do(records: _Records) -> bool:
             rec = records.get(wait_id)
             if rec is None or rec.get("state") != STATE_MONITORING:
                 return False
@@ -968,7 +971,7 @@ class ExternalWaitRegistry:
         """
         now_value = self._clock() if now is None else float(now)
 
-        def _do(records):
+        def _do(records: _Records) -> None:
             rec = records.get(wait_id)
             if rec is None or not isinstance(rec.get("wake"), dict):
                 return
@@ -1022,9 +1025,11 @@ class ExternalWaitRegistry:
         """
         now_value = self._clock() if now is None else float(now)
 
-        def _do(records):
+        def _do(records: _Records) -> bool:
             rec = records.get(wait_id)
-            wake = rec.get("wake") if rec is not None else None
+            if rec is None:
+                return False
+            wake = rec.get("wake")
             if not isinstance(wake, dict) or wake.get("state") != "pending":
                 return False
             rec["wake"] = {
@@ -1077,7 +1082,7 @@ class ExternalWaitRegistry:
         """
         note_text = validate_summary(note)
 
-        def _do(records):
+        def _do(records: _Records) -> str:
             rec = records.get(wait_id)
             if rec is None:
                 return ACK_NOT_FOUND
@@ -1109,7 +1114,7 @@ class ExternalWaitRegistry:
         """
         now_value = self._clock() if now is None else float(now)
 
-        def _do(records):
+        def _do(records: _Records) -> int:
             count = 0
             for rec in records.values():
                 if rec.get("state") != STATE_MONITORING:
