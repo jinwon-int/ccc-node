@@ -35,7 +35,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # Reuse the shared hardened atomic-write helper (#352) instead of a weaker
 # duplicate: private random temp + fsync(file) + os.replace + fsync(dir).
@@ -61,6 +61,9 @@ TERMINAL_STATES = frozenset({COMPLETED, FAILED, CANCELED, TIMEOUT, INTERRUPTED})
 #: Give up retrying a terminal op after this many attempts (Telegram cannot
 #: delete messages older than ~48h; an immortal op would pin the record).
 MAX_TERMINAL_OP_ATTEMPTS = 20
+
+# One ledger file: task id -> its record (JSON object).
+_Records = Dict[str, Dict[str, Any]]
 
 #: What an `interrupted` task's status message is edited into (op kind "notice").
 INTERRUPTED_NOTICE_TEXT = "🛑 Interrupted by a bridge restart — please resend your last message."
@@ -165,7 +168,7 @@ class TaskLedger:
             logger.warning("Task ledger dir-fsync unconfirmed; state written")
         self._last_payload = payload
 
-    def _mutate(self, fn) -> Any:
+    def _mutate(self, fn: Callable[[_Records], Any]) -> Any:
         """Run ``fn(records) -> result`` under the lock, persisting mutations."""
         with self._lock:
             try:
@@ -184,7 +187,7 @@ class TaskLedger:
             raise ValueError(f"invalid initial task state: {initial_state}")
         task_id = uuid.uuid4().hex
 
-        def _do(records):
+        def _do(records: _Records) -> None:
             records[task_id] = {
                 "task_id": task_id,
                 "user_id": int(user_id),
@@ -204,7 +207,7 @@ class TaskLedger:
         if not task_id or state in TERMINAL_STATES:
             return
 
-        def _do(records):
+        def _do(records: _Records) -> None:
             rec = records.get(task_id)
             if rec and rec.get("state") not in TERMINAL_STATES:
                 rec["state"] = state
@@ -217,7 +220,7 @@ class TaskLedger:
         if not task_id:
             return
 
-        def _do(records):
+        def _do(records: _Records) -> None:
             rec = records.get(task_id)
             if rec is not None:
                 rec["status_message_id"] = message_id
@@ -242,7 +245,7 @@ class TaskLedger:
         if not task_id or state not in TERMINAL_STATES:
             return
 
-        def _do(records):
+        def _do(records: _Records) -> None:
             rec = records.get(task_id)
             if rec is None or rec.get("state") in TERMINAL_STATES:
                 return
@@ -274,7 +277,7 @@ class TaskLedger:
     def resolve_terminal_op(self, task_id: str, *, success: bool) -> None:
         """Mark a retried op done (purge) or bump attempts (give up past cap)."""
 
-        def _do(records):
+        def _do(records: _Records) -> None:
             rec = records.get(task_id)
             if rec is None:
                 return
@@ -306,7 +309,7 @@ class TaskLedger:
         message-less records are purged. Returns how many were transitioned.
         """
 
-        def _do(records):
+        def _do(records: _Records) -> int:
             count = 0
             for task_id in list(records.keys()):
                 rec = records[task_id]

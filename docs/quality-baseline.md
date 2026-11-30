@@ -107,6 +107,12 @@ leaving 15 modules and 222 errors. Annotating a function also makes mypy check
 its body. In batch 1 that found `float(RetryAfter.retry_after)` in
 `streaming._retry_with_backoff`, which raises `TypeError` when
 python-telegram-bot returns a `timedelta` (`PTB_TIMEDELTA`).
+Stage 2, batch 2 annotated `danso_memory`, `danso_runtime`,
+`project_chat_state`, `bot` and `task_ledger` (30 errors), leaving 10 modules
+and 192 errors. The body check that followed raised 30 more errors in `bot`
+alone: `_setup_handlers` used the optional `self.application` 28 times without
+a `None` guard, `_sdk_conversations_dir` returned `Path` without importing it,
+and `_save_session_id` returns nothing. No runtime bug was found.
 
 ## Test time and flakiness baseline
 
