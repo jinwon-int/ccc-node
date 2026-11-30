@@ -557,6 +557,19 @@ resolve_prepare_cmd() {
 # Health alone or a live checkout HEAD probe never clears it. Completed
 # receipts remain on disk as outcome=activated to preserve durable evidence.
 PENDING_ACTIVATION_FILE="$STATE_DIR/self-update.pending-activation.json"
+# #2935 C: same-generation recovery suppression. On a node whose bridge runs a
+# prepared generation behind a serving pointer (Termux ~/.ccc-node/bridge-current),
+# an up-to-date tick whose ONE recovery restart already failed for this installed
+# SHA and this pointer target does not relaunch the same generation again — the
+# restart command already tried the pointer rollback (#2935 B) and nothing new is
+# known. It notifies instead. A node without the pointer keeps the #971 behaviour.
+SERVING_POINTER="${CCC_SELF_UPDATE_SERVING_POINTER:-${CCC_TERMUX_CCC_NODE_DIR:-$HOME/.ccc-node}/bridge-current}"
+RECOVERY_FAILED_FILE="$STATE_DIR/self-update.recovery-failed"
+serving_pointer_target() { [ -L "$SERVING_POINTER" ] || return 1; readlink "$SERVING_POINTER" 2>/dev/null; }
+recovery_failed_key() { local t; t="$(serving_pointer_target)" || return 1; [ -n "$t" ] || return 1; printf 'sha=%s pointer=%s' "$NEW_SHA" "$t"; }
+note_recovery_failed() { local k; k="$(recovery_failed_key)" || return 0; printf '%s\n' "$k" > "$RECOVERY_FAILED_FILE" 2>/dev/null || :; }
+clear_recovery_failed() { rm -f "$RECOVERY_FAILED_FILE" 2>/dev/null || :; }
+same_generation_recovery_failed() { local k; [ -f "$RECOVERY_FAILED_FILE" ] || return 1; k="$(recovery_failed_key)" || return 1; [ "$(head -n 1 "$RECOVERY_FAILED_FILE" 2>/dev/null)" = "$k" ]; }
 SERVING_GEN_FILE="${CCC_SELF_UPDATE_SERVING_GEN_FILE:-$CLAUDE_DIR/self-update.serving-generation-cmd}"
 
 ACTIVATION_HELPER="$SELF_UPDATE_DIR/lib/self-update-activation.py"
@@ -795,8 +808,11 @@ restart_failure_summary() {
        (if $r.recovery == null or $r.recovery == "not-configured" then empty
         elif $r.recovery == "recovered" then "직전 세대 복구됨"
         elif $r.recovery == "timeout" then "복구본도 available 대기 시간 초과\(win($r.recovery_window))"
+        elif $r.recovery == "pointer-rollback-ok" then "직전 판으로 포인터를 되돌려 복구됨(되돌린 판 서빙 중)"
+        elif $r.recovery == "pointer-rollback-failed" then "직전 판으로 되돌렸으나 그 판도 실패"
+        elif $r.recovery == "pointer-rollback-skipped" then "포인터 되돌림 건너뜀(직전 판 없음·이미 되돌림·꺼짐 — 로그 확인)"
         else "복구 실패(\($r.recovery))" end),
-       (if $r.serving == "available" then "현재 브리지 PID \($r.serving_pid) 서빙 중(available)"
+       (if $r.serving == "available" then "현재 브리지\(if $r.serving_pid == null then "" else " PID \($r.serving_pid)" end) 서빙 중(available)"
         elif $r.serving == "alive" then "브리지 PID \($r.serving_pid) 살아 있으나 available 아님"
         elif $r.serving == "dead" then "살아 있는 브리지 프로세스 없음 — 서비스 중단 상태"
         else "서빙 상태 미확인" end)
@@ -2197,14 +2213,24 @@ if [ "$CHANGED" = "false" ] && [ "$FORCE" != "1" ]; then
   # audited and notified, never discarded.
   if hcmd="$(resolve_health_cmd)" && resolve_restart_cmd >/dev/null 2>&1; then
     if run_bounded_operator_cmd "$RESTART_WAIT_SECONDS" "$hcmd"; then
+      clear_recovery_failed
       a2a_handlers_tick up-to-date
       log "done result=up-to-date sha=$NEW_SHA runtime=healthy"
       say "self-update: already up to date ($(git -C "$REPO" rev-parse --short HEAD))${A2A_HANDLER_NOTE}"
       exit 0
     fi
     SHORT_CUR="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null)"
+    if same_generation_recovery_failed; then
+      SAME_GEN_PTR="$(serving_pointer_target)"
+      log "runtime unhealthy at up-to-date tick; recovery restart suppressed reason=same-generation-failed sha=$NEW_SHA pointer=$SAME_GEN_PTR (#2935 C)"
+      audit "runtime-down" "$OLD_SHA" "$NEW_SHA" "$CHANGED" true '[{"name":"external-restart","ok":false,"scope":"external","skipped":"same-generation-failed"}]'
+      notify "self-update ${SHORT_CUR} 경고: 코드는 최신이나 런타임이 다운 상태입니다. 같은 판(${SAME_GEN_PTR##*/})의 복구 재시작이 이전 틱에 이미 실패해(포인터 되돌림 시도 포함) 다시 띄우지 않았습니다 — 수동 확인 필요. 해제: 새 커밋 반영, 포인터 변경, 또는 ~/.claude/state/self-update.recovery-failed 삭제. 로그: ~/.claude/state/self-update.log" "runtime-down-same-gen-$NEW_SHA"
+      say "self-update: code up to date but runtime is DOWN; recovery restart of the same generation already failed — not relaunching it (remove $RECOVERY_FAILED_FILE to retry)" >&2
+      exit 7
+    fi
     log "runtime unhealthy at up-to-date tick; attempting recovery restart"
     if run_external_restart; then
+      clear_recovery_failed
       # A verified successful restart IS activation of the installed
       # generation: a pending record may finally be cleared (no-op if absent).
       if ! clear_pending_activation; then
@@ -2225,6 +2251,7 @@ if [ "$CHANGED" = "false" ] && [ "$FORCE" != "1" ]; then
       # Refine the retained evidence with the failed recovery attempt.
       write_pending_activation "recovery-restart-failed" '[{"name":"external-restart","ok":false,"scope":"external"}]' "" || exit 14
     fi
+    note_recovery_failed
     audit "runtime-down" "$OLD_SHA" "$NEW_SHA" "$CHANGED" true '[{"name":"external-restart","ok":false,"scope":"external"}]' "$RESTART_FAILURE_JSON"
     FAILURE_SUMMARY="$(restart_failure_summary)"
     notify "self-update ${SHORT_CUR} 경고: 코드는 최신이나 런타임이 다운 상태이며 복구 재시작도 실패했습니다${FAILURE_SUMMARY:+ (${FAILURE_SUMMARY})}. 브리지가 남아있는지 즉시 확인 필요. ~/.claude/state/self-update.log" "runtime-down-$NEW_SHA"
@@ -2788,6 +2815,7 @@ fi
 # attempt record was evidence until proven; only now may it be cleared. A
 # failed clear is fail-closed — the next unchanged tick would otherwise
 # re-report an activation that actually completed.
+clear_recovery_failed
 if ! clear_pending_activation; then
   KEEP_INSTALL_SNAPSHOT=1
   audit "activation-clear-failed" "$OLD_SHA" "$NEW_SHA" "$CHANGED" "$SETUP_OK" "$SERVICES_JSON"

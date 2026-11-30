@@ -51,6 +51,8 @@ export CCC_SELF_UPDATE_PROVENANCE_MODE=off
 # Same for the Matrix frontend's health file (never the node's real ~/.ccc-matrix).
 export CCC_SELF_UPDATE_MATRIX_HEALTH_FILE="$TMP/no-such-matrix-health.json"
 export CCC_SELF_UPDATE_HANDE_HEALTH_FILE="$TMP/no-such-hande-health.json"
+# #2935 C: never read a real ~/.ccc-node pointer; cases below opt in explicitly.
+export CCC_SELF_UPDATE_SERVING_POINTER="$TMP/no-such-serving-pointer"
 # The pre-restart recheck (#2667) waits one bridge reporting interval when a
 # gated health file exists. Sections that leave a fixture health file in place
 # would otherwise spend 11 s per changed tick; the #2667 section opts back in.
@@ -467,6 +469,41 @@ ok "failed recovery exits 7" '[ "$rc" = 7 ]'
 ok "failed recovery audited as runtime-down" 'grep -q "\"result\":\"runtime-down\"" "$STATE/self-update.log"'
 ok "failed recovery notifies" 'grep -rh "복구 재시작도 실패" "$TMP/spool" >/dev/null 2>&1'
 ok "failed recovery audit carries failure_kind (#1868)" 'grep "^{" "$STATE/self-update.log" | tail -1 | jq -e ".result == \"runtime-down\" and .failure_kind == \"command-failed\"" >/dev/null'
+ok "no serving pointer: a failed recovery leaves no same-generation record (#2935 C)" '[ ! -e "$STATE/self-update.recovery-failed" ]'
+
+# (5c) #2935 C — same-generation recovery suppression on a pointer node.
+mkdir -p "$TMP/cn/preparations/gen-a" "$TMP/cn/preparations/gen-b"
+ln -sfn preparations/gen-a "$TMP/cn/bridge-current"
+export CCC_SELF_UPDATE_SERVING_POINTER="$TMP/cn/bridge-current"
+printf 'touch %s; exit 3\n' "$TMP/c-restart-ran" > "$CLAUDE/self-update.restart-cmd"
+rm -f "$TMP/c-restart-ran"
+out="$(run_selfup run 2>&1)"; rc=$?
+ok "C: first failed recovery still restarts once (rc 7)" '[ "$rc" = 7 ] && [ -f "$TMP/c-restart-ran" ]'
+ok "C: the failed generation is recorded with sha and pointer" 'grep -qx "sha=[0-9a-f]\{40\} pointer=preparations/gen-a" "$STATE/self-update.recovery-failed"'
+new_notification > /dev/null
+rm -f "$TMP/c-restart-ran"
+out="$(run_selfup run 2>&1)"; rc=$?
+ok "C: same sha + same pointer does not relaunch (rc 7, no restart)" '[ "$rc" = 7 ] && [ ! -e "$TMP/c-restart-ran" ]'
+ok "C: suppression is logged" 'grep -q "recovery restart suppressed reason=same-generation-failed" "$STATE/self-update.log"'
+ok "C: suppression is audited as runtime-down with the skip reason" 'last_audit | jq -e ".result == \"runtime-down\" and (.services | map(select(.skipped == \"same-generation-failed\")) | length) == 1" >/dev/null'
+ok "C: suppression notifies the operator" 'new_notification | grep -q "같은 판(gen-a)의 복구 재시작이 이전 틱에 이미 실패"'
+ln -sfn preparations/gen-b "$TMP/cn/bridge-current"
+out="$(run_selfup run 2>&1)"; rc=$?
+ok "C: a different pointer target is retried once" '[ "$rc" = 7 ] && [ -f "$TMP/c-restart-ran" ] && grep -q "pointer=preparations/gen-b" "$STATE/self-update.recovery-failed"'
+printf '%s\n' 'exit 0' > "$CLAUDE/self-update.health-cmd"
+out="$(run_selfup run 2>&1)"; rc=$?
+ok "C: a healthy tick clears the record" '[ "$rc" = 0 ] && [ ! -e "$STATE/self-update.recovery-failed" ]'
+printf '[ -f %s ]\n' "$TMP/never-healthy" > "$CLAUDE/self-update.health-cmd"
+# B outcome wording: a successful pointer rollback is not reported as a failure.
+cat > "$CLAUDE/self-update.restart-cmd" <<'CMD'
+echo 'ccc-restart-outcome: {"schema":"ccc.restart-outcome.v1","candidate":"start-error","recovery":"pointer-rollback-ok","serving":"available"}'; exit 3
+CMD
+new_notification > /dev/null
+out="$(run_selfup run 2>&1)"; rc=$?
+ok "C: pointer-rollback-ok is worded as recovered, without a null PID" 'n="$(new_notification)"; [[ "$n" == *"직전 판으로 포인터를 되돌려 복구됨"* ]] && [[ "$n" != *"복구 실패(pointer-rollback-ok)"* ]] && [[ "$n" != *"PID null"* ]]'
+rm -f "$STATE/self-update.recovery-failed" "$TMP/cn/bridge-current"
+export CCC_SELF_UPDATE_SERVING_POINTER="$TMP/no-such-serving-pointer"
+printf '%s\n' 'exit 1' > "$CLAUDE/self-update.restart-cmd"
 
 # A failed restart cannot be hidden by a stale/overbroad successful probe.
 # The Termux incident used pgrep, which matched a launcher instead of the bot.
