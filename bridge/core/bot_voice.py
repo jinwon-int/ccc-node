@@ -9,6 +9,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tup
 
 from telegram import (
     Chat,
+    File,
     InlineKeyboardMarkup,
     Message,
     Update,
@@ -489,17 +490,19 @@ class BotVoiceMixin:
             return
         raise RuntimeError("Telegram file download API is unavailable.")
 
-    async def _download_voice_file(self, voice, destination: FilePath) -> None:
+    async def _download_voice_file(self, voice: Any, destination: FilePath) -> None:
         await self._download_telegram_file(voice.file_id, destination)
 
-    async def _download_image_file(self, image, destination: FilePath) -> None:
+    async def _download_image_file(self, image: Any, destination: FilePath) -> None:
         await self._download_telegram_file(image.file_id, destination)
 
-    async def _get_document_file(self, document):
+    async def _get_document_file(self, document: Any) -> File:
         app = self._require_application()
         return await app.bot.get_file(document.file_id)
 
-    async def _download_document_file(self, telegram_file, destination) -> None:
+    async def _download_document_file(
+        self, telegram_file: Any, destination: media.BoundedDocumentWriter
+    ) -> None:
         if not hasattr(telegram_file, "download_to_memory"):
             raise RuntimeError("Telegram in-memory download API is unavailable.")
         await telegram_file.download_to_memory(destination)
@@ -768,7 +771,7 @@ class BotVoiceMixin:
 
     async def _handle_photo_message(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
-    ):
+    ) -> None:
         del context
         if not await self._check_access(update):
             return
@@ -789,7 +792,7 @@ class BotVoiceMixin:
         caption = getattr(message, "caption", None) or ""
         log_debug(user_id, "image", f"{image_kind}:{file_id} caption_len={len(caption)}")
 
-        async def run_task():
+        async def run_task() -> None:
             self._image_dir.mkdir(parents=True, exist_ok=True)
             start = time.perf_counter()
             cleanup_paths: List[FilePath] = []
@@ -863,7 +866,7 @@ class BotVoiceMixin:
                     elapsed_ms,
                 )
 
-        async def on_overflow():
+        async def on_overflow() -> None:
             reply = (
                 f"⏳ Image queue is full ({self._MAX_INFLIGHT_MESSAGES} active tasks). "
                 "Please wait or send /stop to terminate running tasks."
@@ -875,7 +878,7 @@ class BotVoiceMixin:
 
     async def _handle_sticker_message(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
-    ):
+    ) -> None:
         del context
         if not await self._check_access(update):
             return
@@ -893,7 +896,7 @@ class BotVoiceMixin:
             f"{sticker_kind} emoji={emoji or '-'} set={set_name or '-'}",
         )
 
-        async def run_task():
+        async def run_task() -> None:
             start = time.perf_counter()
             cleanup_paths: List[FilePath] = []
             outcome = "failed"
@@ -966,7 +969,7 @@ class BotVoiceMixin:
                     elapsed_ms,
                 )
 
-        async def on_overflow():
+        async def on_overflow() -> None:
             reply = (
                 f"⏳ Sticker queue is full ({self._MAX_INFLIGHT_MESSAGES} active tasks). "
                 "Please wait or send /stop to terminate running tasks."
@@ -978,7 +981,7 @@ class BotVoiceMixin:
 
     async def _handle_voice_message(  # noqa: C901 -- #348 baseline hotspot
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
-    ):
+    ) -> None:
         del context
         if not await self._check_access(update):
             return
@@ -992,7 +995,7 @@ class BotVoiceMixin:
         voice = message.voice
         log_debug(user_id, "voice", f"voice:{voice.file_id} duration={voice.duration}")
 
-        async def run_task():  # noqa: C901 -- #348 baseline hotspot
+        async def run_task() -> None:  # noqa: C901 -- #348 baseline hotspot
             task = asyncio.current_task()
             if task is not None:
                 self._track_voice_task(conversation_key, task)
@@ -1250,7 +1253,7 @@ class BotVoiceMixin:
                     elapsed_ms,
                 )
 
-        async def on_overflow():
+        async def on_overflow() -> None:
             reply = (
                 f"⏳ Voice queue is full ({self._MAX_INFLIGHT_MESSAGES} active tasks). "
                 "Please wait or send /stop to terminate running tasks."

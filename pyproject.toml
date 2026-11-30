@@ -86,9 +86,6 @@ module = [
   "core.bot_commands",
   "core.bot_danso_recovery",
   "core.bot_lifecycle",
-  "core.bot_voice",
-  "core.danso_recovery",
   "core.danso_worker",
-  "core.external_wait",
 ]
 disallow_untyped_defs = false
