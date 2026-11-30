@@ -309,6 +309,7 @@ phase_build() {
       echo "    Port ${PORT[$n]}"
       echo "    User ${USERN[$n]}"
       echo "    IdentityFile ~/.ssh/id_ed25519_fleet"
+      echo "    IdentitiesOnly yes"
       echo "    StrictHostKeyChecking accept-new"
       echo ""
     done
