@@ -4,6 +4,7 @@ import logging
 import time
 from typing import Any, Dict, Optional, cast
 from datetime import datetime, timezone
+from pathlib import Path
 
 from telegram import (
     Update,
@@ -257,11 +258,11 @@ class TelegramBot(
     async def _align_active_provider(
         self,
         session_key: Any,
-        session=None,
+        session: dict[str, Any] | None = None,
         *,
         user_id: int | None = None,
         chat_id: int | None = None,
-    ):
+    ) -> tuple[dict[str, Any], bool]:
         """Durably capture a departing writeback-capable thread before reset."""
         if session is None:
             session = await self._session_manager.get_session(session_key)
@@ -296,8 +297,12 @@ class TelegramBot(
         return session, True
 
     async def _switch_provider_if_needed(
-        self, session_key: Any, user_id: int, chat_id: int, session=None
-    ):
+        self,
+        session_key: Any,
+        user_id: int,
+        chat_id: int,
+        session: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], bool]:
         """Align provider and memory route before reusing a persisted session.
 
         The deny/invalidate pair is security-relevant: pending and previously
@@ -390,7 +395,7 @@ class TelegramBot(
         chat_id: int | None = None,
         request_text: str = "",
         turn_marker: str | None = None,
-    ):
+    ) -> None:
         is_paused_task = (
             self._active_provider() == "danso"
             and getattr(response, "failure_class", None) == "danso_task_paused"
@@ -487,7 +492,7 @@ class TelegramBot(
         )
         return None
 
-    def _sdk_conversations_dir(self):
+    def _sdk_conversations_dir(self) -> Path:
         """Return the SDK history directory owned by the injected handler."""
         return self._project_chat.conversations_dir
 
@@ -505,64 +510,67 @@ class TelegramBot(
             return message_date.replace(tzinfo=timezone.utc)
         return message_date.astimezone(timezone.utc)
 
-    def _setup_handlers(self):
+    def _setup_handlers(self) -> None:
+        application = self.application
+        if application is None:
+            raise RuntimeError("Telegram application is not built")
         # Command handlers
-        self.application.add_handler(CommandHandler("start", self._cmd_start))
-        self.application.add_handler(CommandHandler("usage", self._cmd_usage))
-        self.application.add_handler(CommandHandler("waits", self._cmd_waits))
-        self.application.add_handler(CommandHandler("cancelwait", self._cmd_cancelwait))
-        self.application.add_handler(CommandHandler("skills", self._cmd_skills))
-        self.application.add_handler(CommandHandler("new", self._cmd_new))
-        self.application.add_handler(CommandHandler("distill", self._cmd_distill))
-        self.application.add_handler(
+        application.add_handler(CommandHandler("start", self._cmd_start))
+        application.add_handler(CommandHandler("usage", self._cmd_usage))
+        application.add_handler(CommandHandler("waits", self._cmd_waits))
+        application.add_handler(CommandHandler("cancelwait", self._cmd_cancelwait))
+        application.add_handler(CommandHandler("skills", self._cmd_skills))
+        application.add_handler(CommandHandler("new", self._cmd_new))
+        application.add_handler(CommandHandler("distill", self._cmd_distill))
+        application.add_handler(
             CommandHandler("memory_promote", self._cmd_memory_promote)
         )
-        self.application.add_handler(CommandHandler("model", self._cmd_model))
-        self.application.add_handler(CommandHandler("effort", self._cmd_effort))
-        self.application.add_handler(CommandHandler("resume", self._cmd_resume))
-        self.application.add_handler(CommandHandler("task_resume", self._cmd_task_resume))
-        self.application.add_handler(CommandHandler("task_recover", self._cmd_task_recover))
-        self.application.add_handler(CommandHandler("task_pause", self._cmd_task_pause))
-        self.application.add_handler(CommandHandler("stop", self._cmd_stop))
-        self.application.add_handler(CommandHandler("continue", self._cmd_continue))
-        self.application.add_handler(CommandHandler("restart", self._cmd_restart))
-        self.application.add_handler(CommandHandler("history", self._cmd_history))
-        self.application.add_handler(CommandHandler("revert", self._cmd_revert))
-        self.application.add_handler(CommandHandler("command", self._cmd_command))
-        self.application.add_handler(CommandHandler("skill", self._cmd_skill))
+        application.add_handler(CommandHandler("model", self._cmd_model))
+        application.add_handler(CommandHandler("effort", self._cmd_effort))
+        application.add_handler(CommandHandler("resume", self._cmd_resume))
+        application.add_handler(CommandHandler("task_resume", self._cmd_task_resume))
+        application.add_handler(CommandHandler("task_recover", self._cmd_task_recover))
+        application.add_handler(CommandHandler("task_pause", self._cmd_task_pause))
+        application.add_handler(CommandHandler("stop", self._cmd_stop))
+        application.add_handler(CommandHandler("continue", self._cmd_continue))
+        application.add_handler(CommandHandler("restart", self._cmd_restart))
+        application.add_handler(CommandHandler("history", self._cmd_history))
+        application.add_handler(CommandHandler("revert", self._cmd_revert))
+        application.add_handler(CommandHandler("command", self._cmd_command))
+        application.add_handler(CommandHandler("skill", self._cmd_skill))
 
         # Skill command handler - catches all /commands
-        self.application.add_handler(
+        application.add_handler(
             MessageHandler(filters.COMMAND, self._handle_skill_command), group=1
         )
 
         # Text/message handlers - for answers to questions
-        self.application.add_handler(
+        application.add_handler(
             MessageHandler(filters.VOICE, self._handle_followup_voice_update),
             group=2,
         )
-        self.application.add_handler(
+        application.add_handler(
             MessageHandler(
                 filters.PHOTO | filters.Document.IMAGE,
                 self._handle_followup_photo_update,
             ),
             group=2,
         )
-        self.application.add_handler(
+        application.add_handler(
             MessageHandler(
                 filters.Sticker.ALL,
                 self._handle_followup_sticker_update,
             ),
             group=2,
         )
-        self.application.add_handler(
+        application.add_handler(
             MessageHandler(
                 filters.Document.ALL & ~filters.Document.IMAGE,
                 self._handle_followup_document_update,
             ),
             group=2,
         )
-        self.application.add_handler(
+        application.add_handler(
             MessageHandler(
                 (filters.TEXT | RICH_MESSAGE) & ~filters.COMMAND,
                 self._handle_followup_text_update,
@@ -571,7 +579,7 @@ class TelegramBot(
         )
 
         # Callback query handler - for inline keyboards
-        self.application.add_handler(CallbackQueryHandler(self._handle_callback))
+        application.add_handler(CallbackQueryHandler(self._handle_callback))
 
     @staticmethod
     def _require_user(update: Update) -> User:

@@ -87,16 +87,11 @@ module = [
   "core.bot_danso_recovery",
   "core.bot_delivery",
   "core.bot_lifecycle",
-  "core.bot",
   "core.bot_voice",
   "core.continuation",
-  "core.danso_memory",
   "core.danso_progress",
   "core.danso_recovery",
-  "core.danso_runtime",
   "core.danso_worker",
   "core.external_wait",
-  "core.project_chat_state",
-  "core.task_ledger",
 ]
 disallow_untyped_defs = false

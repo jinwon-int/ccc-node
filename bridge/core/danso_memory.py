@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+from typing import Awaitable, Callable, Mapping
 
 from telegram_bot.core.danso_worker import _read, _stop, _wait_owned
 from telegram_bot.core.memory_audience import MemoryAudience
@@ -13,7 +14,11 @@ from telegram_bot.utils.secure_fs import atomic_write_text
 from telegram_bot.utils.report_style import read_report_style
 
 
-def report_style_context_loader(settings: Settings, root: Path, memory_loader=None):
+def report_style_context_loader(
+    settings: Settings,
+    root: Path,
+    memory_loader: Callable[[], Awaitable[Path | None]] | None = None,
+) -> Callable[[], Awaitable[Path | None]]:
     """Compose style before untrusted memory; keep every audience file separate.
 
     Invoked for every native dispatch, including resumed turns. The optional
@@ -73,11 +78,13 @@ async def prepare_memory_context(settings: Settings, audience: MemoryAudience) -
     return path
 
 
-async def _run_materializer_command(path, command, timeout_seconds, *, environment):
+async def _run_materializer_command(
+    path: str, command: str, timeout_seconds: float, *, environment: Mapping[str, str]
+) -> bool:
     """Own the whole Danso materializer process group through cancellation."""
     process = None
     reader = None
-    async def cleanup():
+    async def cleanup() -> None:
         try:
             if process is not None:
                 await _stop(process)
@@ -119,7 +126,7 @@ def native_memory_enabled(settings: Settings) -> bool:
     return getattr(settings, "danso_native_memory", "off") == "native-read"
 
 
-def native_memory_command_args(settings: Settings, audience) -> list[str]:
+def native_memory_command_args(settings: Settings, audience: MemoryAudience) -> list[str]:
     """Danso CLI flags injecting the audience's native snapshot (§8).
 
     The audience root doubles as the danso memory dir; the audience scope

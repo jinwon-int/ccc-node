@@ -9,7 +9,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
-from typing import Any, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncIterator
 from urllib.parse import urlsplit
 
 from telegram_bot.core.agent_runtime import ModelInfo, SessionRequest, deny_approval
@@ -20,6 +20,9 @@ from telegram_bot.core.skill_usage import SkillUsageSink
 from telegram_bot.core.turn_stall import register_turn_liveness
 from telegram_bot.utils.config import Settings
 from telegram_bot.utils.secure_fs import atomic_write_text, ensure_private_directory
+
+if TYPE_CHECKING:
+    from telegram_bot.memory.distill_types import CodexTranscriptSnapshot, TranscriptBounds
 
 logger = logging.getLogger(__name__)
 
@@ -353,7 +356,14 @@ class DansoRuntime(WorkerRuntime):
             self._liveness_sessions.pop(oldest, None)
         return wrapped
 
-    async def read_session_snapshot(self, session_id, *, bounds, memory_audience=None, memory_scope=None):
+    async def read_session_snapshot(
+        self,
+        session_id: str,
+        *,
+        bounds: TranscriptBounds,
+        memory_audience: str | None = None,
+        memory_scope: str | None = None,
+    ) -> CodexTranscriptSnapshot:
         import asyncio
         from dataclasses import replace
         from telegram_bot.core.memory_audience import MemoryAudience
@@ -367,19 +377,19 @@ class DansoRuntime(WorkerRuntime):
         bounds = replace(bounds, max_bytes=min(bounds.max_bytes, 8192), max_message_bytes=min(bounds.max_message_bytes, 4096))
         return await asyncio.to_thread(read_danso_snapshot, self.root / audience.scope, session_id, bounds=bounds, cwd=Path(self.memory_settings.danso_workspace))
 
-    async def inspect_recovery(self, request: SessionRequest):
+    async def inspect_recovery(self, request: SessionRequest) -> Any:
         from telegram_bot.core.danso_recovery import inspect_session
         if not request.session_id:
             raise ValueError("recovery requires an existing session")
         session = await self.start_or_resume(request)
         return await inspect_session(session)
 
-    async def list_models(self):
+    async def list_models(self) -> list[ModelInfo]:
         return [ModelInfo(id=self.model, display_name=self.model, is_default=True,
                           supported_reasoning_efforts=ASTRA_EFFORTS,
                           default_reasoning_effort=self.default_effort)]
 
-    async def start_or_resume(self, request: SessionRequest):
+    async def start_or_resume(self, request: SessionRequest) -> Any:
         effort = request.effort or self.default_effort
         if effort not in ASTRA_EFFORTS:
             raise ValueError("unsupported Astra effort")
@@ -394,7 +404,7 @@ class DansoRuntime(WorkerRuntime):
                     # bounded memory; no materializer file, no loader task.
                     native_args = native_memory_command_args(self.memory_settings, audience)
                 else:
-                    async def load_context():
+                    async def load_context() -> Path:
                         return await prepare_memory_context(self.memory_settings, audience)
                     loader = load_context
                 kwargs = dict(self._worker_kwargs)
