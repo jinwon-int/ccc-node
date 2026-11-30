@@ -26,7 +26,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
 
 from telegram_bot.utils.secure_fs import (
     SessionStoreDurabilityError,
@@ -34,6 +34,11 @@ from telegram_bot.utils.secure_fs import (
 )
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
+# The queue file: continuation id -> record, and conversation key -> counters.
+_Records = Dict[str, Dict[str, Any]]
+_Counters = Dict[str, Dict[str, Any]]
 
 STATE_PENDING = "pending"
 STATE_RUNNING = "running"
@@ -121,7 +126,7 @@ class ContinuationQueue:
         except SessionStoreDurabilityError:
             logger.warning("Continuation queue dir-fsync unconfirmed; state written")
 
-    def _mutate(self, fn) -> Any:
+    def _mutate(self, fn: Callable[[_Records, _Counters], _T]) -> _T:
         with self._lock:
             data = self._read()
             result = fn(data["records"], data["counters"])
@@ -162,7 +167,7 @@ class ContinuationQueue:
         now = self._clock() if now is None else float(now)
         key = conversation_key_of(user_id, chat_id)
 
-        def _do(records, counters):
+        def _do(records: _Records, counters: _Counters) -> Tuple[str, List[str]]:
             self._prune(records, now=now)
             replaced: List[str] = []
             for cid, rec in list(records.items()):
@@ -202,7 +207,7 @@ class ContinuationQueue:
     def mark_running(self, continuation_id: str, *, now: Optional[float] = None) -> bool:
         now = self._clock() if now is None else float(now)
 
-        def _do(records, counters):
+        def _do(records: _Records, counters: _Counters) -> bool:
             rec = records.get(continuation_id)
             if rec is None or rec.get("state") != STATE_PENDING:
                 return False
@@ -226,7 +231,7 @@ class ContinuationQueue:
     def mark_done(self, continuation_id: str, *, now: Optional[float] = None) -> None:
         now = self._clock() if now is None else float(now)
 
-        def _do(records, counters):
+        def _do(records: _Records, counters: _Counters) -> None:
             rec = records.get(continuation_id)
             if rec is None or rec.get("state") != STATE_RUNNING:
                 return
@@ -246,7 +251,7 @@ class ContinuationQueue:
         """Running -> failed; returns the consecutive-failure count."""
         now = self._clock() if now is None else float(now)
 
-        def _do(records, counters):
+        def _do(records: _Records, counters: _Counters) -> int:
             rec = records.get(continuation_id)
             if rec is None or rec.get("state") != STATE_RUNNING:
                 return -1
@@ -271,7 +276,7 @@ class ContinuationQueue:
         """Park a pending bundle until the owner confirms (/continue)."""
         now = self._clock() if now is None else float(now)
 
-        def _do(records, counters):
+        def _do(records: _Records, counters: _Counters) -> bool:
             rec = records.get(continuation_id)
             if rec is None or rec.get("state") != STATE_PENDING:
                 return False
@@ -295,7 +300,7 @@ class ContinuationQueue:
         now = self._clock() if now is None else float(now)
         key = conversation_key_of(user_id, chat_id)
 
-        def _do(records, counters):
+        def _do(records: _Records, counters: _Counters) -> List[str]:
             repended: List[str] = []
             for cid, rec in records.items():
                 if conversation_key_of(rec.get("user_id"), rec.get("chat_id")) != key:
@@ -335,7 +340,7 @@ class ContinuationQueue:
         if include_running:
             states = states | {STATE_RUNNING}
 
-        def _do(records, counters):
+        def _do(records: _Records, counters: _Counters) -> List[str]:
             cancelled: List[str] = []
             for cid, rec in records.items():
                 if conversation_key_of(rec.get("user_id"), rec.get("chat_id")) != key:
@@ -357,7 +362,7 @@ class ContinuationQueue:
     def cancel(self, continuation_id: str, *, now: Optional[float] = None) -> bool:
         now = self._clock() if now is None else float(now)
 
-        def _do(records, counters):
+        def _do(records: _Records, counters: _Counters) -> bool:
             rec = records.get(continuation_id)
             if rec is None or rec.get("state") in TERMINAL_STATES:
                 return False

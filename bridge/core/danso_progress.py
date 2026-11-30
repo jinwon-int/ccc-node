@@ -1,21 +1,30 @@
 """Bounded Danso JSONL decoding; only assistant text and body-free tool events."""
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 from telegram_bot.core.agent_runtime import (
     MessageCompletedEvent, TextDeltaEvent, ToolCompletedEvent, ToolStartedEvent,
 )
 from telegram_bot.utils.redaction import redact_credentials
 
+if TYPE_CHECKING:
+    from telegram_bot.core.agent_runtime import AgentEvent
+    from telegram_bot.core.danso_skill_usage import DansoSkillReads
+
+    # One decoded line: nothing, one event, or an interim text + completion pair.
+    _Decoded: TypeAlias = "AgentEvent | list[AgentEvent] | None"
+
 LINE_CAP = 2 * 1024 * 1024
 STREAM_CAP = 32 * 1024 * 1024
 TOOLS = {'read', 'write', 'edit', 'bash', 'other'}
 
 
-def _object(pairs):
-    result = {}
+def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
             raise ValueError('duplicate progress key')
@@ -23,8 +32,9 @@ def _object(pairs):
     return result
 
 
-def _interim(message):
-    texts, calls = [], 0
+def _interim(message: dict[str, Any]) -> list[AgentEvent] | None:
+    texts: list[str] = []
+    calls = 0
     for block in message['content']:
         if not isinstance(block, dict):
             raise ValueError('invalid interim block')
@@ -47,15 +57,15 @@ def _interim(message):
 
 
 class ProgressDecoder:
-    def __init__(self, skill_reads=None):
+    def __init__(self, skill_reads: DansoSkillReads | None = None) -> None:
         self.run_id = uuid.uuid4().hex
         self.sequence = 0
-        self.active = None
+        self.active: str | None = None
         self.header = False
-        self.final = None
+        self.final: str | None = None
         self.skill_reads = skill_reads
 
-    def feed(self, line):
+    def feed(self, line: bytes | bytearray) -> _Decoded:
         record = json.loads(line, object_pairs_hook=_object)
         event = self._feed(record)
         if self.skill_reads is not None:
@@ -66,7 +76,7 @@ class ProgressDecoder:
                 self.skill_reads = None
         return event
 
-    def _feed(self, record):
+    def _feed(self, record: Any) -> _Decoded:
         if not isinstance(record, dict) or self.final is not None:
             raise ValueError('invalid progress stream')
         kind = record.get('type')
@@ -92,7 +102,7 @@ class ProgressDecoder:
             self._final_response(message)
         return None
 
-    def _final_response(self, message):
+    def _final_response(self, message: dict[str, Any]) -> None:
         if self.active is not None or not isinstance(message.get('content'), list):
             raise ValueError('invalid final response')
         parts = []
@@ -105,7 +115,7 @@ class ProgressDecoder:
                 parts.append(block['text'])
         self.final = '\n'.join(parts).strip()
 
-    def _progress(self, record):
+    def _progress(self, record: dict[str, Any]) -> AgentEvent:
         phase = record.get('phase')
         keys = {'type', 'version', 'sequence', 'phase', 'tool'}
         if phase == 'settled':
@@ -129,13 +139,17 @@ class ProgressDecoder:
                                       result={'settled': True}, success=record['success'])
         raise ValueError('unsupported progress phase')
 
-    def finish(self):
+    def finish(self) -> bytes:
         if self.active is not None or not self.final:
             raise ValueError('incomplete progress stream')
         return self.final.encode('utf-8')
 
 
-async def read_progress(stream, queue, skill_reads=None):
+async def read_progress(
+    stream: asyncio.StreamReader,
+    queue: asyncio.Queue[AgentEvent],
+    skill_reads: DansoSkillReads | None = None,
+) -> ProgressDecoder:
     decoder = ProgressDecoder(skill_reads)
     pending = bytearray()
     total = 0

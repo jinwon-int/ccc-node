@@ -105,7 +105,7 @@ class BotDeliveryMixin:
     _FILE_PATH_RE: Pattern[str]
     _IMAGE_EXTS: AbstractSet[str]
 
-    def _make_interim_reply_callback(self, message):
+    def _make_interim_reply_callback(self, message: Message) -> Callable[[str], Awaitable[None]]:
         """Build a renderer-preserving callback for an interim reply bubble."""
 
         async def deliver(content: str) -> None:
@@ -120,7 +120,7 @@ class BotDeliveryMixin:
 
         return deliver
 
-    def _make_interim_send_callback(self, chat_id: int):
+    def _make_interim_send_callback(self, chat_id: int) -> Callable[[str], Awaitable[None]]:
         """Build a renderer-preserving callback for a chat-level interim bubble."""
 
         async def deliver(content: str) -> None:
@@ -139,7 +139,7 @@ class BotDeliveryMixin:
 
     async def _handle_text_message(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
-    ):
+    ) -> None:
         """Handle text messages - use project chat or answer pending questions"""
         if not await self._check_access(update):
             return
@@ -252,10 +252,10 @@ class BotDeliveryMixin:
         )
         task_text = f"{reply_prefix}\n\n{text}" if reply_prefix else text
 
-        async def run_task():
+        async def run_task() -> None:
             await self._process_user_message_text(update, user_id, task_text)
 
-        async def on_overflow():
+        async def on_overflow() -> None:
             reply = "⏳ Processing previous messages, please wait or send /stop to terminate."
             await message.reply_text(reply)
             log_debug(user_id, "bot", reply)
@@ -394,7 +394,12 @@ class BotDeliveryMixin:
         """Split text into chunks no longer than limit (see ui.split_text)."""
         return ui.split_text(text, limit)
 
-    async def _deliver_markdown(self, content: str, op, base_parse_mode: str = "Markdown"):
+    async def _deliver_markdown(
+        self,
+        content: str,
+        op: Callable[..., Awaitable[Any]],
+        base_parse_mode: str = "Markdown",
+    ) -> None:
         """Split *content* and send each chunk via ``op(text, parse_mode)``.
 
         ``op`` is a callable ``(text, parse_mode|None) -> awaitable`` returning a
@@ -511,7 +516,7 @@ class BotDeliveryMixin:
         user_id: Optional[int] = None,
         force_options: bool = False,
         streamed: bool = False,
-    ):
+    ) -> None:
         """Send text to chat_id (splitting if needed) with file and option detection."""
         app = self._require_application()
         bot = app.bot
@@ -537,7 +542,7 @@ class BotDeliveryMixin:
             if kb:
                 await bot.send_message(chat_id, "Please select:", reply_markup=kb)
 
-    async def _set_bot_commands(self):
+    async def _set_bot_commands(self) -> None:
         """Set bot commands menu"""
         commands = [
             BotCommand("new", "New session"),
