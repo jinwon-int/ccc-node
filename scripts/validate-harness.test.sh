@@ -470,6 +470,37 @@ ok "undeployed physical hook is still rejected" \
 ok "documented README exclusion remains accepted" \
   '! grep "^ERR:" <<<"$large_out" | grep -F README.md >/dev/null'
 
+# --- #2985: web-reader tools: line stays web-only (#2892 A isolation) ---------
+WR_SRC="$(sed -n '/^web_reader_tools_check() {/,/^}/p' "$VALIDATE")"
+ok "web_reader_tools_check helper is present in validate-harness.sh" \
+  '[ -n "$WR_SRC" ]'
+wr_probe() { # <tools-line|__none__> — prints the check's output, then RC=<n>
+  local f="$HOSTILE/wr-agent.md"
+  { echo '---'; echo 'name: web-reader'; echo 'description: probe'
+    [ "$1" = __none__ ] || echo "tools: $1"; echo '---'; echo 'body'; } >"$f"
+  ( fail=0; say() { printf 'SAY: %s\n' "$*"; }; err() { printf 'ERR: %s\n' "$*"; fail=1; }
+    eval "$WR_SRC"; web_reader_tools_check "$f"; echo "RC=$?" )
+}
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+wr_ok="$(wr_probe 'mcp__firecrawl__firecrawl_search, mcp__searxng__web_url_read, mcp__context7__query-docs, WebSearch, WebFetch')"
+ok "web-only tools line passes" '[[ "$wr_ok" == "RC=0" ]]'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+wr_bash="$(wr_probe 'WebFetch, Bash')"
+ok "a shell tool on web-reader fails" \
+  'grep -Fq "non-web tool '\''Bash'\''" <<<"$wr_bash" && grep -Fxq "RC=1" <<<"$wr_bash"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+wr_mixed="$(wr_probe 'WebSearch,Read, Agent ,WebFetch')"
+ok "file and agent tools fail, whitespace around commas is ignored" \
+  'grep -Fq "'\''Read'\''" <<<"$wr_mixed" && grep -Fq "'\''Agent'\''" <<<"$wr_mixed" && ! grep -Fq "'\''WebSearch'\''" <<<"$wr_mixed"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+wr_none="$(wr_probe __none__)"
+ok "a missing tools: line fails (it would inherit every tool)" \
+  'grep -Fq "no tools: line" <<<"$wr_none" && grep -Fxq "RC=1" <<<"$wr_none"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+wr_real="$( (fail=0; say() { :; }; err() { printf 'ERR: %s\n' "$*"; fail=1; }
+  eval "$WR_SRC"; web_reader_tools_check "$ROOT/claude/agents/web-reader.md"; echo "RC=$?") )"
+ok "real claude/agents/web-reader.md passes" '[[ "$wr_real" == "RC=0" ]]'
+
 # Deliberately NOT asserted here: that all 81 registered suites honour the
 # contract. Conformance is a property of a suite's *output*, and the source
 # spellings vary legitimately (`echo "----"; echo "PASS=..."` on one line,
