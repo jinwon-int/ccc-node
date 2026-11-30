@@ -74,15 +74,20 @@ outside `Host` pattern that names an alias the block defines:
 
 ```
 VERIFY-WARN node-c ~/.ssh/config:1: Host 'node-a' is also defined outside the managed block, before it: ssh keeps the first value of each option, so this outside entry wins over the managed entry at line 5
-VERIFY-WARN node-a ~/.ssh/config:28: Host 'node-b' is also defined outside the managed block, after it: shadowed by the managed entry at line 9 for the options that entry sets; IdentityFile lines and options only this outside entry sets still apply
+VERIFY-WARN node-a ~/.ssh/config:28: Host 'node-b' is also defined outside the managed block, after it: shadowed by the managed entry at line 10 for the options that entry sets; IdentityFile lines and options only this outside entry sets still apply
 ```
 
 - **before** the managed entry: the outside entry wins for every option it
   sets (`HostName`, `Port`, `User`, ...).
-- **after** it: the managed entry wins for `HostName`, `Port`, `User` and
-  `StrictHostKeyChecking`. An option only the outside entry sets (for example
-  `ProxyJump`) still takes effect, and so does every `IdentityFile` line:
-  `ssh` offers the keys of both entries, in file order.
+- **after** it: the managed entry wins for `HostName`, `Port`, `User`,
+  `StrictHostKeyChecking` and `IdentitiesOnly`. An option only the outside
+  entry sets (for example `ProxyJump`) still takes effect, and so does every
+  `IdentityFile` line: `ssh` offers the keys of both entries, in file order.
+- The managed entry sets `IdentitiesOnly yes` (#2687). `ssh` then offers only
+  the `IdentityFile` keys, not ssh-agent keys or the default `~/.ssh/id_*`
+  files, so removing an outside entry cannot add keys on a node that runs an
+  agent. It does not drop outside `IdentityFile` lines: remove those entries
+  by hand as above.
 - These are warnings. The exit status of `verify` is still the N×N result, and
   no file is changed: remove or rename the outside entry by hand.
 - Read as `ssh_config(5)` reads it: keyword in any case, leading blanks,

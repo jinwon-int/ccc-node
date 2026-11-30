@@ -255,6 +255,8 @@ check "config block: resolved HostName" grep -qx '    HostName 192.0.2.12' "$T/w
 check "config block: port" grep -qx '    Port 2222' "$T/work/block_config"
 check "config block: user" grep -qx '    User ops' "$T/work/block_config"
 check "config block: fleet identity" test "$(grep -c '    IdentityFile ~/.ssh/id_ed25519_fleet' "$T/work/block_config")" = 3
+check "config block: identities only (no agent/default keys)" test "$(grep -c '    IdentitiesOnly yes' "$T/work/block_config")" = 3
+check "config block: IdentitiesOnly follows IdentityFile" test "$(grep -A1 '    IdentityFile ~/.ssh/id_ed25519_fleet' "$T/work/block_config" | grep -c '    IdentitiesOnly yes')" = 3
 
 # -------------------------------------------------------- push --dry-run
 before=$(snapshot)
@@ -393,7 +395,7 @@ run --nodes "$NODES_FILE" verify
 check "alias warning does not change the exit status" test "$RC" = 0
 check "alias warning leaves the N x N result intact" has "$OUT" "VERIFY node-a -> node-b node-c "
 check "after the block: line number, alias, shadowed by the managed entry" has "$OUT" \
-  "VERIFY-WARN node-a ~/.ssh/config:$after_ln: Host 'node-b' $OUTSIDE, after it: shadowed by the managed entry at line 9"
+  "VERIFY-WARN node-a ~/.ssh/config:$after_ln: Host 'node-b' $OUTSIDE, after it: shadowed by the managed entry at line 10"
 check "before the block: line number, alias, the outside entry wins" has "$OUT" \
   "VERIFY-WARN node-c ~/.ssh/config:1: Host 'node-a' $OUTSIDE, before it: ssh keeps the first value of each option, so this outside entry wins over the managed entry at line 5"
 check "one warning per redefinition (node-a)" test "$(warns node-a)" = 1
