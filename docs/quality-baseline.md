@@ -113,6 +113,9 @@ and 192 errors. The body check that followed raised 30 more errors in `bot`
 alone: `_setup_handlers` used the optional `self.application` 28 times without
 a `None` guard, `_sdk_conversations_dir` returned `Path` without importing it,
 and `_save_session_id` returns nothing. No runtime bug was found.
+Stage 2, batch 3 annotated `continuation`, `bot_delivery` and
+`danso_progress` (27 errors), leaving 7 modules and 165 errors. The newly
+checked bodies raised no further errors.
 
 ## Test time and flakiness baseline
 
