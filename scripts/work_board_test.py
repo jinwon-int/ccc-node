@@ -391,6 +391,13 @@ def test_publish_dry_run_writes_nothing(tmp_path):
     assert res["dry_run"] and not (wt / board.DEFAULT_PAGE).exists() and not calls.exists()
 
 
+def test_summary_counts_on_a_fixed_clock(tmp_path):
+    # The exact per-class counts live here, on the fixture's fixed clock (11-26):
+    # #2 (due 11-29) is still a date wait, #3 (due 11-20) is overdue.
+    line = board._summary(fixture_snapshot(tmp_path), {"changed": True})
+    assert line == "현황판 갱신: 열린 이슈 8 · 오너 차례 1 · 날짜 대기 1 · 기한 지남 1 · 분류 안 됨 2"
+
+
 def test_run_cli_writes_result_line_and_holds_lock(tmp_path):
     fixture_snapshot(tmp_path)  # writes the gh stub
     wt, agent, calls = fake_wiki(tmp_path)
@@ -400,7 +407,12 @@ def test_run_cli_writes_result_line_and_holds_lock(tmp_path):
     out = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     assert out.returncode == 0, out.stdout + out.stderr
     line = result.read_text(encoding="utf-8")
-    assert line.startswith("현황판 갱신: 열린 이슈 8 · 오너 차례 1 · 날짜 대기 1")
+    # `run` collects on the real clock, so #2 (due 11-29) moves from date wait to
+    # overdue as time passes. Check only what the clock cannot change; the exact
+    # split is pinned by test_summary_counts_on_a_fixed_clock.
+    assert line.startswith("현황판 갱신: 열린 이슈 8 · 오너 차례 1 · ")
+    dated = re.search(r"날짜 대기 (\d+) · 기한 지남 (\d+) · 분류 안 됨 2$", line.strip())
+    assert dated and int(dated.group(1)) + int(dated.group(2)) == 2, line
     assert BODY not in out.stdout + line
     import fcntl
     with open(tmp_path / "state" / "work-board.lock", "w") as fh:
