@@ -1077,6 +1077,36 @@ for f in claude/agents/a2a-*.md; do
   grep -qi 'cost/token' "$f" \
     && say "  ok cost/token reporting note $f" || err "missing cost/token reporting note in $f"
 done
+# web-reader isolation (#2892 A, #2985): its whole point is holding no shell,
+# file, or agent tool, so every entry on its `tools:` line must be a read-only
+# web tool. Allowlist, not denylist: a new built-in tool cannot slip in unseen.
+web_reader_tools_check() { # <file> — nonzero on any finding
+  local f="$1" line t bad=0
+  line="$(awk 'NR>1 && /^---/{exit} /^tools:/{sub(/^tools:[[:space:]]*/, ""); print; exit}' "$f")"
+  [ -n "$line" ] || { err "web-reader: no tools: line in $f (an absent list inherits every tool)"; return 1; }
+  IFS=',' read -ra _wr_tools <<<"$line"
+  for t in "${_wr_tools[@]}"; do
+    t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
+    case "$t" in
+      WebSearch|WebFetch|mcp__firecrawl__firecrawl_*|mcp__searxng__*|mcp__context7__*) ;;
+      *) err "web-reader: non-web tool '$t' in $f (must stay shell/file/agent-free)"; bad=1 ;;
+    esac
+  done
+  return "$bad"
+}
+if [ -f claude/agents/web-reader.md ]; then
+  web_reader_tools_check claude/agents/web-reader.md && say "  ok web-reader tools are web-only"
+  # The per-site public-route table (#2985) is duplicated in the shell-free
+  # reader and the all-harness skill; both must keep naming the same routes.
+  for _wr_route in api.fxtwitter.com/status/ hn.algolia.com/api/v1/items/ \
+      arctic-shift.photon-reddit.com/api/posts/ids www.youtube.com/oembed; do
+    for _wr_doc in claude/agents/web-reader.md skills/web-routing/SKILL.md; do
+      grep -Fq "$_wr_route" "$_wr_doc" || err "public route $_wr_route missing from $_wr_doc (#2985 table drift)"
+    done
+  done
+else
+  err "claude/agents/web-reader.md is missing (#2892 A)"
+fi
 for f in claude/output-styles/*.md; do [ -f "$f" ] && fm_check "$f" && say "  ok $f"; done
 # slash commands: frontmatter must carry description: (command name = filename, so no name:)
 for f in claude/commands/*.md; do
