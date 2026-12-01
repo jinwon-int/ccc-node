@@ -11,6 +11,7 @@ from typing import (
     Mapping,
     Optional,
     Protocol,
+    Sequence,
 )
 
 from telegram import (
@@ -41,6 +42,7 @@ from telegram_bot.core.continuation import (
 )
 from telegram_bot.core.agent_runtime import (
     JsonValue as AgentJsonValue,
+    ModelInfo,
 )
 from telegram_bot.core.danso_worker import TASK_RESUME_CONTROL
 from telegram_bot.core.project_chat_types import (
@@ -184,6 +186,8 @@ class BotCommandMixin:
     _make_interim_reply_callback: Callable[[Message], InterimMessageCallback]
     _reply_smart: ReplySmartFn
     _runtime_active_sessions: set[Any]
+    _effective_session_id: Callable[[Any, dict], Optional[str]]
+    _offer_danso_recovery_if_failed: Callable[[ChatResponse, Any, int, int], Awaitable[None]]
     _memory_promoter: _MemoryPromoter
     _distill_local_sink_worker: _CommandDistillLocalSinkWorker
     MODELS: list[tuple[str, str]]
@@ -197,7 +201,7 @@ class BotCommandMixin:
     _build_revert_mode_keyboard: Callable[[int], InlineKeyboardMarkup]
     _user_voice_tasks: dict[Any, set[asyncio.Task[Any]]]
 
-    async def _cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._check_access(update):
             return
 
@@ -208,7 +212,7 @@ class BotCommandMixin:
         await message.reply_text(welcome_text)
         log_debug(user.id, "bot", welcome_text)
 
-    async def _cmd_restart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_restart(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Schedule an owner-only restart outside the bridge's systemd cgroup."""
         if not await self._check_access(update):
             return
@@ -253,7 +257,7 @@ class BotCommandMixin:
         await message.reply_text(reply)
         log_debug(user.id, "bot", reply)
 
-    async def _cmd_usage(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_usage(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Render local/read-only provider usage without starting an agent turn."""
 
         if not await self._check_access(update):
@@ -302,7 +306,7 @@ class BotCommandMixin:
             continuation_queue_path(self._config.bot_data_dir / "continuation")
         )
 
-    async def _cmd_continue(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_continue(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Owner confirmation to keep auto-continuing past the daily tripwire."""
         if not await self._check_access(update):
             return
@@ -325,7 +329,7 @@ class BotCommandMixin:
     def _render_waits(records: list) -> str:
         return render_waits(records)
 
-    async def _cmd_waits(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_waits(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """List active and recent external waits (#740), read-only."""
         if not await self._check_access(update):
             return
@@ -338,7 +342,7 @@ class BotCommandMixin:
         await message.reply_text(reply, parse_mode="Markdown")
         log_debug(user_id, "bot", reply)
 
-    async def _cmd_cancelwait(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_cancelwait(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Cancel exactly one external wait by wait_id (#740)."""
         if not await self._check_access(update):
             return
@@ -369,7 +373,7 @@ class BotCommandMixin:
             if route is not None:
                 await refresh_wait_status(self, *route)
 
-    async def _cmd_skills(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_skills(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._check_access(update):
             return
 
@@ -420,7 +424,7 @@ class BotCommandMixin:
         # waits still registered shows the route's status after its reply.
         await refresh_wait_status(self, user_id, chat.id)
 
-    async def _cmd_new(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_new(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._check_access(update):
             return
         user_id = self._require_user(update).id
@@ -687,7 +691,7 @@ class BotCommandMixin:
             return model
         return claude_default_model(self._config.claude_settings_path, "sonnet") or "sonnet"
 
-    async def _cmd_model(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_model(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._check_access(update):
             return
         user_id = self._require_user(update).id
@@ -802,13 +806,13 @@ class BotCommandMixin:
         )
 
     @staticmethod
-    def _selected_runtime_model(models, session: dict):
+    def _selected_runtime_model(models: Sequence[ModelInfo], session: dict) -> Optional[ModelInfo]:
         selected_id = session.get("model")
         if selected_id:
             return next((model for model in models if model.id == selected_id), None)
         return next((model for model in models if model.is_default), models[0] if models else None)
 
-    async def _runtime_model_effort_reset_note(self, session: dict, model_id: str):
+    async def _runtime_model_effort_reset_note(self, session: dict, model_id: str) -> Optional[str]:
         current_effort = session.get("effort")
         if not current_effort:
             return None
@@ -834,7 +838,7 @@ class BotCommandMixin:
         )
 
     async def _apply_runtime_effort_selection(
-        self, conversation_key, model, requested: str
+        self, conversation_key: Any, model: ModelInfo, requested: str
     ) -> str:
         provider = self._active_provider()
         if requested == "default":
@@ -860,7 +864,7 @@ class BotCommandMixin:
         )
         return f"✅ Reasoning effort set to {requested} for {model.display_name}"
 
-    async def _cmd_effort(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_effort(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._check_access(update):
             return
         user_id = self._require_user(update).id
@@ -962,9 +966,9 @@ class BotCommandMixin:
     async def _reject_unsafe_claude_resume(
         self,
         *,
-        conversation_key,
+        conversation_key: Any,
         user_id: int,
-        message,
+        message: Message,
     ) -> bool:
         if self._claude_scoped_transcript_controls_disabled():
             # Claude transcript discovery is one global filesystem view. Until
@@ -987,9 +991,9 @@ class BotCommandMixin:
     async def _show_runtime_resume_sessions(
         self,
         *,
-        conversation_key,
+        conversation_key: Any,
         user_id: int,
-        message,
+        message: Message,
     ) -> None:
         """Render the provider-scoped runtime thread browser (Codex/Crush)."""
 
@@ -1035,9 +1039,9 @@ class BotCommandMixin:
     async def _handle_piri_resume(
         self,
         *,
-        conversation_key,
+        conversation_key: Any,
         user_id: int,
-        message,
+        message: Message,
         args: list[str],
     ) -> None:
         """Select or report the exact Piri RPC session id."""
@@ -1087,7 +1091,9 @@ class BotCommandMixin:
         await message.reply_text(reply)
         log_debug(user_id, "bot", reply)
 
-    async def _handle_danso_resume(self, *, message, conversation_key, args):
+    async def _handle_danso_resume(
+        self, *, message: Message, conversation_key: Any, args: list[str]
+    ) -> None:
         # Cross-conversation journal selection would cross the audience boundary.
         session = await self._session_manager.get_session(conversation_key)
         current = session.get("session_id")
@@ -1098,7 +1104,7 @@ class BotCommandMixin:
                  else "📭 No Danso session yet. Send a message to start one.")
         await message.reply_text(reply)
 
-    async def _cmd_resume(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_resume(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._check_access(update):
             return
         user_id = self._require_user(update).id
@@ -1188,7 +1194,7 @@ class BotCommandMixin:
         await message.reply_text(reply, parse_mode="MarkdownV2")
         log_debug(user_id, "bot", reply)
 
-    async def _cmd_task_resume(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_task_resume(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Explicitly resume a paused native Danso long task.
 
         This is intentionally separate from generic ``/resume`` and from the
@@ -1236,7 +1242,7 @@ class BotCommandMixin:
         session, switched = await self._switch_provider_if_needed(
             conversation_key, user_id, chat.id
         )
-        session_id = self._effective_session_id(conversation_key, session)  # type: ignore[attr-defined]
+        session_id = self._effective_session_id(conversation_key, session)
         if switched or not session_id:
             reply = (
                 "📭 No paused Danso long task is stored for this conversation. "
@@ -1261,7 +1267,7 @@ class BotCommandMixin:
             log_debug(user_id, "bot", reply)
             return
 
-        async def current_binding():
+        async def current_binding() -> Optional[dict[str, Any]]:
             current = await self._session_manager.get_session(conversation_key)
             get_current_generation = getattr(self, "_task_resume_generation", None)
             current_generation = (
@@ -1288,7 +1294,7 @@ class BotCommandMixin:
                 return None
             return current
 
-        async def reject_stale_resume():
+        async def reject_stale_resume() -> None:
             reply = (
                 "❌ The saved Danso task changed before resume. "
                 "Use /task_resume again for the current conversation."
@@ -1296,7 +1302,7 @@ class BotCommandMixin:
             await message.reply_text(reply)
             log_debug(user_id, "bot", reply)
 
-        async def run_task():
+        async def run_task() -> None:
             # The command may have waited behind another task.  Re-read the
             # durable binding at dispatch so /new, a provider switch, or a
             # route change cannot send this queued closure into an old
@@ -1357,14 +1363,14 @@ class BotCommandMixin:
                 response, conversation_key, user_id, chat.id
             )
 
-        async def on_overflow():
+        async def on_overflow() -> None:
             reply = "⏳ Processing previous messages, please wait or send /stop to terminate."
             await message.reply_text(reply)
             log_debug(user_id, "bot", reply)
 
         await self._enqueue_user_task(conversation_key, run_task, on_overflow)
 
-    async def _cmd_task_pause(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_task_pause(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Ask the active native long task to pause at a settled boundary."""
         if not await self._check_access(update):
             return
@@ -1401,7 +1407,7 @@ class BotCommandMixin:
         await message.reply_text(reply)
         log_debug(user_id, "bot", reply)
 
-    async def _cmd_stop(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_stop(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle /stop - interrupt active execution and clear queue.
 
         This command has priority handling - it bypasses queue limits and
@@ -1496,7 +1502,7 @@ class BotCommandMixin:
         await message.reply_text(reply)
         log_debug(user_id, "bot", reply)
 
-    async def _cmd_history(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_history(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle /history - display recent messages from current session."""
         if not await self._check_access(update):
             return
@@ -1599,7 +1605,7 @@ class BotCommandMixin:
         await message.reply_text(reply)
         log_debug(user_id, "bot", reply)
 
-    async def _cmd_revert(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_revert(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle /revert - revert conversation to a previous message."""
         if not await self._check_access(update):
             return
@@ -1658,7 +1664,7 @@ class BotCommandMixin:
 
     async def _handle_revert_callback(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE, data: str
-    ):
+    ) -> None:
         """Handle revert-related callback queries."""
         query = self._require_callback_query(update)
         user_id = self._require_user(update).id
@@ -1741,7 +1747,7 @@ class BotCommandMixin:
 
     async def _handle_revert_mode_callback(
         self,
-        query,
+        query: CallbackQuery,
         *,
         user_id: int,
         chat_id: Optional[int],
@@ -1928,7 +1934,7 @@ class BotCommandMixin:
         )
         return True
 
-    async def _error_handler(self, update: object, context: ContextTypes.DEFAULT_TYPE):
+    async def _error_handler(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Global error handler for uncaught exceptions in handlers."""
         # Telegram rejects no-op edits (identical text + reply markup) with a 400
         # "message is not modified". Inline-button / callback edit paths can hit
@@ -1978,7 +1984,7 @@ class BotCommandMixin:
             )
             return None
 
-    async def _cmd_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle /command xxx - forward as Claude Code slash command"""
         if not await self._check_access(update):
             return
@@ -2001,7 +2007,7 @@ class BotCommandMixin:
         if user_message is None:
             return
 
-        async def run_task():
+        async def run_task() -> None:
             session, _ = await self._switch_provider_if_needed(
                 conversation_key, user_id, chat.id
             )
@@ -2044,14 +2050,14 @@ class BotCommandMixin:
             )
             await refresh_wait_status(self, user_id, chat.id)
 
-        async def on_overflow():
+        async def on_overflow() -> None:
             reply = "⏳ Processing previous messages, please wait or send /stop to terminate."
             await message.reply_text(reply)
             log_debug(user_id, "bot", reply)
 
         await self._enqueue_user_task(conversation_key, run_task, on_overflow)
 
-    async def _exec_slash_command(self, update: Update, slash_cmd: str):
+    async def _exec_slash_command(self, update: Update, slash_cmd: str) -> None:
         """Execute a slash command via Claude Code CLI and reply."""
         message = self._require_message(update)
         user_id = self._require_user(update).id
@@ -2062,7 +2068,7 @@ class BotCommandMixin:
         if user_message is None:
             return
 
-        async def run_task():
+        async def run_task() -> None:
             session, _ = await self._switch_provider_if_needed(
                 conversation_key, user_id, chat.id
             )
@@ -2106,14 +2112,14 @@ class BotCommandMixin:
                 logger.error(f"Skill execution failed: {e}", exc_info=True)
                 await message.reply_text(f"❌ Execution failed: {str(e)}")
 
-        async def on_overflow():
+        async def on_overflow() -> None:
             reply = "⏳ Processing previous messages, please wait or send /stop to terminate."
             await message.reply_text(reply)
             log_debug(user_id, "bot", reply)
 
         await self._enqueue_user_task(conversation_key, run_task, on_overflow)
 
-    async def _cmd_skill(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def _cmd_skill(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle /skill xxx [args] - forward as Claude Code slash command (/xxx [args])"""
         if not await self._check_access(update):
             return
@@ -2134,7 +2140,7 @@ class BotCommandMixin:
 
     async def _handle_skill_command(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
-    ):
+    ) -> None:
         """Handle skill commands like /baoyu-post-to-x - forward to Claude Code CLI"""
         if not await self._check_access(update):
             return

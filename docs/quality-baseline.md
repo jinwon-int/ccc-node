@@ -91,16 +91,17 @@ with every error class enabled. The `TelegramBot` mixin modules used to have
 Since #2959 every `bridge/core` module must annotate every function
 (`disallow_untyped_defs`, via the `core.*` override). mypy skips the body of an
 unannotated function, so without this an untyped core helper passed CI
-unchecked. The modules that still carry unannotated functions are listed in a
-second `[[tool.mypy.overrides]]` as the ratchet baseline (25 modules, 240
-errors at introduction; 250 in 31 before the stage-1 fixes). A new or
-already-clean core module is enforced immediately. Remove a module from the
-baseline once it is clean; never add one — any change to that list is
-review-visible in config.
+unchecked. Stage 1 listed the modules that still carried unannotated functions
+in a second `[[tool.mypy.overrides]]` as a ratchet baseline (25 modules, 240
+errors at introduction; 250 in 31 before the stage-1 fixes). Stage 2 emptied
+it, and the override was removed in batch 6, so every `bridge/core` module is
+now enforced with no exemption. Do not reintroduce a per-module exemption;
+annotate the function instead.
 
-The baseline override disables the check for its modules even when mypy is
-run with `--disallow-untyped-defs` on the command line (per-module config wins),
-so count what is left against a copy of `pyproject.toml` without that override.
+While it existed, the baseline override disabled the check for its modules even
+when mypy was run with `--disallow-untyped-defs` on the command line (per-module
+config wins), so what was left was counted against a copy of `pyproject.toml`
+without that override.
 Progress: stage 1 listed 25 modules, of which `core.hande.__init__` was already
 clean (240 errors in 24). Stage 2, batch 1 annotated nine more and dropped ten,
 leaving 15 modules and 222 errors. Annotating a function also makes mypy check
@@ -128,6 +129,16 @@ Stage 2, batch 5 annotated `bot_lifecycle` and `bot_danso_recovery`
 before), and the signal-handler lambda's default argument could not be
 inferred (now `add_signal_handler`'s positional arguments). No runtime bug was
 found.
+Stage 2, batch 6 annotated `danso_worker` and `bot_commands` (70 errors),
+emptying the baseline; its override was removed. The body check raised 24 more,
+none a runtime bug. In `danso_worker` (21): `asyncio.subprocess.PIPE` streams
+are typed optional (narrowed by `_piped`), the spawned process is bound to a
+local, `effective_timeout` is a `float` on resume, and the reader results and
+queues needed explicit types. In `bot_commands` (3): `_effective_session_id`
+and `_offer_danso_recovery_if_failed` were used without a mixin declaration;
+both are declared now, which also retires one `type: ignore[attr-defined]`.
+Stage 3 (`check_untyped_defs`, `disallow_incomplete_defs`, then
+`warn_return_any`) is next.
 
 ## Test time and flakiness baseline
 
