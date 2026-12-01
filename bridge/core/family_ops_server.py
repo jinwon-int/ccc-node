@@ -51,24 +51,24 @@ try:
     from telegram_bot.core.skill_lookup import policy_denial  # noqa: E402
     from telegram_bot.core.task_status import TaskStatusError, collect as collect_task_status  # noqa: E402
 except ImportError:  # pragma: no cover - worktree aliasing only
-    from mcp_stdio import (  # noqa: E402  # type: ignore[no-redef]
+    from mcp_stdio import (  # type: ignore[no-redef]  # noqa: E402
         ToolError,
         handle_message as _shared_handle_message,
         run_tools_server,
         tool_result,
     )
-    from deployment_diff import (  # noqa: E402  # type: ignore[no-redef]
+    from deployment_diff import (  # type: ignore[no-redef]  # noqa: E402
         DeploymentDiffError,
         collect as collect_deployment_diff,
     )
-    from incident_find import (  # noqa: E402  # type: ignore[no-redef]
+    from incident_find import (  # type: ignore[no-redef]  # noqa: E402
         IncidentFindError,
         collect as collect_incident_find,
     )
-    from node_status import NodeStatusError, node_status  # noqa: E402  # type: ignore[no-redef]
-    from pr_readiness import PrReadinessError, collect as collect_pr_readiness  # noqa: E402  # type: ignore[no-redef]
-    from skill_lookup import policy_denial  # noqa: E402  # type: ignore[no-redef]
-    from task_status import TaskStatusError, collect as collect_task_status  # noqa: E402  # type: ignore[no-redef]
+    from node_status import NodeStatusError, node_status  # type: ignore[no-redef]  # noqa: E402
+    from pr_readiness import PrReadinessError, collect as collect_pr_readiness  # type: ignore[no-redef]  # noqa: E402
+    from skill_lookup import policy_denial  # type: ignore[no-redef]  # noqa: E402
+    from task_status import TaskStatusError, collect as collect_task_status  # type: ignore[no-redef]  # noqa: E402
 
 SERVER_NAME = "family-ops"
 SERVER_VERSION = "1.0.0"

@@ -44,7 +44,7 @@ try:
         search,
     )
 except ImportError:  # pragma: no cover - worktree aliasing only
-    from skill_lookup import (  # noqa: E402  # type: ignore[no-redef]
+    from skill_lookup import (  # type: ignore[no-redef]  # noqa: E402
         MAX_LIMIT,
         MAX_QUERY_CHARS,
         RUNTIMES,
@@ -62,7 +62,7 @@ try:
         tool_result,
     )
 except ImportError:  # pragma: no cover - worktree aliasing only
-    from mcp_stdio import (  # noqa: E402  # type: ignore[no-redef]
+    from mcp_stdio import (  # type: ignore[no-redef]  # noqa: E402
         ToolError,
         handle_message as _shared_handle_message,
         run_tools_server,

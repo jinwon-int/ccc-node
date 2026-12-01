@@ -42,7 +42,7 @@ from .async_completion_event import (
 try:
     from telegram_bot.utils.secure_fs import _fsync_directory
 except ModuleNotFoundError:  # Standalone hook install beside ccc_secure_fs.py.
-    from ccc_secure_fs import _fsync_directory
+    from ccc_secure_fs import _fsync_directory  # type: ignore[no-redef]
 
 from telegram_bot.memory.journal_core import JsonJournalCore
 

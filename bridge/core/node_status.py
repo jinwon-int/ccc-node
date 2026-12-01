@@ -410,7 +410,7 @@ def node_status(
     try:
         from telegram_bot.core.skill_lookup import policy_denial
     except ImportError:  # pragma: no cover - worktree aliasing only
-        from skill_lookup import policy_denial
+        from skill_lookup import policy_denial  # type: ignore[no-redef]
 
     denial = policy_denial(env)
     if denial is not None:

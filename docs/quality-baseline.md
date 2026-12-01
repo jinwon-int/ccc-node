@@ -195,6 +195,18 @@ Batch D2 cleared `bot_voice` (5 errors), leaving 119 in 28 modules.
   Volcengine test and a new Whisper test pin.
 - The other two errors came from one `transcriber` variable reused for the
   Whisper and the Volcengine transcriber. Each branch now has its own name.
+Batch D3 cleared the 38 `no-redef` errors in 10 modules (`family_ops_server`,
+`family_skills_server`, `journal_core`, `dependency_bootstrap` and others),
+leaving 81 in 18 modules.
+- They are deliberate fallback imports (`try: from telegram_bot… except
+  ImportError: from …`, or `if __package__ … else`) for standalone and hook
+  installs. The runtime fallbacks stay as they are.
+- Each of the 17 fallback statements now carries a line-level
+  `# type: ignore[no-redef]`, replacing the module-wide disable.
+- Nine of them already had one, written after `# noqa: E402`. mypy only reads a
+  `type: ignore` at the start of a comment, so those were never active; they
+  now lead the comment.
+- `warn_unused_ignores` reports any of them that stops being needed.
 
 ## Test time and flakiness baseline
 
