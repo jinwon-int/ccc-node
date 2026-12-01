@@ -11,7 +11,7 @@ this file records the *why* and the measured context.
 | --- | --- | --- |
 | Branch coverage floor | `fail_under = 72` | `bridge/pyproject.toml` `[tool.coverage.report]`, applied to the CI `--cov` run in `bridge-tests` |
 | Cyclomatic complexity | `C901`, `max-complexity = 15` | root `pyproject.toml` ruff config, `python-lint` job |
-| Type checking | all of `bridge/core` (`disallow_untyped_defs` with a shrinking baseline, #2959) + contract tests + agent-cron schedule/schema/model/repository modules | root `pyproject.toml` `[tool.mypy]`, `python-lint` job |
+| Type checking | all of `bridge/core` (`disallow_untyped_defs` + `check_untyped_defs` + `disallow_incomplete_defs`, no exemptions, #2959) + contract tests + agent-cron schedule/schema/model/repository modules | root `pyproject.toml` `[tool.mypy]`, `python-lint` job |
 
 ## Coverage
 
@@ -137,8 +137,15 @@ local, `effective_timeout` is a `float` on resume, and the reader results and
 queues needed explicit types. In `bot_commands` (3): `_effective_session_id`
 and `_offer_danso_recovery_if_failed` were used without a mixin declaration;
 both are declared now, which also retires one `type: ignore[attr-defined]`.
-Stage 3 (`check_untyped_defs`, `disallow_incomplete_defs`, then
-`warn_return_any`) is next.
+Stage 3 turned on `check_untyped_defs` and `disallow_incomplete_defs` for
+`core.*`; both were clean at `48760ce3`. `check_untyped_defs` is the one that
+adds checking today: a def whose `no-untyped-def` error is silenced with a
+`type: ignore` still has its body type-checked, where mypy would otherwise skip
+it with only an `annotation-unchecked` note. `disallow_incomplete_defs` is
+implied by `disallow_untyped_defs` and only matters if that flag is ever
+relaxed for a submodule. `warn_return_any` is not on yet: it reports 145 errors
+in 45 files (144 under `bridge/core`, led by `bot_voice` 20, `matrix/bot` 17
+and `bot` 9), so it would need its own batched rollout.
 
 ## Test time and flakiness baseline
 

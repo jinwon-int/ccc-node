@@ -77,7 +77,15 @@ files = [
 # The stage-1 ratchet baseline (a second override exempting the modules that
 # still carried unannotated functions) emptied in stage 2, batch 6 and was
 # removed. Do not reintroduce a per-module exemption: annotate the function.
+# Stage 3 (both clean when enabled): check_untyped_defs still type-checks the
+# body of a def whose no-untyped-def error is silenced with a type: ignore
+# (mypy otherwise skips it with only an annotation-unchecked note).
+# disallow_incomplete_defs is implied by disallow_untyped_defs today; it keeps
+# partial signatures rejected if that flag is ever relaxed for a submodule.
+# warn_return_any is not on yet (145 errors in 45 files at 48760ce3).
 [[tool.mypy.overrides]]
 module = ["core.*"]
 disallow_untyped_defs = true
+check_untyped_defs = true
+disallow_incomplete_defs = true
 
