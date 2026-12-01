@@ -84,8 +84,6 @@ disallow_untyped_defs = true
 [[tool.mypy.overrides]]
 module = [
   "core.bot_commands",
-  "core.bot_danso_recovery",
-  "core.bot_lifecycle",
   "core.danso_worker",
 ]
 disallow_untyped_defs = false
