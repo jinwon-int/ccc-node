@@ -128,16 +128,11 @@ warn_return_any = false
 # no-any-return in the list above; 124 in 29 after batch D1 cleared
 # danso_worker, 119 in 28 after D2 cleared bot_voice, 81 in 18 after D3
 # cleared the no-redef fallback imports, 72 in 18 after D4a declared the
-# port members the mixins call) are a ratchet baseline:
+# port members the mixins call, 49 in 17 after D4b aligned the mixin
+# declarations with the real methods) are a ratchet baseline:
 # each module disables
 # only the error codes it currently raises, every other check stays on. Drop
 # a code (or a module) once it is clean; never add one.
-[[tool.mypy.overrides]]
-module = [
-  "telegram_bot.core.bot",  # 22
-]
-disable_error_code = ["misc", "override"]
-
 [[tool.mypy.overrides]]
 module = [
   "telegram_bot.core.bot_lifecycle",  # 1
@@ -171,9 +166,9 @@ disable_error_code = ["dict-item"]
 
 [[tool.mypy.overrides]]
 module = [
-  "telegram_bot.core.matrix.bot",  # 6
+  "telegram_bot.core.matrix.bot",  # 5
 ]
-disable_error_code = ["arg-type", "call-arg", "misc", "override"]
+disable_error_code = ["arg-type", "call-arg", "misc"]
 
 [[tool.mypy.overrides]]
 module = [

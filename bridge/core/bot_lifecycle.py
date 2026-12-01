@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from datetime import datetime
 from pathlib import Path as FilePath
-from typing import Any, Awaitable, Callable, Mapping, Optional, Protocol, cast
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional, Protocol, cast
 
 import telegram.error
 from telegram import Update
@@ -22,6 +22,7 @@ from telegram_bot.core.bot_shared import _PollingRestart, enforce_access_control
 from telegram_bot.core.bot_ports import (
     AccessControlConfigPort,
     ClockPort,
+    DistillLocalSinkWorkerPort,
     HeartbeatConfigPort,
     ProjectChatPort,
     RuntimeDataConfigPort,
@@ -128,10 +129,6 @@ class _DistillExtractionWorker(Protocol):
     async def extract_once(self, *, job_id: str) -> DistillJob: ...
 
 
-class _DistillLocalSinkWorker(Protocol):
-    async def write_once(self, *, job_id: str) -> DistillJob: ...
-
-
 class _DistillWikiSinkWorker(Protocol):
     async def write_once(self, *, job_id: str) -> DistillJob: ...
 
@@ -213,7 +210,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
     _distill_journal: _LifecycleDistillJournal
     _distill_snapshot_worker: _DistillSnapshotWorker
     _distill_extraction_worker: _DistillExtractionWorker
-    _distill_local_sink_worker: _DistillLocalSinkWorker
+    _distill_local_sink_worker: DistillLocalSinkWorkerPort
     _distill_wiki_sink_worker: _DistillWikiSinkWorker
     _skill_candidate_collector_worker: _SkillCandidateCollectorWorker
     _push_notifier: _LifecyclePushNotifier
@@ -228,7 +225,10 @@ class BotLifecycleMixin(MemoryDistillMixin):
     _application_builder_factory: Callable[[], Any]
     _cleanup_stale_audio_files: _CleanupStaleAudioFiles
     _set_bot_commands: _SetBotCommands
-    _deny_codex_approvals: _DenyCodexApprovals
+    if TYPE_CHECKING:
+        def _deny_codex_approvals(
+            self, user_id: int | None = None, chat_id: int | None = None
+        ) -> int: ...
     _enqueue_shutdown_distills: _EnqueueShutdownDistills
     _setup_handlers: _SetupHandlers
     _error_handler: _ErrorHandler

@@ -219,6 +219,28 @@ in 18 modules.
   every slice.
 - `bot`, `matrix/bot` and `bot_commands` no longer disable `attr-defined`, and
   `bot_commands` no longer disables `call-arg`.
+Batch D4b aligned the mixin declarations with the methods they stand for,
+leaving 49 errors in 17 modules. It cleared all 18 multiple-inheritance
+conflicts in `TelegramBot` and all 5 `override` errors; `core.bot` leaves the
+baseline and no module disables `override` any more.
+- Eight callable Protocols declared `def __call__(...) -> Awaitable[X]`. An
+  `async def` method returns a `Coroutine`, so the declaration was wider than
+  the method. They now declare `async def __call__(...) -> X`. Four are in
+  `bot_ports` (`ReplySmartFn`, `ProcessUserMessageTextFn`, `EnqueueUserTaskFn`,
+  `ClearUserQueueFn`) and four are private to `bot_commands`/`bot_delivery`.
+- Nine plain `Callable[...]` attribute declarations had positional-only
+  parameters, so they were not a subtype of the named-parameter method. They
+  became exact method stubs under `TYPE_CHECKING`, which never exist at
+  runtime: `TelegramBot`'s MRO still resolves every name to the implementing
+  mixin.
+- `_distill_local_sink_worker` was declared with two different single-method
+  Protocols. It now uses one `DistillLocalSinkWorkerPort` with both methods.
+- `_codex_sandbox_policy` returns `dict[str, AgentJsonValue] | None`, matching
+  how it is passed on.
+- The five message handlers accept `context: ContextTypes.DEFAULT_TYPE | None`,
+  because the durable follow-up replay calls them with `None`.
+- Matrix's `_cmd_task_recover`, which deliberately replaces the Telegram
+  handler shape, carries a line-level `type: ignore[override]`.
 
 ## Test time and flakiness baseline
 

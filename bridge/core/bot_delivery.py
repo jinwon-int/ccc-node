@@ -4,6 +4,7 @@ import logging
 import secrets
 from pathlib import Path as FilePath
 from typing import (
+    TYPE_CHECKING,
     AbstractSet,
     Any,
     Awaitable,
@@ -61,13 +62,13 @@ MAX_SEND_FILE_BYTES = 50 * 1024 * 1024
 
 
 class _SendContentArtifacts(Protocol):
-    def __call__(
+    async def __call__(
         self,
         message: Message,
         content: str,
         force_options: bool,
         user_id: Optional[int] = None,
-    ) -> Awaitable[None]: ...
+    ) -> None: ...
 
 
 class _DeliveryConfigPort(StreamingConfigPort, MemoryConfigPort, Protocol):
@@ -89,10 +90,10 @@ class BotDeliveryMixin:
     _require_user: Callable[[Update], User]
     _require_chat: Callable[[Update], Chat]
     _conversation_key: Callable[[int, int | None], Any]
-    _resolve_codex_approval_text: Callable[
-        [int, int, str],
-        Awaitable[str | None],
-    ]
+    if TYPE_CHECKING:
+        async def _resolve_codex_approval_text(
+            self, user_id: int, chat_id: int, text: str
+        ) -> str | None: ...
     _active_provider: Callable[[], str]
     _maybe_capture_outside_approval: Callable[
         [int, str, int | None],
@@ -138,7 +139,7 @@ class BotDeliveryMixin:
         return deliver
 
     async def _handle_text_message(
-        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE | None
     ) -> None:
         """Handle text messages - use project chat or answer pending questions"""
         if not await self._check_access(update):

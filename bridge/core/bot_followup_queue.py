@@ -4,10 +4,10 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, Optional, cast
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, cast
 
 from telegram import Message, Update
-from telegram.ext import Application
+from telegram.ext import Application, ContextTypes
 
 from telegram_bot.core.heartbeat import format_duration
 from telegram_bot.core.project_chat_state import (
@@ -46,11 +46,26 @@ class BotFollowupQueueMixin:
     application: Optional[Application]
     _require_application: Callable[[], Application]
     _require_message: Callable[[Update], Message]
-    _handle_document_message: Callable[[Update, Any], Awaitable[None]]
-    _handle_photo_message: Callable[[Update, Any], Awaitable[None]]
-    _handle_sticker_message: Callable[[Update, Any], Awaitable[None]]
-    _handle_text_message: Callable[[Update, Any], Awaitable[None]]
-    _handle_voice_message: Callable[[Update, Any], Awaitable[None]]
+    if TYPE_CHECKING:
+        async def _handle_document_message(
+            self, update: Update, context: ContextTypes.DEFAULT_TYPE | None
+        ) -> None: ...
+    if TYPE_CHECKING:
+        async def _handle_photo_message(
+            self, update: Update, context: ContextTypes.DEFAULT_TYPE | None
+        ) -> None: ...
+    if TYPE_CHECKING:
+        async def _handle_sticker_message(
+            self, update: Update, context: ContextTypes.DEFAULT_TYPE | None
+        ) -> None: ...
+    if TYPE_CHECKING:
+        async def _handle_text_message(
+            self, update: Update, context: ContextTypes.DEFAULT_TYPE | None
+        ) -> None: ...
+    if TYPE_CHECKING:
+        async def _handle_voice_message(
+            self, update: Update, context: ContextTypes.DEFAULT_TYPE | None
+        ) -> None: ...
 
     _FOLLOWUP_MAX_ATTEMPTS = 3
 
@@ -409,7 +424,8 @@ class BotFollowupQueueMixin:
             )
         replay_token = _FOLLOWUP_REPLAY.set(True)
         try:
-            # Re-enter the original handler: access, approval, pending-question,
+            # Re-enter the original handler with no PTB context (the handlers
+            # accept None for this replay path): access, approval, pending-question,
             # and owner gates are evaluated against current state.
             await callback(update, None)
         finally:

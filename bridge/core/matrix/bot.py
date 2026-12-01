@@ -3837,7 +3837,9 @@ class MatrixBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMixin):
             "unsupported": "❌ Explicit Danso long-task pause is unavailable.",
         }.get(status, "❌ Explicit Danso long-task pause is unavailable.")
 
-    async def _cmd_task_recover(self, *, user_id: int, chat_id: int) -> str:
+    # Matrix dispatches commands by (user_id, chat_id) and replies with the returned
+    # text; this deliberately replaces DansoRecoveryMixin's Telegram handler shape.
+    async def _cmd_task_recover(self, *, user_id: int, chat_id: int) -> str:  # type: ignore[override]
         if not self._danso_recovery_enabled():
             return "❌ Danso long-task mode is disabled."
         shown = await self._offer_danso_recovery(self._conversation_key(user_id, chat_id), user_id, chat_id, force=True)
