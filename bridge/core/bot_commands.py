@@ -5,6 +5,7 @@ import logging
 import re
 from datetime import datetime
 from typing import (
+    TYPE_CHECKING,
     Any,
     Awaitable,
     Callable,
@@ -41,12 +42,13 @@ from telegram_bot.core.continuation import (
     default_queue_path as continuation_queue_path,
 )
 from telegram_bot.core.agent_runtime import (
+    ApprovalDecision,
+    ApprovalRequestEvent,
     JsonValue as AgentJsonValue,
     ModelInfo,
 )
 from telegram_bot.core.danso_worker import TASK_RESUME_CONTROL
 from telegram_bot.core.project_chat_types import (
-    AgentApprovalCallback,
     ChatResponse,
     InterimMessageCallback,
     PermissionCallback,
@@ -58,6 +60,7 @@ from telegram_bot.core.bot_ports import (
     AccessControlConfigPort,
     ClearUserQueueFn,
     ClockPort,
+    DistillLocalSinkWorkerPort,
     EnqueueUserTaskFn,
     MemoryConfigPort,
     ProjectChatPort,
@@ -85,7 +88,7 @@ from telegram_bot.core.bot_shared import (
 
 
 class _EnqueuePreviousCodexSession(Protocol):
-    def __call__(
+    async def __call__(
         self,
         session: dict[str, Any],
         trigger: DistillTrigger,
@@ -93,21 +96,21 @@ class _EnqueuePreviousCodexSession(Protocol):
         user_id: int | None = None,
         chat_id: int | None = None,
         discriminator: str | None = None,
-    ) -> Awaitable[DistillJob | None]: ...
+    ) -> DistillJob | None: ...
 
 
 class _SwitchProviderIfNeeded(Protocol):
-    def __call__(
+    async def __call__(
         self,
         session_key: Any,
         user_id: int,
         chat_id: int,
         session: dict[str, Any] | None = None,
-    ) -> Awaitable[tuple[dict[str, Any], bool]]: ...
+    ) -> tuple[dict[str, Any], bool]: ...
 
 
 class _SaveSessionId(Protocol):
-    def __call__(
+    async def __call__(
         self,
         session_key: Any,
         response: ChatResponse,
@@ -116,7 +119,7 @@ class _SaveSessionId(Protocol):
         chat_id: int | None = None,
         request_text: str = "",
         turn_marker: str | None = None,
-    ) -> Awaitable[None]: ...
+    ) -> None: ...
 
 
 class _BuildHistoryKeyboard(Protocol):
@@ -135,15 +138,6 @@ class _MemoryPromoter(Protocol):
         source_scope: str,
         fact_id: str,
     ) -> MemoryPromotionResult: ...
-
-
-class _CommandDistillLocalSinkWorker(Protocol):
-    async def refresh_route(
-        self,
-        *,
-        audience: str,
-        scope: str,
-    ) -> None: ...
 
 
 class _CommandConfigPort(
@@ -171,9 +165,13 @@ class BotCommandMixin:
     _switch_provider_if_needed: _SwitchProviderIfNeeded
     _session_provider: Callable[[Any], Awaitable[str]]
     _save_session_id: _SaveSessionId
-    _cancel_user_voice_tasks: Callable[[Any], Awaitable[int]]
+    if TYPE_CHECKING:
+        async def _cancel_user_voice_tasks(self, key: Any) -> int: ...
     _invalidate_codex_approvals: Callable[[int, int], None]
-    _deny_codex_approvals: Callable[[int | None, int | None], int]
+    if TYPE_CHECKING:
+        def _deny_codex_approvals(
+            self, user_id: int | None = None, chat_id: int | None = None
+        ) -> int: ...
     _permission_callback: PermissionCallback
     _codex_approval_policy: Callable[[], str]
     _codex_approvals_reviewer: Callable[[], str | None]
@@ -181,7 +179,10 @@ class BotCommandMixin:
         [],
         Mapping[str, AgentJsonValue] | None,
     ]
-    _codex_approval_callback: AgentApprovalCallback
+    if TYPE_CHECKING:
+        async def _codex_approval_callback(
+            self, chat_id: int, user_id: int, event: ApprovalRequestEvent, generation: int
+        ) -> ApprovalDecision: ...
     _make_status_callback: Callable[[Any, int], StatusCallback]
     _make_interim_reply_callback: Callable[[Message], InterimMessageCallback]
     _reply_smart: ReplySmartFn
@@ -189,7 +190,7 @@ class BotCommandMixin:
     _effective_session_id: Callable[[Any, dict], Optional[str]]
     _offer_danso_recovery_if_failed: Callable[[ChatResponse, Any, int, int], Awaitable[None]]
     _memory_promoter: _MemoryPromoter
-    _distill_local_sink_worker: _CommandDistillLocalSinkWorker
+    _distill_local_sink_worker: DistillLocalSinkWorkerPort
     MODELS: list[tuple[str, str]]
     _clock: ClockPort
     _tasks: UserTaskQueue

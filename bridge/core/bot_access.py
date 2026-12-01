@@ -10,6 +10,7 @@ from telegram import Update
 
 from telegram_bot.core import paths as path_scope
 from telegram_bot.core import tool_policy
+from telegram_bot.core.agent_runtime import JsonValue as AgentJsonValue
 from telegram_bot.core.bot_ports import (
     AccessControlConfigPort,
     RuntimeDataConfigPort,
@@ -117,7 +118,7 @@ class BotAccessMixin:
             else None
         )
 
-    def _codex_sandbox_policy(self) -> dict[str, object] | None:
+    def _codex_sandbox_policy(self) -> dict[str, AgentJsonValue] | None:
         """Map automatic Codex modes to their explicit sandbox contract."""
 
         policy = self._bash_policy()

@@ -698,7 +698,7 @@ class BotVoiceMixin:
             )
 
     async def _handle_document_message(
-        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE | None
     ) -> None:
         del context
         if not await self._check_access(update):
@@ -770,7 +770,7 @@ class BotVoiceMixin:
         return converted
 
     async def _handle_photo_message(
-        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE | None
     ) -> None:
         del context
         if not await self._check_access(update):
@@ -877,7 +877,7 @@ class BotVoiceMixin:
         await self._enqueue_user_task(conversation_key, run_task, on_overflow)
 
     async def _handle_sticker_message(
-        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE | None
     ) -> None:
         del context
         if not await self._check_access(update):
@@ -980,7 +980,7 @@ class BotVoiceMixin:
         await self._enqueue_user_task(conversation_key, run_task, on_overflow)
 
     async def _handle_voice_message(  # noqa: C901 -- #348 baseline hotspot
-        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE | None
     ) -> None:
         del context
         if not await self._check_access(update):

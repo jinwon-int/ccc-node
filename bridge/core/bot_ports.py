@@ -33,7 +33,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import (
     Any,
-    Awaitable,
     Callable,
     Iterable,
     Literal,
@@ -44,6 +43,8 @@ from typing import (
 )
 
 from telegram import Message, Update
+
+from telegram_bot.memory.distill_types import DistillJob
 
 from telegram_bot.core.agent_runtime import (
     JsonValue as AgentJsonValue,
@@ -435,10 +436,23 @@ class ClockPort(Protocol):
 # --- bound-method ports provided by sibling mixins on the composed bot ------
 
 
+class DistillLocalSinkWorkerPort(Protocol):
+    """``memory.distill_local_worker.CodexDistillLocalSinkWorker`` as the mixins use it.
+
+    One shared port: the command and lifecycle mixins used to declare
+    different single-method slices, which the composed bot could not satisfy
+    as one attribute type (#3004).
+    """
+
+    async def refresh_route(self, *, audience: str, scope: str) -> None: ...
+
+    async def write_once(self, *, job_id: str) -> DistillJob: ...
+
+
 class ReplySmartFn(Protocol):
     """``BotDeliveryMixin._reply_smart`` as seen by the command and voice mixins."""
 
-    def __call__(
+    async def __call__(
         self,
         message: Message,
         content: str,
@@ -446,13 +460,13 @@ class ReplySmartFn(Protocol):
         force_options: bool = False,
         streamed: bool = False,
         user_id: Optional[int] = None,
-    ) -> Awaitable[None]: ...
+    ) -> None: ...
 
 
 class ProcessUserMessageTextFn(Protocol):
     """``TelegramBot._process_user_message_text`` as seen by delivery and voice."""
 
-    def __call__(
+    async def __call__(
         self,
         update: Update,
         user_id: int,
@@ -460,7 +474,7 @@ class ProcessUserMessageTextFn(Protocol):
         message_source: str = "text",
         voice_input_preview: Optional[str] = None,
         sensitive_log_event: Optional[str] = None,
-    ) -> Awaitable[None]: ...
+    ) -> None: ...
 
 
 class EnqueueUserTaskFn(Protocol):
@@ -471,15 +485,15 @@ class EnqueueUserTaskFn(Protocol):
     of this name (#1484).
     """
 
-    def __call__(
+    async def __call__(
         self,
         user_id: Any,
         run_task: Any,
         on_overflow: Any,
-    ) -> Awaitable[bool]: ...
+    ) -> bool: ...
 
 
 class ClearUserQueueFn(Protocol):
     """``BotFollowupQueueMixin._clear_user_queue`` -> (volatile, durable, receipts)."""
 
-    def __call__(self, user_id: Any) -> Awaitable[tuple[int, int, int]]: ...
+    async def __call__(self, user_id: Any) -> tuple[int, int, int]: ...
