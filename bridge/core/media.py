@@ -17,6 +17,7 @@ import re
 import secrets
 import stat
 import time
+from datetime import timedelta
 from pathlib import Path as FilePath
 from typing import Any, BinaryIO, Optional, Tuple
 
@@ -45,6 +46,19 @@ def resolve_voice_extension(mime_type: Optional[str]) -> str:
     if "m4a" in normalized or "mp4" in normalized:
         return "m4a"
     return "ogg"
+
+
+def voice_duration_seconds(duration: int | timedelta | None) -> Optional[int]:
+    """Return a Telegram voice length as whole seconds.
+
+    python-telegram-bot 22.2 types ``Voice.duration`` as ``int | timedelta``: it
+    is a ``timedelta`` once ``PTB_TIMEDELTA`` is set, which its next major
+    release makes the default (#3004). An ``int`` (today's default) and ``None``
+    pass through unchanged.
+    """
+    if isinstance(duration, timedelta):
+        return int(duration.total_seconds())
+    return duration
 
 
 def build_voice_file_name(user_id: int, extension: str) -> str:

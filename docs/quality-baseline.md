@@ -185,6 +185,16 @@ Batch D1 cleared `danso_worker` (114 errors), leaving 124 in 29 modules.
   counters explicitly instead of `**values`, and casts the already-validated
   `state` to a `_TaskProgressState` Literal. `TASK_PROGRESS_STATES` is built
   from that Literal, so the two cannot drift.
+Batch D2 cleared `bot_voice` (5 errors), leaving 119 in 28 modules.
+- python-telegram-bot 22.2 types `Voice.duration` as `int | timedelta`. It is
+  a `timedelta` under `PTB_TIMEDELTA`, which its next major makes the default.
+  On that path the length check `voice.duration > max_voice_duration` would
+  raise `TypeError`, and `transcribe_audio` would get a `timedelta`.
+- `media.voice_duration_seconds` now turns it into whole seconds once, and both
+  uses read that value. An `int` passes through unchanged, which the existing
+  Volcengine test and a new Whisper test pin.
+- The other two errors came from one `transcriber` variable reused for the
+  Whisper and the Volcengine transcriber. Each branch now has its own name.
 
 ## Test time and flakiness baseline
 

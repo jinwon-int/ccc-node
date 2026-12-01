@@ -993,6 +993,7 @@ class BotVoiceMixin:
         chat = self._require_chat(update)
         conversation_key = self._conversation_key(user_id, chat.id)
         voice = message.voice
+        duration = media.voice_duration_seconds(voice.duration)
         log_debug(user_id, "voice", f"voice:{voice.file_id} duration={voice.duration}")
 
         async def run_task() -> None:  # noqa: C901 -- #348 baseline hotspot
@@ -1006,7 +1007,7 @@ class BotVoiceMixin:
             outcome = "failed"
 
             try:
-                if voice.duration and voice.duration > self._voice_config().max_voice_duration:
+                if duration and duration > self._voice_config().max_voice_duration:
                     await message.reply_text(
                         f"❌ Voice message is too long. Max duration is {self._voice_config().max_voice_duration} seconds."
                     )
@@ -1059,7 +1060,7 @@ class BotVoiceMixin:
                         return
 
                     try:
-                        transcriber = self._get_whisper_transcriber()
+                        whisper_transcriber = self._get_whisper_transcriber()
                     except ValueError:
                         await message.reply_text(
                             "❌ Voice transcription is not configured. Please set OPENAI_API_KEY."
@@ -1068,8 +1069,8 @@ class BotVoiceMixin:
                         return
 
                     try:
-                        text = await transcriber.transcribe_audio(
-                            audio_path, duration_seconds=voice.duration
+                        text = await whisper_transcriber.transcribe_audio(
+                            audio_path, duration_seconds=duration
                         )
                     except EmptyTranscriptionError:
                         await message.reply_text(
@@ -1090,7 +1091,7 @@ class BotVoiceMixin:
                         return
                 elif provider == "volcengine":
                     try:
-                        transcriber = self._get_volcengine_transcriber()
+                        volcengine_transcriber = self._get_volcengine_transcriber()
                         tos_uploader = self._get_volcengine_tos_uploader()
                     except ValueError as exc:
                         logger.error(
@@ -1176,8 +1177,8 @@ class BotVoiceMixin:
                         return
 
                     try:
-                        text = await transcriber.transcribe_audio(
-                            audio_url, duration_seconds=voice.duration
+                        text = await volcengine_transcriber.transcribe_audio(
+                            audio_url, duration_seconds=duration
                         )
                     except EmptyTranscriptionError:
                         await message.reply_text(

@@ -9,6 +9,7 @@ module functions pins the behavior independently of the bot.
 import os
 import stat
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -370,3 +371,20 @@ class StickerPromptTest(unittest.TestCase):
     def test_no_emoji_no_pack_no_image_is_explicit(self):
         p = media.build_sticker_prompt(None, "", "", has_image=False)
         self.assertIn("no emoji or pack name", p)
+
+
+class VoiceDurationSecondsTest(unittest.TestCase):
+    """#3004: Voice.duration is int | timedelta in python-telegram-bot 22.2."""
+
+    def test_int_passes_through_unchanged(self):
+        self.assertEqual(media.voice_duration_seconds(301), 301)
+        self.assertEqual(media.voice_duration_seconds(0), 0)
+
+    def test_none_stays_none(self):
+        self.assertIsNone(media.voice_duration_seconds(None))
+
+    def test_timedelta_becomes_whole_seconds(self):
+        value = media.voice_duration_seconds(timedelta(seconds=301))
+        self.assertEqual(value, 301)
+        self.assertIs(type(value), int)
+        self.assertEqual(media.voice_duration_seconds(timedelta(seconds=1.9)), 1)
