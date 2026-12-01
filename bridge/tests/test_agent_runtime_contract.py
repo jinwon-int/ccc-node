@@ -416,7 +416,8 @@ class AgentRuntimeContractTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             SessionSummary(id="")
         with self.assertRaises(ValueError):
-            SessionHistoryMessage(role="tool", content="hidden")
+            # Deliberately outside the declared Literal: the constructor must reject it.
+            SessionHistoryMessage(role=cast(Any, "tool"), content="hidden")
         with self.assertRaises(ValueError):
             SessionHistory(session_id="", messages=())
 
