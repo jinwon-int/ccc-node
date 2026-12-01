@@ -207,6 +207,18 @@ leaving 81 in 18 modules.
   `type: ignore` at the start of a comment, so those were never active; they
   now lead the comment.
 - `warn_unused_ignores` reports any of them that stops being needed.
+Batch D4a declared the port members the mixins already call, leaving 72 errors
+in 18 modules.
+- `SessionManagerPort` gains `update_session`, `should_start_new_session`,
+  `set_last_user_message_at` and `align_active_provider`, with the real
+  `SessionManager` signatures.
+- `ProjectChatPort.process_message` gains `resume_task` and `dispatch_guard`, in
+  the implementation's parameter order.
+- `RuntimeDataConfigPort` gains a read-only `danso_model`. It sits there rather
+  than on one mixin's slice, so the composed `BotConfigPort` keeps satisfying
+  every slice.
+- `bot`, `matrix/bot` and `bot_commands` no longer disable `attr-defined`, and
+  `bot_commands` no longer disables `call-arg`.
 
 ## Test time and flakiness baseline
 
