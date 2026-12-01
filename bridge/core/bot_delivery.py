@@ -3,6 +3,7 @@ import asyncio
 import logging
 import secrets
 from pathlib import Path as FilePath
+from functools import partial
 from typing import (
     TYPE_CHECKING,
     AbstractSet,
@@ -426,9 +427,9 @@ class BotDeliveryMixin:
         if base_parse_mode == "HTML":
             for part in self._split_text(wrap_markdown_tables(content), limit):
                 try:
-                    await send_with_retry(lambda p=part: op(p, "HTML"))
+                    await send_with_retry(partial(op, part, "HTML"))
                 except telegram.error.BadRequest:
-                    await send_with_retry(lambda p=part: op(p, None))
+                    await send_with_retry(partial(op, part, None))
             return
 
         # Normalize layout for mobile readability (loose-spacing etc.) before the
@@ -457,10 +458,10 @@ class BotDeliveryMixin:
                 for text, entities in entity_chunks:
                     try:
                         await send_with_retry(
-                            lambda t=text, e=entities: op(t, None, e or None)
+                            partial(op, text, None, entities or None)
                         )
                     except telegram.error.BadRequest:
-                        await send_with_retry(lambda t=text: op(t, None))
+                        await send_with_retry(partial(op, text, None))
                 return
 
         if tg_md.available():
@@ -475,18 +476,18 @@ class BotDeliveryMixin:
             if md2 is not None:
                 for part in tg_md.split_markdownv2(md2, limit):
                     try:
-                        await send_with_retry(lambda p=part: op(p, "MarkdownV2"))
+                        await send_with_retry(partial(op, part, "MarkdownV2"))
                     except telegram.error.BadRequest:
-                        await send_with_retry(lambda p=part: op(p, None))
+                        await send_with_retry(partial(op, part, None))
                 return
             # conversion unavailable/failed -> legacy path below
 
         # Legacy fallback: telegramify unavailable -> wrap tables + base parse mode.
         for part in self._split_text(wrap_markdown_tables(render_text), limit):
             try:
-                await send_with_retry(lambda p=part: op(p, base_parse_mode))
+                await send_with_retry(partial(op, part, base_parse_mode))
             except telegram.error.BadRequest:
-                await send_with_retry(lambda p=part: op(p, None))
+                await send_with_retry(partial(op, part, None))
 
     async def _reply_smart(
         self,
