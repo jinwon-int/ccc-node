@@ -241,6 +241,16 @@ baseline and no module disables `override` any more.
   because the durable follow-up replay calls them with `None`.
 - Matrix's `_cmd_task_recover`, which deliberately replaces the Telegram
   handler shape, carries a line-level `type: ignore[override]`.
+Batch D5a cleared `bot_commands` and `bot_delivery` (15 errors), leaving 34 in
+15 modules.
+- The `/model` handler used one `models` variable for the runtime `ModelInfo`
+  list and for the Claude `(name, label)` tuples. The tuple list is now
+  `claude_models`.
+- `_deliver_markdown` bound each chunk to a retry factory with default-argument
+  lambdas (`lambda p=part: op(p, "HTML")`), whose types mypy cannot infer. They
+  are now `functools.partial(op, part, "HTML")`. Arguments are still bound when
+  the factory is created, and each call still returns a fresh coroutine, as
+  `send_with_retry` requires.
 
 ## Test time and flakiness baseline
 

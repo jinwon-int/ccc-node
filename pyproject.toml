@@ -129,7 +129,8 @@ warn_return_any = false
 # danso_worker, 119 in 28 after D2 cleared bot_voice, 81 in 18 after D3
 # cleared the no-redef fallback imports, 72 in 18 after D4a declared the
 # port members the mixins call, 49 in 17 after D4b aligned the mixin
-# declarations with the real methods) are a ratchet baseline:
+# declarations with the real methods, 34 in 15 after D5a cleared
+# bot_commands and bot_delivery) are a ratchet baseline:
 # each module disables
 # only the error codes it currently raises, every other check stays on. Drop
 # a code (or a module) once it is clean; never add one.
@@ -145,18 +146,6 @@ module = [
   "telegram_bot.tests.test_agent_runtime_contract",  # 1
 ]
 disable_error_code = ["arg-type"]
-
-[[tool.mypy.overrides]]
-module = [
-  "telegram_bot.core.bot_delivery",  # 8
-]
-disable_error_code = ["misc"]
-
-[[tool.mypy.overrides]]
-module = [
-  "telegram_bot.core.bot_commands",  # 7
-]
-disable_error_code = ["arg-type", "has-type", "misc"]
 
 [[tool.mypy.overrides]]
 module = [

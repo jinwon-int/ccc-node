@@ -782,9 +782,9 @@ class BotCommandMixin:
             return
 
         current_model = self._get_real_model(session)
-        models = list(self.MODELS)
-        if current_model not in dict(models):
-            models.append((current_model, current_model))
+        claude_models = list(self.MODELS)
+        if current_model not in dict(claude_models):
+            claude_models.append((current_model, current_model))
         buttons = [
             [
                 InlineKeyboardButton(
@@ -792,7 +792,7 @@ class BotCommandMixin:
                     callback_data=f"model:{name}",
                 )
             ]
-            for name, label in models
+            for name, label in claude_models
         ]
         reply = "🤖 Select Claude Code model:"
         await message.reply_text(reply, reply_markup=InlineKeyboardMarkup(buttons))
