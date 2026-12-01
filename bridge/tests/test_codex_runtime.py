@@ -1121,12 +1121,12 @@ class CodexRuntimeTests(unittest.IsolatedAsyncioTestCase):
         client.thread_reads["thread-1"] = CodexThread(
             id="thread-1",
             turns=(
-                {"id": "turn-1", "createdAt": "2026-01-01T00:00:00Z", "items": (
-                    {"type": "userMessage", "content": ({"type": "text", "text": "hello"},)},
-                    {"type": "reasoning", "summary": ("secret",)},
+                {"id": "turn-1", "createdAt": "2026-01-01T00:00:00Z", "items": [
+                    {"type": "userMessage", "content": [{"type": "text", "text": "hello"},]},
+                    {"type": "reasoning", "summary": ["secret",]},
                     {"type": "commandExecution", "command": "cat secret"},
                     {"type": "agentMessage", "text": "world"},
-                )},
+                ]},
             ),
         )
 
@@ -1151,17 +1151,17 @@ class CodexRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "id": "turn-too-old",
                     "createdAt": "2026-07-01T00:00:00Z",
-                    "items": (
+                    "items": [
                         {"type": "userMessage", "content": "old text"},
-                    ),
+                    ],
                 },
                 {
                     "id": "turn-new",
                     "createdAt": "2026-07-14T05:59:30Z",
-                    "items": (
+                    "items": [
                         {
                             "type": "userMessage",
-                            "content": ({"type": "text", "text": "hello"},),
+                            "content": [{"type": "text", "text": "hello"},],
                         },
                         {
                             "type": "commandExecution",
@@ -1169,7 +1169,7 @@ class CodexRuntimeTests(unittest.IsolatedAsyncioTestCase):
                         },
                         {"type": "agentMessage", "text": "🙂🙂🙂"},
                         {"type": "unknown", "text": "unknown secret"},
-                    ),
+                    ],
                 },
             ),
         )
@@ -1378,11 +1378,11 @@ class CodexRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "id": "turn-1",
                     "createdAt": "2026-10-11T11:00:00Z",
-                    "items": (
+                    "items": [
                         {"type": "UserMessage", "id": "u", "content": [{"type": "text", "text": "synthetic question"}]},
                         {"type": "Reasoning", "id": "r", "summary_text": ["SYNTHETIC-REASONING"]},
                         {"type": "AgentMessage", "id": "a", "content": [{"type": "Text", "text": "synthetic answer"}], "phase": "final_answer"},
-                    ),
+                    ],
                 },
             ),
         )
@@ -1402,24 +1402,24 @@ class CodexRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_snapshot_tool_heavy_turn_does_not_exhaust_the_item_budget(self) -> None:
         """Only speech counts against max_items; 250 tool items must not hide it."""
 
-        from telegram_bot.core.codex_app_server import CodexThread
+        from telegram_bot.core.codex_app_server import CodexThread, JsonValue
         from telegram_bot.memory.distill_types import TranscriptBounds
 
-        tools = tuple(
+        tools: list[JsonValue] = [
             {"type": "commandExecution", "id": f"c{index}", "aggregatedOutput": "SYNTHETIC-TOOL"}
             for index in range(250)
-        )
+        ]
         self.clients[0].thread_reads["thread-tools"] = CodexThread(
             id="thread-tools",
             turns=(
                 {
                     "id": "turn-1",
                     "createdAt": "2026-10-11T11:00:00Z",
-                    "items": (
+                    "items": [
                         {"type": "userMessage", "content": [{"type": "text", "text": "synthetic question"}]},
                         {"type": "agentMessage", "text": "synthetic answer"},
                         *tools,
-                    ),
+                    ],
                 },
             ),
         )
@@ -1464,11 +1464,11 @@ class CodexRuntimeTests(unittest.IsolatedAsyncioTestCase):
                         {
                             "id": "turn-1",
                             "createdAt": "2026-10-11T11:00:00Z",
-                            "items": (
+                            "items": [
                                 {"type": "commandExecution", "aggregatedOutput": "SYNTHETIC-TOOL"},
                                 {"type": "reasoning", "summary": []},
                                 {"type": "unknownFutureSpeech", "text": "unmapped"},
-                            ),
+                            ],
                         },
                     ),
                 )
@@ -1506,7 +1506,7 @@ class CodexRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 await runtime._ensure_started()
                 self.clients[-1].thread_reads[thread_id] = CodexThread(
                     id=thread_id,
-                    turns=({"id": "turn-0002", "createdAt": "2026-10-11T11:10:00Z", "items": ()},),
+                    turns=({"id": "turn-0002", "createdAt": "2026-10-11T11:10:00Z", "items": []},),
                 )
                 result = await runtime.read_session_snapshot(
                     thread_id,

@@ -130,7 +130,8 @@ warn_return_any = false
 # cleared the no-redef fallback imports, 72 in 18 after D4a declared the
 # port members the mixins call, 49 in 17 after D4b aligned the mixin
 # declarations with the real methods, 34 in 15 after D5a cleared
-# bot_commands and bot_delivery) are a ratchet baseline:
+# bot_commands and bot_delivery, 24 in 11 after D5c cleared the tests) are a
+# ratchet baseline:
 # each module disables
 # only the error codes it currently raises, every other check stays on. Drop
 # a code (or a module) once it is clean; never add one.
@@ -143,29 +144,14 @@ module = [
   "telegram_bot.core.hande.bot",  # 1
   "telegram_bot.core.project_chat_turn_state",  # 1
   "telegram_bot.core.webhook_nudge",  # 1
-  "telegram_bot.tests.test_agent_runtime_contract",  # 1
 ]
 disable_error_code = ["arg-type"]
-
-[[tool.mypy.overrides]]
-module = [
-  "telegram_bot.tests.test_codex_runtime",  # 7
-]
-disable_error_code = ["dict-item"]
 
 [[tool.mypy.overrides]]
 module = [
   "telegram_bot.core.matrix.bot",  # 5
 ]
 disable_error_code = ["arg-type", "call-arg", "misc"]
-
-[[tool.mypy.overrides]]
-module = [
-  "telegram_bot.core.matrix.repin",  # 1
-  "telegram_bot.tests.test_provider_capabilities",  # 1
-  "telegram_bot.tests.test_runtime_conformance",  # 1
-]
-disable_error_code = ["attr-defined"]
 
 [[tool.mypy.overrides]]
 module = [
@@ -178,4 +164,10 @@ module = [
   "telegram_bot.core.project_chat",  # 2
 ]
 disable_error_code = ["arg-type", "return-value"]
+
+[[tool.mypy.overrides]]
+module = [
+  "telegram_bot.core.matrix.repin",  # 1
+]
+disable_error_code = ["attr-defined"]
 

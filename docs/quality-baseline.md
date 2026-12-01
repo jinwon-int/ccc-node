@@ -251,6 +251,16 @@ Batch D5a cleared `bot_commands` and `bot_delivery` (15 errors), leaving 34 in
   are now `functools.partial(op, part, "HTML")`. Arguments are still bound when
   the factory is created, and each call still returns a fresh coroutine, as
   `send_with_retry` requires.
+Batch D5c cleared the four test modules (10 errors), leaving 24 in 11 modules.
+- `test_codex_runtime` built `CodexThread` fixtures with tuples inside the turn
+  payloads. `codex_app_server.JsonValue` is the wire shape (`list`/`dict`, what
+  `json.loads` returns), so those values are now lists. The outer `turns` stays
+  a tuple, as `CodexThread` declares. The file's 65 tests pass unchanged.
+- The two conformance tests imported `tests.runtime_conformance` (and
+  `session.manager`) under `TYPE_CHECKING` by the old root name. They now use
+  `telegram_bot.*`.
+- The contract test that passes an invalid `role` on purpose marks it with
+  `cast(Any, "tool")`.
 
 ## Test time and flakiness baseline
 

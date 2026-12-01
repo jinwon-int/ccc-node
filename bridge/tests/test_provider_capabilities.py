@@ -27,8 +27,8 @@ if TYPE_CHECKING:
         capability_status,
         render_capability_matrix_markdown,
     )
-    from session.manager import SessionManager
-    from tests import runtime_conformance as conformance
+    from telegram_bot.session.manager import SessionManager
+    from telegram_bot.tests import runtime_conformance as conformance
 else:
     from telegram_bot.core.provider_capabilities import (
         CAPABILITY_AXES,
