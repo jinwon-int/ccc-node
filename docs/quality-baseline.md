@@ -11,7 +11,7 @@ this file records the *why* and the measured context.
 | --- | --- | --- |
 | Branch coverage floor | `fail_under = 72` | `bridge/pyproject.toml` `[tool.coverage.report]`, applied to the CI `--cov` run in `bridge-tests` |
 | Cyclomatic complexity | `C901`, `max-complexity = 15` | root `pyproject.toml` ruff config, `python-lint` job |
-| Type checking | all of `bridge/core` (`disallow_untyped_defs` + `check_untyped_defs` + `disallow_incomplete_defs`, no exemptions, #2959) + contract tests + agent-cron schedule/schema/model/repository modules | root `pyproject.toml` `[tool.mypy]`, `python-lint` job |
+| Type checking | all of `bridge/core` (`disallow_untyped_defs` + `check_untyped_defs` + `disallow_incomplete_defs` with no exemptions; `warn_return_any` with a shrinking baseline, #2959) + contract tests + agent-cron schedule/schema/model/repository modules | root `pyproject.toml` `[tool.mypy]`, `python-lint` job |
 
 ## Coverage
 
@@ -143,9 +143,15 @@ adds checking today: a def whose `no-untyped-def` error is silenced with a
 `type: ignore` still has its body type-checked, where mypy would otherwise skip
 it with only an `annotation-unchecked` note. `disallow_incomplete_defs` is
 implied by `disallow_untyped_defs` and only matters if that flag is ever
-relaxed for a submodule. `warn_return_any` is not on yet: it reports 145 errors
-in 45 files (144 under `bridge/core`, led by `bot_voice` 20, `matrix/bot` 17
-and `bot` 9), so it would need its own batched rollout.
+relaxed for a submodule.
+Stage 3, part 2 turned on `warn_return_any` for `core.*` with its own ratchet
+baseline: a third `[[tool.mypy.overrides]]` sets it back to false for the 45
+modules that still return `Any` from a typed function (145 errors at
+`a26f37c1`, all under `bridge/core`, led by `bot_voice` 20, `matrix/bot` 17 and
+`bot` 9). A new or already-clean core module is enforced immediately. Remove a
+module from that list once it is clean; never add one. As with the stage-1
+baseline, count what is left against a copy of `pyproject.toml` without that
+override.
 
 ## Test time and flakiness baseline
 
