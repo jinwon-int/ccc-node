@@ -1306,6 +1306,9 @@ refresh_skill_manifest_hashes() { # refresh_skill_manifest_hashes <dest-root> <m
     fi
   done < "$manifest"
   mv "$manifest.tmp" "$manifest"
+  # (#2843) the tmp file took the caller's umask; a umask-0002 lane would turn
+  # the manifest install_repo_skills_into just chmod'ed back into 664.
+  chmod go-w "$manifest"
 }
 run mkdir -p "$CLAUDE_DIR/output-styles" "$CLAUDE_DIR/commands" "$CLAUDE_DIR/skills" "$CLAUDE_DIR/state"
 

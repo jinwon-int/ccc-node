@@ -606,6 +606,17 @@ out="$(unit_run refresh-plain '
 ')"
 ok "unit: refresh re-records ordinary installed copies" \
   'grep -q "skill-a $(tree_hash_of "$TMP/unit/refresh-plain/skills/skill-a")" "$(unit_manifest refresh-plain)"'
+# Case (#2843): the canonical-path rewrite re-records the manifest after the
+# install chmod'ed it; on a umask-0002 lane that rewrite must not leave it 664.
+unit_run refresh-umask002 '
+  umask 0002
+  mkdir -p skills/skill-a state
+  printf "installed bytes\n" > skills/skill-a/SKILL.md
+  printf "skill-a old\n" > state/repo-skills.manifest; chmod 644 state/repo-skills.manifest
+  refresh_skill_manifest_hashes skills state/repo-skills.manifest
+' >/dev/null
+ok "unit(#2843): refresh keeps the manifest free of group/other write under umask 0002" \
+  '[ -z "$(find "$(unit_manifest refresh-umask002)" -perm /022 -print)" ] && grep -q "^skill-a " "$(unit_manifest refresh-umask002)"'
 
 # --- #1692: bounded extension installer ownership and path guards ------------
 # These fixtures exercise extracted real setup functions without any service.
