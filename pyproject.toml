@@ -127,15 +127,16 @@ warn_return_any = false
 # (239 at a3dcf97e: 238 here in 30 modules, plus bot_approvals' one
 # no-any-return in the list above; 124 in 29 after batch D1 cleared
 # danso_worker, 119 in 28 after D2 cleared bot_voice, 81 in 18 after D3
-# cleared the no-redef fallback imports) are a ratchet baseline:
+# cleared the no-redef fallback imports, 72 in 18 after D4a declared the
+# port members the mixins call) are a ratchet baseline:
 # each module disables
 # only the error codes it currently raises, every other check stays on. Drop
 # a code (or a module) once it is clean; never add one.
 [[tool.mypy.overrides]]
 module = [
-  "telegram_bot.core.bot",  # 25
+  "telegram_bot.core.bot",  # 22
 ]
-disable_error_code = ["attr-defined", "misc", "override"]
+disable_error_code = ["misc", "override"]
 
 [[tool.mypy.overrides]]
 module = [
@@ -152,27 +153,27 @@ disable_error_code = ["arg-type"]
 
 [[tool.mypy.overrides]]
 module = [
-  "telegram_bot.core.matrix.bot",  # 10
-]
-disable_error_code = ["arg-type", "attr-defined", "call-arg", "misc", "override"]
-
-[[tool.mypy.overrides]]
-module = [
-  "telegram_bot.core.bot_commands",  # 9
-]
-disable_error_code = ["arg-type", "attr-defined", "call-arg", "has-type", "misc"]
-
-[[tool.mypy.overrides]]
-module = [
   "telegram_bot.core.bot_delivery",  # 8
 ]
 disable_error_code = ["misc"]
 
 [[tool.mypy.overrides]]
 module = [
+  "telegram_bot.core.bot_commands",  # 7
+]
+disable_error_code = ["arg-type", "has-type", "misc"]
+
+[[tool.mypy.overrides]]
+module = [
   "telegram_bot.tests.test_codex_runtime",  # 7
 ]
 disable_error_code = ["dict-item"]
+
+[[tool.mypy.overrides]]
+module = [
+  "telegram_bot.core.matrix.bot",  # 6
+]
+disable_error_code = ["arg-type", "call-arg", "misc", "override"]
 
 [[tool.mypy.overrides]]
 module = [

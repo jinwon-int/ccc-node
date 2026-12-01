@@ -29,10 +29,12 @@ two mixins previously duplicated them.
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import (
     Any,
     Awaitable,
+    Callable,
     Iterable,
     Literal,
     Mapping,
@@ -81,6 +83,9 @@ class RuntimeDataConfigPort(Protocol):
 
     @property
     def project_root(self) -> Path: ...
+
+    @property
+    def danso_model(self) -> str: ...
 
     @property
     def telegram_bot_token(self) -> Optional[str]:
@@ -302,6 +307,20 @@ class SessionManagerPort(Protocol):
         remove_fields: Iterable[str] = (),
     ) -> bool: ...
 
+    async def update_session(self, key: ConversationKey, data: dict[str, Any]) -> None: ...
+
+    async def should_start_new_session(
+        self, key: ConversationKey, now: Optional[datetime] = None
+    ) -> bool: ...
+
+    async def set_last_user_message_at(
+        self, key: ConversationKey, at: Optional[datetime] = None
+    ) -> None: ...
+
+    async def align_active_provider(
+        self, key: ConversationKey
+    ) -> tuple[dict[str, Any], bool]: ...
+
 
 class ProjectChatPort(Protocol):
     """``core.project_chat.ProjectChatHandler`` surface used by the bot mixins."""
@@ -334,6 +353,8 @@ class ProjectChatPort(Protocol):
         interim_message_callback: Optional[InterimMessageCallback] = None,
         sensitive_log_event: Optional[str] = None,
         usage_mode: str = MODE_INTERACTIVE,
+        resume_task: bool = False,
+        dispatch_guard: Callable[[], bool] | None = None,
     ) -> ChatResponse: ...
 
     async def get_usage(
