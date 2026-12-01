@@ -244,7 +244,8 @@ mkdir -p "$NUNCHI_HOME"
 # Per-run status ledger. $OUT is append-mode and may already hold an earlier
 # run from the same day, so the summary must count THIS run only.
 LEDGER="$(mktemp "${TMPDIR:-/tmp}/nunchi-bench-XXXXXX")" || exit 2
-trap 'rm -f "$LEDGER"' EXIT
+TRACE="$(mktemp "${TMPDIR:-/tmp}/nunchi-bench-trace-XXXXXX")" || exit 2
+trap 'rm -f "$LEDGER" "$TRACE"' EXIT
 # #1210 — UTC window start for the backend-health cross-check after the loop.
 # NUNCHI_BENCH_START_UTC pins it (#1399): a harness that seeds backend-health
 # rows *before* launching this script otherwise races the second boundary —
@@ -268,9 +269,29 @@ tail -n +2 "$QSET" | while IFS=$'\t' read -r qid category query expect want_sour
   # nunchi may probe or drain inherited stdin even when the prompt is passed
   # as argv, which used to consume q2..q5 after the first query. Bench inputs
   # are fully specified by argv, so isolate every child from the Q-set pipe.
-  ans="$(python3 "$HERE/nunchi.py" dialectic "$query" --target "$TARGET" </dev/null 2>&1)"
+  # #2885 - dialectic writes what its synthesis was given (fact ids and counts,
+  # never text) to this file, so the sheet records retrieval apart from the
+  # answer. A nunchi.py without the trace leaves the file empty and the row
+  # simply carries no retrieved=/verbatim= fields.
+  : > "$TRACE"
+  ans="$(NUNCHI_DIALECTIC_TRACE_FILE="$TRACE" python3 "$HERE/nunchi.py" dialectic "$query" --target "$TARGET" </dev/null 2>&1)"
   rc=$?
   dur=$(( $(date +%s) - start ))
+  retrieved=-; verbatim_chars=-
+  if [ -s "$TRACE" ]; then
+    read -r retrieved verbatim_chars <<<"$(python3 - "$TRACE" <<'PY'
+import json, sys
+try:
+    row = json.loads(open(sys.argv[1], encoding="utf-8").read().splitlines()[-1])
+    ids = [str(int(i)) for i in row.get("ids", [])]
+    print(",".join(ids) or "none", int(row.get("verbatim_chars", 0)))
+except Exception:
+    print("-", "-")
+PY
+)"
+    [ -n "${retrieved:-}" ] || retrieved=-
+    [ -n "${verbatim_chars:-}" ] || verbatim_chars=-
+  fi
   # rc is reported unchanged — it is a true fact about the child. status is a
   # separate judgement about whether the row is usable as a parity sample.
   status=OK
@@ -378,7 +399,8 @@ tail -n +2 "$QSET" | while IFS=$'\t' read -r qid category query expect want_sour
   [ -n "$cited_ids" ] || cited_ids=none
   # Column 6 (wiki_state) is appended: the summary reads columns by position,
   # so earlier columns keep their meaning.
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$qid" "$status" "$source" "$polarity" "$grade" "$wiki_state" "$resynth" >> "$LEDGER"
+  # Columns 8-9 (#2885): retrieval trace. "-" = no trace for this row.
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$qid" "$status" "$source" "$polarity" "$grade" "$wiki_state" "$resynth" "$retrieved" "$verbatim_chars" >> "$LEDGER"
   {
     # grade= is emitted only for negative-control rows. On a positive row it is
     # a pure restatement of source= (ANSWERED iff source!=none), so adding it
@@ -391,10 +413,13 @@ tail -n +2 "$QSET" | while IFS=$'\t' read -r qid category query expect want_sour
     [ "$wiki_state" != - ] && wiki_tag=" wiki=$wiki_state"
     # #2823 — before wiki= so the existing `wiki=… source=…` tail keeps its shape.
     [ "$resynth" != - ] && wiki_tag=" resynth=$resynth$wiki_tag"
+    # #2885 - after cited_ids= so `rc=... status=...` and the tail keep their shape.
+    trace_tag=
+    [ "$retrieved" != - ] && trace_tag=" retrieved=$retrieved verbatim=$verbatim_chars"
     if [ -n "$reason" ]; then
-      echo "## $qid ($category) — ${dur}s cited_ids=$cited_ids rc=$rc status=$status reason=$reason$wiki_tag source=$source$suffix"
+      echo "## $qid ($category) — ${dur}s cited_ids=$cited_ids$trace_tag rc=$rc status=$status reason=$reason$wiki_tag source=$source$suffix"
     else
-      echo "## $qid ($category) — ${dur}s cited_ids=$cited_ids rc=$rc status=$status$wiki_tag source=$source$suffix"
+      echo "## $qid ($category) — ${dur}s cited_ids=$cited_ids$trace_tag rc=$rc status=$status$wiki_tag source=$source$suffix"
     fi
     echo "- Q: $query"
     echo "- expect: $expect"
@@ -441,6 +466,21 @@ read -r wiki_consulted wiki_timeouts wiki_errors <<<"$(
     $6=="timeout"                          {t++}
     $6=="error"                            {e++}
     END { printf "%d %d %d", c+0, t+0, e+0 }
+  ' "$LEDGER"
+)"
+# #2885 - retrieval trace (columns 8-9). A usable positive row that reached the
+# synthesis with no peer fact and no verbatim excerpt could not have been
+# answered by the nunchi layer whatever the model did; counted so a week of
+# "unanswered" can be read as retrieval or as synthesis.
+read -r trace_rows trace_no_facts trace_no_verbatim trace_empty <<<"$(
+  awk -F'\t' '
+    NF>=9 && $8!="-" && $2=="OK" && $4=="positive" {
+      t++
+      if ($8=="none") f++
+      if ($9=="0") v++
+      if ($8=="none" && $9=="0") e++
+    }
+    END { printf "%d %d %d %d", t+0, f+0, v+0, e+0 }
   ' "$LEDGER"
 )"
 pos_valid=$(( answered + unanswered ))
@@ -532,6 +572,8 @@ unanswered_pct=0
     && echo "- backend attempts during run: $bh_total (failed: $bh_failed)"
   [ "$resynth_tried" -gt 0 ] \
     && echo "- wiki re-synthesis (#2823): tried $resynth_tried, recovered $resynth_ok"
+  [ "$trace_rows" -gt 0 ] \
+    && echo "- retrieval trace (#2885): $trace_rows positive rows; no peer facts $trace_no_facts, no verbatim excerpt $trace_no_verbatim, neither $trace_empty"
   echo "- unanswered rate: ${unanswered_pct}% of $pos_valid positive (threshold ≤${UNANSWERED_MAX_PCT}%)"
   # The verdict is advisory and never changes the exit code. bench.sh is a cron
   # job on every node and #1078 already settled that the bench is not the

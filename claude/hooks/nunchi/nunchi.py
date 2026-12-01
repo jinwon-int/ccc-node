@@ -2647,6 +2647,29 @@ def synthesize_stdin(query):
     print(llm_synthesize(prompt))
 
 
+def _dialectic_trace(facts, is_open, verbatim):
+    """What the synthesis is about to be given, as one body-free JSON line (#2885).
+
+    Off unless NUNCHI_DIALECTIC_TRACE_FILE names a file. bench.sh sets it per row so a
+    sheet records retrieval apart from the answer: a row that flips between two runs with
+    the same ids here is synthesis noise, a row whose ids changed is a retrieval change.
+    Ids and counts only - never fact text or excerpt text. A write failure is ignored: the
+    trace must not change what dialectic prints.
+    """
+    path = os.environ.get("NUNCHI_DIALECTIC_TRACE_FILE", "")
+    if not path:
+        return
+    row = {"ids": [r[0] for r in facts],
+           "open": sum(1 for r in facts if is_open(r)),
+           "history": sum(1 for r in facts if not is_open(r)),
+           "verbatim_chars": len(verbatim or "")}
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except OSError:
+        pass
+
+
 def dialectic(query, target, as_of=None):
     c = db()
     facts = search(c, query, target, limit=12, include_history=True, state_aware=True, as_of=as_of)
@@ -2661,6 +2684,7 @@ def dialectic(query, target, as_of=None):
     current = [f"- {tag(r)} ({(r[4] or '')[:10]}) {r[3]}{_because_suffix(r[6])}" for r in facts if is_open(r)]
     history = [f"- {tag(r)} ({r[4][:10]}~{r[5][:10]}) {r[3]}{_because_suffix(r[6])}" for r in facts if not is_open(r)]
     verbatim = verbatim_excerpts(query, 3)   # §3: verbatim layer, optional (#2331)
+    _dialectic_trace(facts, is_open, verbatim)
     as_of_line = f"기준 시점: {as_of} (이 시점에 유효했던 사실만 검색됨)\n" if as_of else ""
     prompt = (
         as_of_line +
