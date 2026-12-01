@@ -13,16 +13,19 @@ import os
 from pathlib import Path
 import signal
 import stat
+from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence, TypeVar, cast
 import uuid
 
 from telegram_bot.core.agent_runtime import (
-    CompletionEvent, ErrorEvent, MessageCompletedEvent, ModelInfo,
-    ResultEvent, TaskProgressEvent, TextDeltaEvent, deny_approval,
+    AgentEvent, ApprovalHandler, CompletionEvent, ErrorEvent, MessageCompletedEvent, ModelInfo,
+    ResultEvent, SessionRequest, TaskProgressEvent, TextDeltaEvent, deny_approval,
 )
 from telegram_bot.core.danso_progress import read_progress
 from telegram_bot.core.danso_skill_usage import DansoSkillReads
+from telegram_bot.core.skill_usage import SkillUsageSink
 
 logger = logging.getLogger(__name__)
+_T = TypeVar('_T')
 
 # #2157: failures that interrupt a long task are logged with the last body-free
 # DANSO_TASK checkpoint so an operator can tell "died after 193 requests at stage 0"
@@ -31,7 +34,7 @@ DIAGNOSED_FAILURES = ('danso_timeout', 'danso_compaction', 'danso_provider',
                       'danso_provider_timeout', 'danso_adapter_error')
 
 
-def _failure_context(code, progress):
+def _failure_context(code: str, progress: TaskProgressEvent | None) -> str:
     if progress is None:
         return f'code={code} last_task_progress=none'
     return (f'code={code} last_task_progress=state:{progress.state} stage:{progress.stage} '
@@ -82,7 +85,12 @@ def terminal_stall_floor_seconds(provider_timeout_seconds: float) -> float:
             + PROVIDER_RETRY_BACKOFF_SECONDS + TERMINAL_STALL_MARGIN_SECONDS)
 
 
-async def _read(stream):
+def _piped(stream: asyncio.StreamReader | None) -> asyncio.StreamReader:
+    """A stream opened with ``asyncio.subprocess.PIPE`` is never None."""
+    return cast(asyncio.StreamReader, stream)
+
+
+async def _read(stream: asyncio.StreamReader) -> bytes:
     data = bytearray()
     while chunk := await stream.read(65536):
         if len(data) + len(chunk) > CAP:
@@ -91,7 +99,7 @@ async def _read(stream):
     return bytes(data)
 
 
-async def _read_limited(stream, limit):
+async def _read_limited(stream: asyncio.StreamReader, limit: int) -> bytes:
     data = bytearray()
     while chunk := await stream.read(min(8192, limit + 1)):
         if len(data) + len(chunk) > limit:
@@ -100,7 +108,7 @@ async def _read_limited(stream, limit):
     return bytes(data)
 
 
-async def _stop(process):
+async def _stop(process: asyncio.subprocess.Process) -> None:
     # Signal the owned process group even if the group leader has already exited.
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
@@ -112,7 +120,7 @@ async def _stop(process):
     await process.wait()
 
 
-async def _wait_owned(task):
+async def _wait_owned(task: asyncio.Task[_T]) -> tuple[_T, bool]:
     """Drain owned work despite repeated caller cancellation, then report it."""
     cancelled = False
     while True:
@@ -124,7 +132,7 @@ async def _wait_owned(task):
             cancelled = True
 
 
-def _usage(stderr, *, allow_zero=False):
+def _usage(stderr: str, *, allow_zero: bool = False) -> dict[str, int]:
     groups = [[line.split('=', 1)[1] for line in stderr.splitlines()
                if line.startswith(prefix + '=')] for prefix in ('DANSO_USAGE', 'PIRI_USAGE')]
     if any(len(group) != 1 for group in groups):
@@ -214,7 +222,7 @@ class _TaskStatus:
     interruption_reason: str | None = None
 
 
-def _task_status(data):  # noqa: C901 -- strict nested protocol validation
+def _task_status(data: Any) -> _TaskStatus:  # noqa: C901 -- strict nested protocol validation
     """Parse the provider-free native status projection without relaying data."""
     if (type(data) is not dict or set(data) not in (TASK_STATUS_KEYS, TASK_STATUS_KEYS | {'recovery'})
             or type(data.get('version')) is not int or data['version'] != 1
@@ -238,7 +246,7 @@ def _task_status(data):  # noqa: C901 -- strict nested protocol validation
     if (type(limits) is not dict or set(limits) != TASK_STATUS_LIMIT_KEYS
             or type(usage) is not dict or set(usage) != (TASK_STATUS_USAGE_KEYS | ({'unknown_usage_requests'} if 'recovery' in data else set()))):
         raise ValueError('invalid task status')
-    values = {}
+    values: dict[str, int] = {}
     for key, maximum in (
         ('wall_seconds', 21600), ('stage_requests', 1024),
         ('max_requests', 2048), ('max_tokens', 25_000_000), ('repeat_limit', 8),
@@ -247,7 +255,7 @@ def _task_status(data):  # noqa: C901 -- strict nested protocol validation
         if type(value) is not int or not 1 <= value <= maximum:
             raise ValueError('invalid task status limits')
         values[key] = value
-    usage_values = {}
+    usage_values: dict[str, int] = {}
     for key, maximum in (('requests', values['max_requests']),
                          ('reported_tokens', 2**64 - 1)):
         value = usage[key]
@@ -303,8 +311,8 @@ def _task_status(data):  # noqa: C901 -- strict nested protocol validation
     )
 
 
-def _unique_object(pairs):
-    result = {}
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
             raise ValueError('duplicate diagnostic key')
@@ -312,7 +320,7 @@ def _unique_object(pairs):
     return result
 
 
-def _provider_detail(text, category, code):
+def _provider_detail(text: str, category: str, code: int) -> str:
     """Accept only one native, bounded diagnostic; never relay provider text."""
     if category != 'provider' or code != 3:
         return ''
@@ -347,7 +355,7 @@ def _provider_detail(text, category, code):
         return ''
 
 
-def _http_detail(text, category, code, provider_detail):
+def _http_detail(text: str, category: str, code: int, provider_detail: str) -> str:
     """Optional Z.AI metadata; cross-check the independently valid HTTP record.
 Quota-exhaustion codes gain a fixed user hint from ZAI_QUOTA_HINTS.
 """
@@ -384,7 +392,7 @@ Quota-exhaustion codes gain a fixed user hint from ZAI_QUOTA_HINTS.
         return ''
 
 
-def _transport(text, category, code):
+def _transport(text: str, category: str, code: int) -> tuple[str, int, int, int] | None:
     """Return trusted native transport facts, or ignore the optional record."""
     if category not in {'provider', 'provider_timeout'}:
         return None
@@ -415,7 +423,7 @@ def _transport(text, category, code):
         return None
 
 
-def _task_progress(line):
+def _task_progress(line: str) -> TaskProgressEvent | None:
     """Parse one strict, body-free native long-task progress record."""
     if not line.startswith('DANSO_TASK='):
         return None
@@ -426,7 +434,7 @@ def _task_progress(line):
                 or not isinstance(diagnostic['state'], str)
                 or diagnostic['state'] not in TASK_PROGRESS_STATES):
             raise ValueError('invalid task progress')
-        values = {}
+        values: dict[str, int] = {}
         for key in ('stage', 'requests', 'reported_tokens', 'elapsed_seconds'):
             value = diagnostic[key]
             if type(value) is not int or not 0 <= value <= 2**64 - 1:
@@ -437,13 +445,18 @@ def _task_progress(line):
         return None
 
 
-async def _read_stderr(stream, progress_queue, *, parse_progress):
+async def _read_stderr(
+    stream: asyncio.StreamReader,
+    progress_queue: asyncio.Queue[TaskProgressEvent | None],
+    *,
+    parse_progress: bool,
+) -> bytes:
     """Retain only bounded diagnostics while yielding native progress records."""
     retained = bytearray()
     pending = bytearray()
     progress_count = 0
 
-    async def consume(line):
+    async def consume(line: bytes | bytearray) -> None:
         nonlocal progress_count
         if parse_progress and line.startswith(b'DANSO_TASK='):
             if len(line) > TASK_PROGRESS_LINE_CAP:
@@ -489,7 +502,7 @@ async def _read_stderr(stream, progress_queue, *, parse_progress):
         await progress_queue.put(None)
 
 
-def _failure(stderr, code):
+def _failure(stderr: bytes, code: int) -> ErrorEvent:
     # Native enums only: error text, URLs and provider response bodies are never
     # used to guess a category or included in the event.
     text = stderr.decode('utf-8', errors='replace')
@@ -535,16 +548,19 @@ def _failure(stderr, code):
 
 class DansoRuntime:
     """One configured model; explicit credentials and private journal directory."""
-    def __init__(self, *, binary, state_directory, provider, model, environment,  # noqa: C901 -- bounded worker configuration validation
-                 timeout_seconds=300, provider_timeout_seconds=180, max_turns=16,
-                 max_output_tokens=16384,
-                 compact_at_bytes=None, sandbox="host", system_context_loader=None,
-                 outer_timeout_seconds=None,
-                 tool_home=None,
-                 long_task=False, task_stage_requests=16, task_max_requests=1024,
-                 task_max_tokens=10_000_000, task_repeat_limit=3,
-                 task_pause_after_stage=None, native_memory_args=None,
-                 progress_jsonl=False, task_followup=False, skill_usage_sink=None):
+    def __init__(self, *, binary: str | Path, state_directory: str | Path,  # noqa: C901 -- bounded worker configuration validation
+                 provider: str, model: str, environment: Mapping[str, str],
+                 timeout_seconds: int = 300, provider_timeout_seconds: int = 180, max_turns: int = 16,
+                 max_output_tokens: int = 16384,
+                 compact_at_bytes: int | None = None, sandbox: str = "host",
+                 system_context_loader: Callable[[], Awaitable[Path | None]] | None = None,
+                 outer_timeout_seconds: float | None = None,
+                 tool_home: str | Path | None = None,
+                 long_task: bool = False, task_stage_requests: int = 16, task_max_requests: int = 1024,
+                 task_max_tokens: int = 10_000_000, task_repeat_limit: int = 3,
+                 task_pause_after_stage: int | None = None, native_memory_args: Sequence[str] | None = None,
+                 progress_jsonl: bool = False, task_followup: bool = False,
+                 skill_usage_sink: SkillUsageSink | None = None) -> None:
         if provider not in PROVIDERS or not model or not isinstance(model, str):
             raise ValueError('invalid provider/model')
         if type(long_task) is not bool:
@@ -618,11 +634,11 @@ class DansoRuntime:
         self.progress_jsonl = progress_jsonl
         self.skill_usage_sink = skill_usage_sink
 
-    async def list_models(self):
+    async def list_models(self) -> list[ModelInfo]:
         return [ModelInfo(id=self.model, display_name=self.model, is_default=True,
                           supported_reasoning_efforts=() if self.provider == 'anthropic' else EFFORTS)]
 
-    async def start_or_resume(self, request):
+    async def start_or_resume(self, request: SessionRequest) -> 'DansoSession':
         if (request.memory_environment is not None or request.sandbox_policy is not None
                 or request.approvals_reviewer is not None or request.approval_policy not in (None, 'never')):
             raise ValueError('unsupported worker policy or memory route')
@@ -644,37 +660,37 @@ class DansoRuntime:
 
 
 class DansoSession:
-    def __init__(self, runtime, ident, cwd, effort):
+    def __init__(self, runtime: DansoRuntime, ident: str, cwd: Path, effort: str | None) -> None:
         self.runtime, self.session_id, self.cwd, self.effort = runtime, ident, cwd, effort
         self._lock = asyncio.Lock()
-        self._process = None
+        self._process: asyncio.subprocess.Process | None = None
         self._active = False
-        self._stop_task = None
+        self._stop_task: asyncio.Task[None] | None = None
         self._interrupted = False
-        self._bootstrap_task = None
+        self._bootstrap_task: asyncio.Task[Any] | None = None
         self._resume_task_authorized = False
         self._followup_task_authorized = False
-        self._dispatch_guard = None
+        self._dispatch_guard: Callable[[], bool] | None = None
         self._task_progress_ready = False
         self._task_progress_seen = False
-        self._last_task_progress = None
+        self._last_task_progress: TaskProgressEvent | None = None
         self._task_pause_requested = False
 
-    def set_dispatch_guard(self, guard):
+    def set_dispatch_guard(self, guard: Callable[[], bool] | None) -> None:
         self._dispatch_guard = guard
 
-    def authorize_task_resume(self):
+    def authorize_task_resume(self) -> None:
         """Arm exactly one bridge-authorized no-prompt resume dispatch."""
         self._resume_task_authorized = True
 
-    def authorize_task_followup(self):
+    def authorize_task_followup(self) -> None:
         """Arm one interactive user message, never a background wake or retry."""
         self._followup_task_authorized = True
 
-    def clear_task_followup_authorization(self):
+    def clear_task_followup_authorization(self) -> None:
         self._followup_task_authorized = False
 
-    def clear_task_resume_authorization(self):
+    def clear_task_resume_authorization(self) -> None:
         self._resume_task_authorized = False
 
     def request_task_pause(self) -> bool:
@@ -695,7 +711,7 @@ class DansoSession:
         self._task_pause_requested = True
         return True
 
-    async def interrupt(self):
+    async def interrupt(self) -> None:
         if self._active:
             self._interrupted = True
             if self._bootstrap_task is not None:
@@ -704,12 +720,14 @@ class DansoSession:
             if self._process is not None:
                 await self._terminate()
 
-    async def _terminate(self):
+    async def _terminate(self) -> None:
         if self._stop_task is None:
-            self._stop_task = asyncio.create_task(_stop(self._process))
+            # Callers reach this only while self._process is set.
+            self._stop_task = asyncio.create_task(
+                _stop(cast(asyncio.subprocess.Process, self._process)))
         await asyncio.shield(self._stop_task)
 
-    async def _status_journal_binding(self):
+    async def _status_journal_binding(self) -> tuple[str, int, int, bytes]:
         from telegram_bot.memory.danso_snapshot import _read_locked
         from telegram_bot.memory.distill_types import SnapshotUnavailableError
         try:
@@ -726,7 +744,7 @@ class DansoSession:
         except (SnapshotUnavailableError, OSError, ValueError, UnicodeError, RecursionError) as exc:
             raise ValueError('task journal binding unavailable') from exc
 
-    async def _read_task_status(self):
+    async def _read_task_status(self) -> _TaskStatus:
         """Read the saved native task state without credentials or mutation."""
         r = self.runtime
         binding = await self._status_journal_binding()
@@ -744,8 +762,8 @@ class DansoSession:
             stop_task = asyncio.create_task(_stop(process))
             await _wait_owned(stop_task)
             raise asyncio.CancelledError
-        stdout_task = asyncio.create_task(_read_limited(process.stdout, 64 * 1024))
-        stderr_task = asyncio.create_task(_read_limited(process.stderr, 64 * 1024))
+        stdout_task = asyncio.create_task(_read_limited(_piped(process.stdout), 64 * 1024))
+        stderr_task = asyncio.create_task(_read_limited(_piped(process.stderr), 64 * 1024))
         try:
             async with asyncio.timeout(2):
                 stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
@@ -776,7 +794,9 @@ class DansoSession:
             raise ValueError('task journal changed during status inspection')
         return status
 
-    async def send_turn(self, message, *, approval_handler=deny_approval):  # noqa: C901 -- subprocess lifecycle and terminal event mapping
+    async def send_turn(  # noqa: C901 -- subprocess lifecycle and terminal event mapping
+        self, message: str, *, approval_handler: ApprovalHandler = deny_approval,
+    ) -> AsyncIterator[AgentEvent]:
         async with self._lock:
             followup_authorized, self._followup_task_authorized = self._followup_task_authorized, False
             dispatch_guard, self._dispatch_guard = self._dispatch_guard, None
@@ -801,9 +821,10 @@ class DansoSession:
             self._task_progress_seen = False
             self._task_pause_requested = False
             self._last_task_progress = None
-            readers, events = [], []
+            readers: list[asyncio.Task[Any]] = []
+            events: list[AgentEvent] = []
             self._stop_task = None
-            effective_timeout = r.timeout
+            effective_timeout: float = r.timeout
             effective_wall = r.timeout
             effective_max_requests = r.task_max_requests
             effective_max_tokens = r.task_max_tokens
@@ -922,7 +943,8 @@ class DansoSession:
                 if r.native_memory_args:
                     command += list(r.native_memory_args)
                 if r.system_context_loader is not None:
-                    self._bootstrap_task = asyncio.create_task(r.system_context_loader())
+                    self._bootstrap_task = asyncio.create_task(cast(
+                        Coroutine[Any, Any, Path | None], r.system_context_loader()))
                     context_file = await self._bootstrap_task
                     self._bootstrap_task = None
                     if context_file is not None:
@@ -948,7 +970,7 @@ class DansoSession:
                         # final/error events stay buffered until cleanup.
                         yield event
             except asyncio.CancelledError:
-                if not self._interrupted or asyncio.current_task().cancelling():
+                if not self._interrupted or cast(asyncio.Task[Any], asyncio.current_task()).cancelling():
                     raise
                 events.append(ErrorEvent(code='danso_cancelled', message='Worker interrupted before dispatch.'))
             except asyncio.TimeoutError:
@@ -966,10 +988,13 @@ class DansoSession:
             for event in events:
                 yield event
 
-    async def _execute(self, command, readers, events, *, resume_task=False,  # noqa: C901 -- bounded concurrent stdout/stderr/progress lifecycle
-                       resume_stage=None,
-                       timeout_seconds=None, wall_seconds=None,
-                       max_requests=None, max_tokens=None, dispatch_guard=None):
+    async def _execute(  # noqa: C901 -- bounded concurrent stdout/stderr/progress lifecycle
+        self, command: list[str], readers: list[asyncio.Task[Any]], events: list[AgentEvent], *,
+        resume_task: bool = False, resume_stage: int | None = None,
+        timeout_seconds: float | None = None, wall_seconds: int | None = None,
+        max_requests: int | None = None, max_tokens: int | None = None,
+        dispatch_guard: Callable[[], bool] | None = None,
+    ) -> AsyncIterator[AgentEvent]:
         if dispatch_guard is not None and not dispatch_guard():
             events.append(ErrorEvent(code='danso_recovery_stale', message='Recovery selection expired; use /task_recover.'))
             return
@@ -981,28 +1006,31 @@ class DansoSession:
         spawn = asyncio.create_task(asyncio.create_subprocess_exec(
             *command, cwd=self.cwd, env=r.environment, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True))
-        self._process, cancelled = await _wait_owned(spawn)
+        process, cancelled = await _wait_owned(spawn)
+        self._process = process
         if cancelled:
             raise asyncio.CancelledError
         if self._interrupted:
             await self.interrupt()
-        progress_queue = asyncio.Queue()
-        tool_queue = asyncio.Queue(maxsize=128)
+        progress_queue: asyncio.Queue[TaskProgressEvent | None] = asyncio.Queue()
+        tool_queue: asyncio.Queue[AgentEvent] = asyncio.Queue(maxsize=128)
         use_jsonl = r.progress_jsonl
         skill_reads = DansoSkillReads(r.skill_usage_sink, str(self.cwd)) if r.skill_usage_sink is not None else None
         stdout_task = asyncio.create_task(
-            read_progress(self._process.stdout, tool_queue, skill_reads) if use_jsonl else _read(self._process.stdout))
+            read_progress(_piped(process.stdout), tool_queue, skill_reads) if use_jsonl
+            else _read(_piped(process.stdout)))
         if r.long_task:
             stderr_task = asyncio.create_task(
-                _read_stderr(self._process.stderr, progress_queue, parse_progress=True))
+                _read_stderr(_piped(process.stderr), progress_queue, parse_progress=True))
         else:
             # Preserve the established normal-mode stderr contract exactly;
             # long-task progress records are only a long-mode protocol.
-            stderr_task = asyncio.create_task(_read(self._process.stderr))
+            stderr_task = asyncio.create_task(_read(_piped(process.stderr)))
         readers.extend([stdout_task, stderr_task])
         progress_task = (asyncio.create_task(progress_queue.get()) if r.long_task else None)
         tool_task = asyncio.create_task(tool_queue.get()) if use_jsonl else None
-        stdout = stderr = None
+        stdout: Any = None  # bytes, or the ProgressDecoder when use_jsonl
+        stderr: bytes | None = None
         stdout_done = stderr_done = False
         last_progress = None
         prefer_task_progress = True
@@ -1068,7 +1096,7 @@ class DansoSession:
                     stdout = stdout_task.result()
                 if not stderr_done:
                     stderr = stderr_task.result()
-                code = await self._process.wait()
+                code = await process.wait()
         finally:
             if tool_task is not None:
                 tool_task.cancel()
@@ -1077,10 +1105,12 @@ class DansoSession:
                 progress_task.cancel()
             if progress_task is not None:
                 await asyncio.gather(progress_task, return_exceptions=True)
+        # Both readers have finished once the timeout block exits normally.
+        stderr_bytes = cast(bytes, stderr)
         if self._interrupted:
             events.append(ErrorEvent(code='danso_cancelled', message='Worker interrupted; journal retained. No automatic replay.'))
         elif code != 0:
-            failure = _failure(stderr, code)
+            failure = _failure(stderr_bytes, code)
             if (code in (2, 3) and failure.code == 'danso_request_budget'
                     and last_progress is not None and last_progress.state == 'paused'):
                 has_remaining_budget = (
@@ -1102,11 +1132,11 @@ class DansoSession:
                 )
             events.append(failure)
         else:
-            if any(line.startswith(prefix) for line in stderr.splitlines()
+            if any(line.startswith(prefix) for line in stderr_bytes.splitlines()
                    for prefix in (b'DANSO_ERROR=', b'DANSO_TRANSPORT=', b'DANSO_PROVIDER=', b'DANSO_HTTP=')):
                 raise ValueError('failure diagnostic on successful exit')
             text = (stdout.finish() if use_jsonl else stdout).decode('utf-8').strip()
-            usage = _usage(stderr.decode('utf-8'))
+            usage = _usage(stderr_bytes.decode('utf-8'))
             if not text:
                 raise ValueError('empty result')
             events.append(TextDeltaEvent(text=text))
@@ -1114,7 +1144,7 @@ class DansoSession:
             events.append(ResultEvent(result={'text': text, 'usage': usage}))
             events.append(CompletionEvent(stop_reason='stop'))
 
-    async def _cleanup(self, readers):
+    async def _cleanup(self, readers: list[asyncio.Task[Any]]) -> None:
         try:
             if self._process is not None:
                 await self._terminate()

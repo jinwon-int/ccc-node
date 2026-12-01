@@ -73,17 +73,11 @@ files = [
   "scripts/ccc_side_effect_contract.py",
 ]
 
-# #2959 stage 1: bridge/core must annotate every function (disallow_untyped_defs).
-# The modules listed in the second override still carry unannotated functions;
-# they are the ratchet baseline. Remove a module from that list once it is
-# clean, and never add one: a new or already-clean core module is enforced.
+# #2959: bridge/core must annotate every function (disallow_untyped_defs).
+# The stage-1 ratchet baseline (a second override exempting the modules that
+# still carried unannotated functions) emptied in stage 2, batch 6 and was
+# removed. Do not reintroduce a per-module exemption: annotate the function.
 [[tool.mypy.overrides]]
 module = ["core.*"]
 disallow_untyped_defs = true
 
-[[tool.mypy.overrides]]
-module = [
-  "core.bot_commands",
-  "core.danso_worker",
-]
-disallow_untyped_defs = false
