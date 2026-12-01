@@ -5,21 +5,36 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+from typing import TYPE_CHECKING, Any, Protocol
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import Application, ContextTypes
 
 from telegram_bot.core.answer_menu import ANSWER_NEEDED_ONE, menu_reply_number
 from telegram_bot.core.danso_worker import TASK_RESUME_CONTROL
 from telegram_bot.core.dead_session_recovery import parse_conversation_route
 from telegram_bot.core.memory_audience import resolve_memory_audience
+from telegram_bot.core.project_chat_types import ChatResponse
+
+if TYPE_CHECKING:
+    from telegram_bot.core.danso_recovery import RecoverySnapshot
 
 logger = logging.getLogger(__name__)
 OFFER = 'danso_recovery_offer'
 NOTIFIED = 'danso_recovery_notified'
 AUTO_RESUMED = 'danso_recovery_auto_resumed'  # journal fingerprint already auto-resumed once
 
+# [audience.kind, audience.scope] the offer was bound to; None when unresolved.
+Route = list[str] | None
 
-def keyboard(token):
+
+class _Report(Protocol):
+    """Progress sink shared by the button and typed-answer paths."""
+
+    async def __call__(self, text: str, keyboard_token: str | None = None) -> None: ...
+
+
+def keyboard(token: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton('이어서 진행', callback_data=f'drecover:{token}:continue'),
          InlineKeyboardButton('새 작업 시작', callback_data=f'drecover:{token}:new')],
@@ -56,41 +71,43 @@ AUTO_RESUME_NOTICE = (
 )
 
 
-def binding(current):
+def binding(current: dict[str, Any]) -> dict[str, Any]:
     fields = {'provider', 'session_id', 'new_session', OFFER}
     return {'expected': {k: current[k] for k in fields if k in current},
             'absent_fields': fields - current.keys()}
 
 
 class DansoRecoveryMixin:
-    def _danso_recovery_enabled(self):
+    def _danso_recovery_enabled(self) -> bool:
         return (self._active_provider() == 'danso'
                 and bool(getattr(self._config, 'danso_long_task_enabled', False)))
 
-    def _danso_recovery_text_mode(self):
+    def _danso_recovery_text_mode(self) -> bool:
         return bool(getattr(self._config, 'danso_recovery_text_mode', True))
 
-    def _danso_recovery_auto_resume(self):
+    def _danso_recovery_auto_resume(self) -> bool:
         return bool(getattr(self._config, 'danso_recovery_auto_resume', False))
 
-    def _danso_recovery_auto_resume_retry_delay(self):
+    def _danso_recovery_auto_resume_retry_delay(self) -> int:
         try:
             delay = int(getattr(self._config, 'danso_recovery_auto_resume_retry_delay_seconds', 10))
         except (TypeError, ValueError):
             return 0
         return min(max(delay, 0), 60)
 
-    def _danso_recovery_route(self, user_id, chat_id):
+    def _danso_recovery_route(self, user_id: int, chat_id: int) -> Route:
         audience = resolve_memory_audience(self._config, user_id=user_id, chat_id=chat_id)
         return None if audience is None else [audience.kind, audience.scope]
 
-    def _danso_recovery_guard(self, key, user_id, chat_id, epoch, route):
+    def _danso_recovery_guard(
+            self, key: Any, user_id: int, chat_id: int, epoch: int, route: Route) -> bool:
         return (self._danso_recovery_enabled() and self._check_user_access(user_id)
                 and self._conversation_key(user_id, chat_id) == key
                 and self._task_resume_generation(key) == epoch
                 and self._danso_recovery_route(user_id, chat_id) == route)
 
-    async def _offer_danso_recovery_if_failed(self, response, key, user_id, chat_id) -> None:
+    async def _offer_danso_recovery_if_failed(
+            self, response: ChatResponse, key: Any, user_id: int, chat_id: int) -> None:
         """#1690: recovery buttons follow a failed Danso turn.
 
         Called on every interactive input path (normal message, `opt:`
@@ -101,7 +118,9 @@ class DansoRecoveryMixin:
         if self._danso_recovery_enabled() and not response.success:
             await self._offer_danso_recovery(key, user_id, chat_id, force=True)
 
-    async def _offer_danso_recovery(self, key, user_id, chat_id, *, force=False, auto=False):
+    async def _offer_danso_recovery(
+            self, key: Any, user_id: int, chat_id: int, *, force: bool = False, auto: bool = False,
+    ) -> bool:
         """``auto`` is set only by the restart scan. With the opt-in on and a
         ready/paused + resume_allowed snapshot it claims the offer through the
         same one-shot 'continue' path a user choice takes; no other state or
@@ -166,7 +185,10 @@ class DansoRecoveryMixin:
         )
         return True
 
-    async def _auto_resume_danso_recovery(self, key, user_id, chat_id, token, epoch, route, snapshot, offer):
+    async def _auto_resume_danso_recovery(
+        self, key: Any, user_id: int, chat_id: int, token: str, epoch: int, route: Route,
+        snapshot: RecoverySnapshot, offer: dict[str, Any],
+    ) -> bool:
         bot = self._require_application().bot
         marked = await self._session_manager.patch_session_if(
             key, expected={OFFER: offer, 'session_id': offer['session_id'], 'provider': 'danso'},
@@ -183,14 +205,14 @@ class DansoRecoveryMixin:
             logger.warning('Danso auto-resume notice failed: %s', type(error).__name__)
             return False
 
-        async def report(text, keyboard_token=None):
+        async def report(text: str, keyboard_token: str | None = None) -> None:
             await bot.send_message(chat_id=chat_id, text=text,
                                    reply_markup=keyboard(keyboard_token) if keyboard_token else None)
         await self._apply_danso_recovery_choice(
             key, user_id, chat_id, token, 'continue', epoch, route, report, auto=True)
         return True
 
-    async def _recover_danso_tasks(self, application):
+    async def _recover_danso_tasks(self, application: Application) -> None:
         if not self._danso_recovery_enabled():
             return
         try:
@@ -199,7 +221,7 @@ class DansoRecoveryMixin:
         except TimeoutError:
             logger.info('Danso recovery startup budget reached; /task_recover remains available')
 
-    async def _scan_danso_recovery(self):
+    async def _scan_danso_recovery(self) -> None:
         sent = 0
         for raw_key, current in list((await self._session_manager.list_sessions()).items())[:100]:
             if current.get('provider') != 'danso':
@@ -216,7 +238,7 @@ class DansoRecoveryMixin:
             if sent >= 10:
                 break
 
-    async def _cmd_task_recover(self, update, context):
+    async def _cmd_task_recover(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._check_access(update):
             return
         user_id, chat_id = self._require_user(update).id, self._require_chat(update).id
@@ -227,7 +249,9 @@ class DansoRecoveryMixin:
             await self._require_message(update).reply_text(
                 '현재 복구할 작업이 없거나 실행 중이라 기록을 읽을 수 없습니다. 잠시 후 다시 확인해 주세요.')
 
-    async def _recovery_choice_snapshot(self, key, user_id, chat_id, token, epoch, route):
+    async def _recovery_choice_snapshot(
+        self, key: Any, user_id: int, chat_id: int, token: str, epoch: int, route: Route,
+    ) -> tuple[dict[str, Any], dict[str, Any], RecoverySnapshot] | None:
         if not self._danso_recovery_guard(key, user_id, chat_id, epoch, route):
             return None
         current = await self._session_manager.get_session(key)
@@ -245,7 +269,8 @@ class DansoRecoveryMixin:
         return current, offer, snapshot
 
     async def _apply_danso_recovery_choice(
-        self, key, user_id, chat_id, token, action, epoch, route, report, *, auto=False,
+        self, key: Any, user_id: int, chat_id: int, token: str, action: str, epoch: int,
+        route: Route, report: _Report, *, auto: bool = False,
     ) -> None:
         """버튼 콜백과 타이핑 답변(#1718)의 공용 본문.
 
@@ -254,7 +279,7 @@ class DansoRecoveryMixin:
         규율은 두 입력 경로에서 동일하다.
         """
 
-        async def run():
+        async def run() -> None:
             try:
                 found = await self._recovery_choice_snapshot(key, user_id, chat_id, token, epoch, route)
             except Exception:
@@ -288,11 +313,11 @@ class DansoRecoveryMixin:
             await self._continue_danso_recovery(
                 key, user_id, chat_id, epoch, route, current, snapshot, auto=auto)
 
-        async def overflow():
+        async def overflow() -> None:
             await report('다른 작업을 처리 중입니다. /task_recover 로 다시 확인해 주세요.')
         await self._enqueue_user_task(key, run, overflow)
 
-    async def _handle_danso_recovery(self, update, data):
+    async def _handle_danso_recovery(self, update: Update, data: str) -> None:
         query = self._require_callback_query(update)
         parts = data.split(':')
         if len(parts) != 3 or parts[2] not in {'continue', 'new', 'view'}:
@@ -302,14 +327,15 @@ class DansoRecoveryMixin:
         key = self._conversation_key(user_id, chat_id)
         epoch, route = self._task_resume_generation(key), self._danso_recovery_route(user_id, chat_id)
 
-        async def report(text, keyboard_token=None):
+        async def report(text: str, keyboard_token: str | None = None) -> None:
             await query.edit_message_text(
                 text, reply_markup=keyboard(keyboard_token) if keyboard_token else None)
 
         await self._apply_danso_recovery_choice(
             key, user_id, chat_id, token, action, epoch, route, report)
 
-    async def _maybe_answer_danso_recovery_text(self, update, user_id, text) -> bool:
+    async def _maybe_answer_danso_recovery_text(
+            self, update: Update, user_id: int, text: str | None) -> bool:
         """텍스트 모드(#1718): 대기 중 제안에 1/2/3 한 글자로 답한다.
 
         기본 ON. 버튼으로 되돌리려면 CCC_TELEGRAM_DANSO_RECOVERY_TEXT=false.
@@ -334,14 +360,16 @@ class DansoRecoveryMixin:
             return False
         epoch, route = self._task_resume_generation(key), self._danso_recovery_route(user_id, chat_id)
 
-        async def report(text, keyboard_token=None):
+        async def report(text: str, keyboard_token: str | None = None) -> None:
             await self._require_message(update).reply_text(text)
 
         await self._apply_danso_recovery_choice(
             key, user_id, chat_id, offer['token'], action, epoch, route, report)
         return True
 
-    async def _start_new_after_recovery(self, key, user_id, chat_id, route, offer):
+    async def _start_new_after_recovery(
+        self, key: Any, user_id: int, chat_id: int, route: Route, offer: dict[str, Any],
+    ) -> bool:
         epoch = self._bump_task_resume_generation(key)
         changed = await self._session_manager.patch_session_if(
             key, expected={'provider': 'danso', 'session_id': offer['session_id']},
@@ -352,14 +380,17 @@ class DansoRecoveryMixin:
             self._runtime_active_sessions.discard(key)
         return changed
 
-    async def _continue_danso_recovery(self, key, user_id, chat_id, epoch, route, current, snapshot, *, auto=False):
+    async def _continue_danso_recovery(
+        self, key: Any, user_id: int, chat_id: int, epoch: int, route: Route,
+        current: dict[str, Any], snapshot: RecoverySnapshot, *, auto: bool = False,
+    ) -> None:
         app = self._require_application()
         safe_resume = snapshot.resume_allowed
         prompt = TASK_RESUME_CONTROL if safe_resume else snapshot.continuation()
-        def guard():
+        def guard() -> bool:
             return self._danso_recovery_guard(key, user_id, chat_id, epoch, route)
 
-        async def dispatch():
+        async def dispatch() -> ChatResponse:
             return await self._project_chat.process_message(
                 user_message=prompt, user_id=user_id, chat_id=chat_id,
                 session_id=current['session_id'] if safe_resume else None,
@@ -388,7 +419,10 @@ class DansoRecoveryMixin:
         if not response.success:
             await self._offer_danso_recovery(key, user_id, chat_id, force=True)
 
-    async def _auto_resume_retry_allowed(self, key, user_id, chat_id, epoch, route, current, snapshot, response):
+    async def _auto_resume_retry_allowed(
+        self, key: Any, user_id: int, chat_id: int, epoch: int, route: Route,
+        current: dict[str, Any], snapshot: RecoverySnapshot, response: ChatResponse,
+    ) -> bool:
         delay = self._danso_recovery_auto_resume_retry_delay()
         if (delay <= 0 or response.success
                 or getattr(response, 'failure_code', None) != AUTO_RESUME_RETRY_CODE):

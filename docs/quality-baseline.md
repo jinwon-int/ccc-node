@@ -121,6 +121,13 @@ Stage 2, batch 4 annotated `bot_voice`, `danso_recovery` and `external_wait`
 `external_wait.mark_resume_started`, where a `None` record was guarded only
 through the derived `wake` value. It was restructured to an explicit early
 return, which behaves the same.
+Stage 2, batch 5 annotated `bot_lifecycle` and `bot_danso_recovery`
+(53 errors), leaving 2 modules and 70 errors. The body check raised 12 more in
+`bot_lifecycle`: `_run_async` and `_do_graceful_stop` used the optional
+`self.application` without narrowing (now `cast`, re-read at each use as
+before), and the signal-handler lambda's default argument could not be
+inferred (now `add_signal_handler`'s positional arguments). No runtime bug was
+found.
 
 ## Test time and flakiness baseline
 

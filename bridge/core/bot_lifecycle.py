@@ -8,11 +8,11 @@ import shutil
 import subprocess
 from datetime import datetime
 from pathlib import Path as FilePath
-from typing import Any, Callable, Optional, Protocol, cast
+from typing import Any, Awaitable, Callable, Mapping, Optional, Protocol, cast
 
 import telegram.error
 from telegram import Update
-from telegram.ext import Application, ContextTypes
+from telegram.ext import Application, ContextTypes, Updater
 from telegram.request import BaseRequest, HTTPXRequest
 
 from telegram_bot.core import crash_policy, media
@@ -49,6 +49,8 @@ from telegram_bot.core.task_ledger import (
     ledger_path_for,
 )
 from telegram_bot.core.dead_session_recovery import (
+    RecoveryStats,
+    TranscriptQueueReplay,
     recover_dead_session_notifications,
     run_periodic_dead_session_recovery,
 )
@@ -71,6 +73,7 @@ from telegram_bot.core.external_wait_monitor import (
     ExternalWaitMonitor,
     GhCliTransport,
 )
+from telegram_bot.core.webhook_nudge import WebhookNudgeServer
 from telegram_bot.core.webhook_nudge import build_from_env as build_webhook_nudge_server
 from telegram_bot.core.turn_watchdog import DEFAULT_NOTIFY_MINUTES, TurnAgeWatchdog
 from telegram_bot.core.codex_app_server import live_app_server_clients
@@ -271,7 +274,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
             except asyncio.TimeoutError:
                 pass
 
-    async def _on_ready(self, application: Application):
+    async def _on_ready(self, application: Application) -> None:
         """Called after application.initialize() — sets up commands and cleanup."""
         self._audio_dir.mkdir(parents=True, exist_ok=True)
         self._image_dir.mkdir(parents=True, exist_ok=True)
@@ -371,7 +374,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
                 stats.skipped_locked,
             )
 
-    def _record_recovery_stats(self, stats) -> None:
+    def _record_recovery_stats(self, stats: RecoveryStats) -> None:
         """Surface recovery counters in health.json (fail-open)."""
         try:
             if getattr(stats, "quarantined", 0):
@@ -381,7 +384,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
         except Exception as exc:
             logger.debug("Recovery stats health recording failed: %s", type(exc).__name__)
 
-    def _lifecycle_task_ledger(self):
+    def _lifecycle_task_ledger(self) -> Optional[TaskLedger]:
         path = ledger_path_for(
             getattr(self._config, "bot_data_dir", None),
             getattr(self._config, "task_ledger_path", None),
@@ -402,7 +405,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
         await self._drain_terminal_ops(application.bot, ledger)
 
     # ccc-side-effect: telegram.terminal_cleanup
-    async def _drain_terminal_ops(self, bot, ledger=None) -> None:
+    async def _drain_terminal_ops(self, bot: Any, ledger: Optional[TaskLedger] = None) -> None:
         """Retry pending terminal cleanups (the ledger's mini terminal-outbox)."""
         ledger = ledger or self._lifecycle_task_ledger()
         if ledger is None:
@@ -467,7 +470,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
             len(leftovers),
         )
 
-    def build(self):
+    def build(self) -> None:
         """Build the application (no post_init — lifecycle managed manually)."""
         token = self._config.telegram_bot_token
         if not token:
@@ -612,7 +615,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
         if distill_journal is not None:
             distill_journal.validate_path()
 
-    def run(self):
+    def run(self) -> None:
         """Run the bot with in-process polling restart capability."""
         settings = self._config
         execution_profile = resolve_execution_profile(
@@ -809,7 +812,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
             reason = f"{reason} ({problem})"
         return ready, reason
 
-    async def _run_async(self):  # noqa: C901 -- #348 baseline hotspot
+    async def _run_async(self) -> None:  # noqa: C901 -- #348 baseline hotspot
         """Async entry: manage Application lifecycle and polling restart loop."""
         # Isolate child claude/bash/pytest process trees into their own session so a
         # SIGTERM/SIGINT from work the bot itself launched cannot propagate back and
@@ -821,10 +824,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
 
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(
-                sig,
-                lambda received=sig: self._request_shutdown_drain(
-                    stop_event, received
-                ),
+                sig, self._request_shutdown_drain, stop_event, sig
             )
 
         rapid_crash_count = 0
@@ -848,7 +848,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
             health_reporter.mark_starting("initializing telegram polling")
 
             try:
-                await self.application.initialize()
+                await cast(Application, self.application).initialize()
             except telegram.error.InvalidToken:
                 message = (
                     "Invalid Telegram Bot Token. "
@@ -943,7 +943,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
             init_alert_stage = 0
             init_failure_cause = None
 
-            await self._on_ready(self.application)
+            await self._on_ready(cast(Application, self.application))
 
             watchdog_task = None
             push_task = None
@@ -964,8 +964,8 @@ class BotLifecycleMixin(MemoryDistillMixin):
             turn_age_task = None
             turn_stall_task = None
             try:
-                await self.application.start()
-                await self.application.updater.start_polling(
+                await cast(Application, self.application).start()
+                await cast(Updater, cast(Application, self.application).updater).start_polling(
                     allowed_updates=Update.ALL_TYPES,
                     # Drop the backlog only on the process's very first polling
                     # start (deliberate stale-flood protection at boot). In-process
@@ -988,7 +988,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
 
                 watchdog_task = asyncio.create_task(self._polling_watchdog(stop_event))
                 push_task = asyncio.create_task(
-                    self._push_notifier.run(self.application, stop_event)
+                    self._push_notifier.run(cast(Application, self.application), stop_event)
                 )
                 reaper_task = asyncio.create_task(run_periodic_reaper(), name="orphan-reaper")
                 turn_age_watchdog = self._build_turn_age_watchdog()
@@ -1457,7 +1457,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
                 reason,
             )
 
-    async def _polling_watchdog(self, stop_event: asyncio.Event):
+    async def _polling_watchdog(self, stop_event: asyncio.Event) -> None:
         """Monitor Telegram API reachability; restart polling if hung."""
         consecutive_failures = 0
 
@@ -1516,7 +1516,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
             wakeup_defer=self._build_dead_session_wakeup_defer(),
         )
 
-    def _build_webhook_nudge_server(self):
+    def _build_webhook_nudge_server(self) -> Optional[WebhookNudgeServer]:
         """GitHub webhook nudge listener for external waits (#1222); None when off.
 
         A verified delivery only pulls matching waits' next poll forward; the
@@ -1533,7 +1533,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
             lambda: ExternalWaitRegistry(external_wait_registry_path(home))
         )
 
-    def _build_external_wait_monitor(self):
+    def _build_external_wait_monitor(self) -> Optional[ExternalWaitMonitor]:
         """GitHub CI watch loop for durable external waits (#740); None when off.
 
         Notifications go straight to the owning conversation; the optional
@@ -1556,7 +1556,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
             delivered, _reason = await self._send_external_chunked(chat_id, text)
             return delivered
 
-        async def resume(record, prompt: str) -> bool:
+        async def resume(record: dict[str, Any], prompt: str) -> bool:
             # Bind the continuation to the conversation's canonical session, the
             # way the user-message path does (bot.py passes session_id from the
             # session manager). Omitting it ran the resume under a detached
@@ -1639,7 +1639,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
                 return True
             return False
 
-        async def session_lookup(user_id: int, chat_id: int):
+        async def session_lookup(user_id: int, chat_id: int) -> Optional[str]:
             try:
                 session = await self._session_manager.get_session(
                     self._conversation_key(user_id, chat_id)
@@ -1708,7 +1708,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
             return True, None
         return await _once()
 
-    def _build_continuation_monitor(self):
+    def _build_continuation_monitor(self) -> Optional[ContinuationMonitor]:
         """Yield-and-continue loop for registered next bundles (#1113); None only
 
         when explicitly opted out via CCC_CONTINUATION_ENABLED=0 (on by default
@@ -1738,7 +1738,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
             delivered, _reason = await self._send_external_chunked(chat_id, text)
             return delivered
 
-        async def runner(record, prompt: str) -> bool:
+        async def runner(record: dict[str, Any], prompt: str) -> bool:
             # Bind the turn to the conversation's canonical session, the way
             # the user-message path does (#740 resume precedent).
             user_id = int(record["user_id"])
@@ -1812,7 +1812,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
             ),
         )
 
-    def _build_turn_age_watchdog(self):
+    def _build_turn_age_watchdog(self) -> Optional[TurnAgeWatchdog]:
         """Notify-only turn-age dashboard (#1111); None when explicitly off.
 
         Never interrupts, pauses, or reroutes a turn — pure visibility. Ages
@@ -1834,7 +1834,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
             "CCC_TURN_AGE_RENOTIFY_MIN", default=30
         )
 
-        def turns_provider():
+        def turns_provider() -> list[tuple[int, int, float]]:
             return [
                 (int(key[0]), int(key[1]), float(started))
                 for key, started in registry.active_turn_ages()
@@ -1852,7 +1852,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
             renotify_seconds=renotify_min * 60.0,
         )
 
-    def _build_turn_stall_probe(self):
+    def _build_turn_stall_probe(self) -> Optional[StallProbeMonitor]:
         """Silent-death stall probe (#1112); on by default at 20 min (#1741).
 
         ``CCC_TURN_STALL_PROBE_MIN=0`` is the explicit opt-out (returns None).
@@ -1875,8 +1875,8 @@ class BotLifecycleMixin(MemoryDistillMixin):
             )
             return None
 
-        def turns_provider():
-            turns = []
+        def turns_provider() -> list[tuple[int, int, Optional[str], float]]:
+            turns: list[tuple[int, int, Optional[str], float]] = []
             for handle in registry.active_handles_snapshot():
                 key = handle.token.key
                 if len(key) < 2:
@@ -1923,7 +1923,9 @@ class BotLifecycleMixin(MemoryDistillMixin):
             stall_seconds=probe_min * 60.0,
         )
 
-    def _build_dead_session_wakeup_defer(self):
+    def _build_dead_session_wakeup_defer(
+        self,
+    ) -> Optional[Callable[[Mapping[str, Any], str, TranscriptQueueReplay, int, int], bool]]:
         """Per-scan recovery→wakeup deferral predicate (#620); None when opted out.
 
         With ``CCC_DEAD_SESSION_WAKEUP`` off (the default) this returns None
@@ -1935,7 +1937,13 @@ class BotLifecycleMixin(MemoryDistillMixin):
         if not bool(getattr(self._config, "dead_session_wakeup", False)):
             return None
 
-        def wakeup_defer(current, session_id, replay, user_id, chat_id) -> bool:
+        def wakeup_defer(
+            current: Mapping[str, Any],
+            session_id: str,
+            replay: TranscriptQueueReplay,
+            user_id: int,
+            chat_id: int,
+        ) -> bool:
             return recovery_should_defer_to_wakeup(
                 self._project_chat,
                 current,
@@ -1948,7 +1956,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
 
         return wakeup_defer
 
-    def _build_dead_session_wakeup_tick(self):
+    def _build_dead_session_wakeup_tick(self) -> Optional[Callable[[], Awaitable[None]]]:
         """Per-tick dead-session wakeup runner (#364 P2); None when opted out.
 
         Rides the recovery loop's cadence instead of adding a second periodic
@@ -2058,7 +2066,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
 
         await run_session_resource_guard(self._config, self._project_chat, stop_event)
 
-    async def _workload_reporter(self, stop_event: asyncio.Event):
+    async def _workload_reporter(self, stop_event: asyncio.Event) -> None:
         """Publish in-flight request count to health.json on a fixed interval.
 
         The self-update procedure reads this to defer restarting the bridge
@@ -2165,7 +2173,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
         except (asyncio.CancelledError, asyncio.InvalidStateError):
             return None
 
-    async def _wait_for_polling_exit(self, stop_event: asyncio.Event):
+    async def _wait_for_polling_exit(self, stop_event: asyncio.Event) -> None:
         """Block until stop signal, polling exit, or a fatal polling error."""
         while not stop_event.is_set():
             # PTB keeps updater.running True while retrying getUpdates forever,
@@ -2196,7 +2204,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
                 raise _PollingRestart()
             await asyncio.sleep(1)
 
-    async def _graceful_shutdown(self, force: bool = False):
+    async def _graceful_shutdown(self, force: bool = False) -> None:
         """Tear down the current Application so the next loop iteration is clean.
 
         Args:
@@ -2224,10 +2232,12 @@ class BotLifecycleMixin(MemoryDistillMixin):
             # Always clear the reference so next build() creates fresh connections
             self.application = None
 
-    async def _do_graceful_stop(self):
+    async def _do_graceful_stop(self) -> None:
         """Actual graceful shutdown logic with proper resource cleanup."""
-        if self.application.updater and self.application.updater.running:
-            await self.application.updater.stop()
-        if self.application.running:
-            await self.application.stop()
-        await self.application.shutdown()
+        # _graceful_shutdown only awaits this while self.application is set.
+        application = cast(Application, self.application)
+        if application.updater and application.updater.running:
+            await application.updater.stop()
+        if application.running:
+            await application.stop()
+        await application.shutdown()
