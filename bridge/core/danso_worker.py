@@ -13,7 +13,9 @@ import os
 from pathlib import Path
 import signal
 import stat
-from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence, TypeVar, cast
+from typing import (
+    Any, AsyncIterator, Awaitable, Callable, Coroutine, Literal, Mapping, Sequence, TypeVar, cast, get_args,
+)
 import uuid
 
 from telegram_bot.core.agent_runtime import (
@@ -186,7 +188,9 @@ PROVIDER_REASONS = {
     'response_incomplete', 'response_error', 'max_tokens',
 }
 PROVIDER_KEYS = {'version', 'reason', 'http_status'}
-TASK_PROGRESS_STATES = {'checkpoint', 'paused', 'completed', 'blocked'}
+# Mirrors TaskProgressEvent.state in the agent-runtime contract.
+_TaskProgressState = Literal['checkpoint', 'paused', 'completed', 'blocked']
+TASK_PROGRESS_STATES = set(get_args(_TaskProgressState))
 TASK_PROGRESS_KEYS = {
     'version', 'state', 'stage', 'requests', 'reported_tokens', 'elapsed_seconds',
 }
@@ -440,7 +444,12 @@ def _task_progress(line: str) -> TaskProgressEvent | None:
             if type(value) is not int or not 0 <= value <= 2**64 - 1:
                 raise ValueError('invalid task progress')
             values[key] = value
-        return TaskProgressEvent(state=diagnostic['state'], **values)
+        # state was checked against TASK_PROGRESS_STATES above.
+        return TaskProgressEvent(
+            state=cast(_TaskProgressState, diagnostic['state']),
+            stage=values['stage'], requests=values['requests'],
+            reported_tokens=values['reported_tokens'], elapsed_seconds=values['elapsed_seconds'],
+        )
     except (ValueError, TypeError, RecursionError):
         return None
 
@@ -1032,7 +1041,7 @@ class DansoSession:
         stdout: Any = None  # bytes, or the ProgressDecoder when use_jsonl
         stderr: bytes | None = None
         stdout_done = stderr_done = False
-        last_progress = None
+        last_progress: TaskProgressEvent | None = None
         prefer_task_progress = True
         try:
             async with asyncio.timeout(timeout_seconds + 5):
@@ -1061,28 +1070,28 @@ class DansoSession:
                         await asyncio.gather(tool_task, return_exceptions=True)
                         tool_task = None
                     if progress_task is not None and progress_task.done():
-                        item = progress_task.result()
-                        if item is None:
+                        progress = progress_task.result()
+                        if progress is None:
                             progress_task = None
                         else:
-                            last_progress = item
-                            self._last_task_progress = item
+                            last_progress = progress
+                            self._last_task_progress = progress
                             prefer_task_progress = False
-                            if item.state == 'checkpoint' and not self._task_progress_seen:
+                            if progress.state == 'checkpoint' and not self._task_progress_seen:
                                 self._task_progress_seen = True
                                 # New tasks must prove native readiness with
                                 # the stage-zero record.  A resumed task's
                                 # first record legitimately carries its
                                 # persisted nonzero stage/cumulative usage.
                                 if ((resume_task and (
-                                        resume_stage is None or item.stage >= resume_stage))
+                                        resume_stage is None or progress.stage >= resume_stage))
                                         or (
-                                        item.stage == 0 and item.requests == 0
-                                        and item.reported_tokens == 0
-                                        and item.elapsed_seconds == 0)):
+                                        progress.stage == 0 and progress.requests == 0
+                                        and progress.reported_tokens == 0
+                                        and progress.elapsed_seconds == 0)):
                                     self._task_progress_ready = True
                             progress_task = asyncio.create_task(progress_queue.get())
-                            yield item
+                            yield progress
                         continue
                     wait_for = {task for task in (stdout_task, stderr_task, progress_task, tool_task)
                                 if task is not None and not task.done()}
