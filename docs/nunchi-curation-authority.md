@@ -34,7 +34,7 @@ passes add and update, deletion is a human-confirmed proposal.
 
 A lower-rank fact never closes a higher-rank one (G2), so an agent inference cannot bury a user
 statement through G1 or B2. B2 also never closes a constraint: constraints are retired only by the
-owner commands below (`constraints-triage`, `supersede`, `merge`) and, opt-in per node, by the
+owner commands below (`constraints-triage`, `supersede`, `merge`, `retire`) and, opt-in per node, by the
 session-constraint idle TTL, which ages only `session:*` constraints (#2838). G1 skips a protected candidate
 and takes the next best; B2 instead closes nothing when its best match is protected, because the
 correction was aimed at that fact and the runner-up was not corrected (#2739).
@@ -255,7 +255,24 @@ name. Shipping it changes no database: applying it is a per-node owner decision.
 | `review <id> --clear` | clear the review flag |
 | `supersede <id> <new text>` | close the old fact, insert the replacement with `supersedes` |
 | `merge <dup_id> --into <id>` | close the duplicate, append its evidence to the survivor |
+| `retire <id> [<id> ...] --because <reason> [--apply]` | close the open constraints named (dry run by default), rank 3 included (#2997) |
 | `annotate <id> --because <reason>` | backfill a decision's reason (G5) |
+
+### `retire` — close a constraint the owner picked (#2997)
+
+`merge` needs a survivor, so the last copy of a finished rule cannot be closed with it, and the
+close is recorded as a duplicate. `supersede` must insert new text. `constraints-triage` works on
+the whole node: on one node (2026-12-01) its retire step caught 63 of 281 targeted constraints and
+also changed 10 others. `retire` closes exactly the ids the owner names:
+
+- **Constraints only, open only, all or nothing.** If any id is missing, closed, or not
+  `kind=constraint`, nothing is written and the command exits 2.
+- **Rank 3 is allowed** because the owner chose the ids (G2: an owner rule is retired by the
+  owner, never by an age or lexical rule). No unattended path calls it.
+- **The write.** `valid_to` is set, `because` gets `retired: <reason>` (appended after ` | ` when a
+  reason already exists), `evidence` gets `retired:owner`, and one body-free `retire_close` row
+  (fact id, rank, review flag, timestamp) is added. The review flag is left as it is.
+- **Undo.** Clear `valid_to` on the row; `retire_close` lists what was closed.
 | `retag <id> <kind>` | reclassify a fact |
 
 ## Not covered by this rule
@@ -281,6 +298,9 @@ rows are derived from source files and rebuilt on the next refresh, so they are 
   the database;
 - the task-progress TTL defaults to anything but off, loses its `source_rank`/`review`/ledger
   exclusions, or writes anything to `peer_facts` other than `valid_to`;
+- `retire` writes `peer_facts` anything other than `valid_to`/`because`/`evidence`, loses its
+  open-constraint guard, applies without `--apply`, writes when one id is refused, or is called
+  from a cron/ingest script;
 - the `review` listing or the usage text stops stating the boundary.
 
 When a new pass needs more authority, change this page and the test in the same PR, and state

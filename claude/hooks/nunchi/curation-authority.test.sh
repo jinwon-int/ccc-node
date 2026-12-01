@@ -155,11 +155,31 @@ ok "merge-proposals takes its pairs from judge-batch fetch_queue, not a second r
   'grep -qF "jb.fetch_queue(c)" <<<"$mp_src" && ! grep -qE "_norm_tokens|DUP_THRESHOLD *=|ratio *>=" <<<"$mp_src"'
 ok "merge-proposals is dry-run by default" 'grep -qF "def merge_proposals(apply=False" <<<"$mp_src"'
 
+# ---- rule 3f: retire (#2997) closes the open constraints the owner named — valid_to, because
+# and evidence only, all-or-nothing, dry-run by default, never from an unattended script -----
+ret_src="$(python3 - "$NP" <<'PY'
+import ast, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+for node in ast.parse(src).body:
+    if isinstance(node, ast.FunctionDef) and node.name in ("retire", "_retire_plan"):
+        print(ast.get_source_segment(src, node))
+PY
+)"
+ok "retire functions found" 'grep -q "^def retire" <<<"$ret_src" && grep -q "^def _retire_plan" <<<"$ret_src"'
+ok "retire writes peer_facts only as valid_to/because/evidence" \
+  '[ "$(grep -oE "UPDATE peer_facts SET [a-z_]+" <<<"$ret_src" | sort -u)" = "UPDATE peer_facts SET valid_to" ] && ! grep -qE "SET[^\"]*(review|fact|kind|mutability|source_rank|observed|dedup)[[:space:]]*=" <<<"$ret_src"'
+ok "retire write is guarded on an open constraint" \
+  'grep -qF "WHERE id=? AND valid_to IS NULL AND kind='"'"'constraint'"'"'" <<<"$ret_src"'
+ok "retire is dry-run by default and writes only when nothing is refused" \
+  'grep -qF "def retire(ids, because, apply=False" <<<"$ret_src" && grep -qF "if apply and not refused:" <<<"$ret_src"'
+ret_callers="$(grep -lE "nunchi(\.py)?[\"'\'' ]+retire" "$DIR"/*.sh "$DIR"/*.py "$ROOT"/scripts/*.sh 2>/dev/null | grep -vE "/(curation-authority\.test\.sh|nunchi\.py)$" || true)"
+ok "no cron/ingest script calls retire" '[ -z "$ret_callers" ]'
+[ -n "$ret_callers" ] && echo "$ret_callers"
 # ---- the boundary is stated where the owner reads it ------------------------------------
 ok "usage text carries the curation authority block" 'grep -q "^Curation authority (#2464 제안 4" "$NP"'
 ok "usage lists review and retag" 'grep -qE "^  nunchi.py review \[" "$NP" && grep -qE "^  nunchi.py retag " "$NP"'
 ok "authority doc exists" '[ -f "$DOC" ]'
-for cmd in review-stale constraints-triage conflict-sweep g5-legacy-close merge-proposals reattribute-unknown supersede merge annotate retag "review <id> --clear"; do
+for cmd in review-stale constraints-triage conflict-sweep g5-legacy-close merge-proposals reattribute-unknown supersede merge retire annotate retag "review <id> --clear"; do
   ok "doc names owner command: $cmd" 'grep -qF -- "$cmd" "$DOC"'
 done
 ok "docs index links the authority page" 'grep -qF "(nunchi-curation-authority.md)" "$ROOT/docs/README.md"'
@@ -190,5 +210,46 @@ ok "per-fact clear output is unchanged (no authority line)" '[ "$clr" = "#$fid r
 rows="$(python3 -c "import sqlite3,sys;print(sqlite3.connect(sys.argv[1]).execute('SELECT COUNT(*) FROM peer_facts').fetchone()[0])" "$NUNCHI_DB")"
 ok "clearing keeps the row (flag only)" '[ "$rows" = 1 ]'
 
+# ---- retire behaviour (#2997) -----------------------------------------------------------
+python3 - "$NUNCHI_DB" <<'PY'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+rows = [("session:aa", "constraint", "owner rule for a finished phase", 3, None, None),
+        ("node-x", "constraint", "agent inferred rule", 1, None, "kept reason"),
+        ("node-x", "decision", "a decision, not a constraint", 1, None, None),
+        ("node-x", "constraint", "already closed rule", 1, "2026-11-01T00:00:00+00:00", None)]
+for obs, kind, fact, rank, vt, because in rows:
+    c.execute("INSERT INTO peer_facts(observer,observed,kind,fact,evidence,valid_from,created_at,source_rank,valid_to,because)"
+              " VALUES('t',?,?,?,'distill:x','2026-10-20T00:00:00+00:00','2026-10-20T00:00:00+00:00',?,?,?)",
+              (obs, kind, fact, rank, vt, because))
+c.commit()
+PY
+rid() { python3 -c "import sqlite3,sys;print(sqlite3.connect(sys.argv[1]).execute('SELECT id FROM peer_facts WHERE fact=?',(sys.argv[2],)).fetchone()[0])" "$NUNCHI_DB" "$1"; }
+col() { python3 -c "import sqlite3,sys;r=sqlite3.connect(sys.argv[1]).execute('SELECT '+sys.argv[2]+' FROM peer_facts WHERE id=?',(int(sys.argv[3]),)).fetchone()[0];print('' if r is None else r)" "$NUNCHI_DB" "$1" "$2"; }
+r3="$(rid 'owner rule for a finished phase')"; r1="$(rid 'agent inferred rule')"
+rd="$(rid 'a decision, not a constraint')"; rcl="$(rid 'already closed rule')"
+out="$(python3 "$NP" retire "$r3" "$r1" --because "phase finished" 2>&1)"; rc=$?
+ok "retire dry-run exits 0 and lists both" '[ "$rc" = 0 ] && grep -q "retire (dry-run): requested=2 retire=2 refused=0" <<<"$out"'
+ok "retire dry-run writes nothing" '[ -z "$(col valid_to "$r3")" ] && [ -z "$(col valid_to "$r1")" ]'
+out="$(python3 "$NP" retire "$r3" --apply 2>&1)"; rc=$?
+ok "retire refuses an empty --because" '[ "$rc" != 0 ] && grep -q "empty --because" <<<"$out" && [ -z "$(col valid_to "$r3")" ]'
+for bad in "$rd" "$rcl" 999999; do
+  out="$(python3 "$NP" retire "$r3" "$bad" --because "phase finished" --apply 2>&1)"; rc=$?
+  ok "retire with a refused id ($bad) exits 2 and writes nothing" \
+    '[ "$rc" = 2 ] && grep -q "not applied" <<<"$out" && [ -z "$(col valid_to "$r3")" ]'
+done
+out="$(python3 "$NP" retire "$r3" "$r1" --because "phase finished" --apply 2>&1)"; rc=$?
+ok "retire --apply closes rank 3 and rank 1 constraints" \
+  '[ "$rc" = 0 ] && [ -n "$(col valid_to "$r3")" ] && [ -n "$(col valid_to "$r1")" ] && grep -q "applied: closed 2" <<<"$out"'
+ok "retire records the reason (and keeps an earlier one)" \
+  '[ "$(col because "$r3")" = "retired: phase finished" ] && [ "$(col because "$r1")" = "kept reason | retired: phase finished" ]'
+ok "retire marks evidence and leaves rank/kind/text" \
+  'grep -q "retired:owner" <<<"$(col evidence "$r3")" && [ "$(col source_rank "$r3")" = 3 ] && [ "$(col kind "$r3")" = constraint ] && [ "$(col fact "$r3")" = "owner rule for a finished phase" ]'
+ledger="$(python3 -c "import sqlite3,sys;print(sqlite3.connect(sys.argv[1]).execute('SELECT COUNT(*) FROM retire_close').fetchone()[0])" "$NUNCHI_DB")"
+ok "retire writes one ledger row per closed fact" '[ "$ledger" = 2 ]'
+out="$(python3 "$NP" retire "$r3" --because "again" --apply 2>&1)"; rc=$?
+ok "retiring a closed constraint is refused" '[ "$rc" = 2 ] && grep -q "already-closed" <<<"$out"'
+python3 -c "import sqlite3,sys;c=sqlite3.connect(sys.argv[1]);c.execute('UPDATE peer_facts SET valid_to=NULL WHERE id=?',(int(sys.argv[2]),));c.commit()" "$NUNCHI_DB" "$r3"
+ok "undo = clear valid_to (row intact)" '[ -z "$(col valid_to "$r3")" ] && [ "$(col fact "$r3")" = "owner rule for a finished phase" ]'
 echo "PASS=$pass FAIL=$fail"
 [ "$fail" -eq 0 ]

@@ -87,6 +87,8 @@ Usage:
   nunchi.py synthesize <query>               # answer from stdin evidence (bench Wiki layer)
   nunchi.py supersede <fact_id> <new text>   # close old, insert new
   nunchi.py merge <dup_id> --into <fact_id>  # fold a duplicate into its survivor (#1336)
+  nunchi.py retire <id> [<id> ...] --because <reason> [--apply] [--json]
+                                             # owner: close the open constraints named, rank 3 too (#2997)
   nunchi.py annotate <fact_id> --because <reason>  # backfill a decision's reason
   nunchi.py retag <fact_id> <kind>           # reclassify a fact
   nunchi.py review [<fact_id> --clear]       # owner queue: G2/G3/conflict-sweep flags
@@ -2841,6 +2843,108 @@ def merge(dup_id, survivor_id):
     print(f"  survivor review flag unchanged — clear if resolved: nunchi.py review {survivor_id} --clear")
 
 
+# #2997 — `retire`: the owner closes constraints they picked by id. merge needs a
+# survivor (a finished rule's last copy cannot be closed and is recorded as a
+# duplicate), supersede must insert new text, and constraints-triage acts on
+# the whole node. This one closes exactly the ids named and nothing else.
+_RETIRE_LEDGER_SQL = (
+    "CREATE TABLE IF NOT EXISTS retire_close("
+    " fact_id INTEGER PRIMARY KEY, source_rank INTEGER, review INTEGER,"
+    " closed_at TEXT NOT NULL)")
+_RETIRE_MARKER = "retired:owner"
+
+
+def _retire_plan(c, ids):
+    """Classify each id: ``ok`` (an open constraint) or why it is refused."""
+    plan = []
+    for fid in ids:
+        row = c.execute(
+            "SELECT kind, valid_to, COALESCE(source_rank, 1), COALESCE(review, 0),"
+            " observed, fact FROM peer_facts WHERE id=?", (fid,)).fetchone()
+        if not row:
+            plan.append((fid, "no-fact", None))
+        elif row[0] != "constraint":
+            plan.append((fid, f"not-constraint ({row[0]})", row))
+        elif row[1] is not None:
+            plan.append((fid, "already-closed", row))
+        else:
+            plan.append((fid, "ok", row))
+    return plan
+
+
+def retire(ids, because, apply=False, as_json=False):
+    """`retire` — owner command (Tier 2): close the open constraints named by id.
+
+    Rank 3 is allowed because the owner picked the ids (G2: an owner rule is
+    retired by the owner, never by an age or lexical rule). Fail-closed: if any
+    id is not an open constraint, nothing is written. The close sets valid_to,
+    appends `retired: <reason>` to because and a marker to evidence, and records
+    one body-free `retire_close` row; no row is deleted. Undo: clear valid_to.
+    Dry-run by default.
+    """
+    reason = (because or "").strip()
+    if not reason:
+        sys.exit("retire: empty --because")
+    if not ids:
+        sys.exit("usage: nunchi.py retire <id> [<id> ...] --because <reason> [--apply] [--json]")
+    ids = list(dict.fromkeys(ids))
+    c = db()
+    plan = _retire_plan(c, ids)
+    refused = [(fid, status) for fid, status, _r in plan if status != "ok"]
+    report = {
+        "mode": "apply" if apply and not refused else "dry-run",
+        "requested": len(ids),
+        "retire": [{"id": fid, "rank": r[2], "review": r[3], "observed": r[4], "text": r[5][:120]}
+                   for fid, status, r in plan if status == "ok"],
+        "refused": [{"id": fid, "status": status} for fid, status in refused],
+    }
+    if apply and not refused:
+        stamp = now()
+        note = f"retired: {reason}"
+        closed = 0
+        if c.in_transaction:
+            c.commit()
+        try:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute(_RETIRE_LEDGER_SQL)
+            for fid, _status, row in plan:
+                cur = c.execute(
+                    "UPDATE peer_facts SET valid_to=?, because=CASE"
+                    " WHEN because IS NULL OR TRIM(because)='' THEN ? ELSE because || ' | ' || ? END,"
+                    " evidence=TRIM(COALESCE(evidence,'') || ' ' || ?)"
+                    " WHERE id=? AND valid_to IS NULL AND kind='constraint'",
+                    (stamp, note, note, _RETIRE_MARKER, fid))
+                if cur.rowcount != 1:
+                    raise RuntimeError(f"#{fid} changed since the plan was read")
+                c.execute("INSERT OR REPLACE INTO retire_close VALUES (?,?,?,?)",
+                          (fid, row[2], row[3], stamp))
+                closed += 1
+            c.commit()
+        except Exception as exc:
+            c.rollback()
+            sys.exit(f"retire: nothing written — {exc}")
+        report["closed"] = closed
+        report["closed_at"] = stamp
+    if as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"retire ({report['mode']}): requested={len(ids)} retire={len(report['retire'])}"
+              f" refused={len(refused)}")
+        for item in report["retire"]:
+            print(f"  retire #{item['id']} rank={item['rank']} [{item['observed']}]: {item['text']}")
+        for item in report["refused"]:
+            print(f"  refuse #{item['id']}: {item['status']}")
+        if "closed" in report:
+            print(f"applied: closed {report['closed']} (undo: clear valid_to; ledger retire_close)")
+        elif apply:
+            print("not applied: every id must be an open constraint")
+        else:
+            print("dry-run: add --apply to close")
+    if refused:
+        sys.exit(2)
+    return report
+
+
 def _load_judge_batch():
     """judge-batch.py owns the g3-duplicate rule — which sibling counts as a
     near-identical copy and which side survives (#1891/#1898). `merge-proposals`
@@ -4708,6 +4812,15 @@ if __name__ == "__main__":
         if len(args) != 3 or args[1] != "--into":
             sys.exit("usage: nunchi.py merge <dup_id> --into <survivor_id>")
         merge(int(args[0]), int(args[2]))
+    elif cmd == "retire":
+        ids_ = []
+        for a in args:
+            if a.startswith("--"):
+                break
+            if not a.isdigit():
+                sys.exit("usage: nunchi.py retire <id> [<id> ...] --because <reason> [--apply] [--json]")
+            ids_.append(int(a))
+        retire(ids_, flag("--because", ""), apply="--apply" in args, as_json="--json" in args)
     elif cmd == "snapshot":
         snapshot(int(flag("--limit", 25)))
     elif cmd == "assemble":
