@@ -6,6 +6,7 @@ import sys
 import types
 import logging
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -299,6 +300,69 @@ class VoiceFlowTests(unittest.IsolatedAsyncioTestCase):
 
         await bot._handle_voice_message(update, None)
         self.assertTrue(any("too long" in msg for msg in update.message.replies))
+
+    async def test_rejects_timedelta_duration_exceeding_limit(self):
+        # #3004: python-telegram-bot 22.2 types Voice.duration as int | timedelta
+        # (timedelta under PTB_TIMEDELTA, the default in its next major).
+        bot = _make_bot(
+            settings=config_module.config,
+            session_manager=session_module.session_manager,
+            project_chat=project_chat_module.project_chat_handler,
+        )
+        bot._check_access = AsyncMock(return_value=True)
+
+        async def run_now(user_id, run_task, on_overflow):
+            del user_id, on_overflow
+            await run_task()
+            return True
+
+        bot._enqueue_user_task = run_now
+        voice = SimpleNamespace(
+            file_id="v1", duration=timedelta(seconds=301), mime_type="audio/ogg"
+        )
+        update = _build_update(11, voice)
+
+        await bot._handle_voice_message(update, None)
+        self.assertTrue(any("too long" in msg for msg in update.message.replies))
+
+    async def test_whisper_receives_whole_seconds_for_int_and_timedelta_duration(self):
+        for duration in (30, timedelta(seconds=30)):
+            with self.subTest(duration=duration):
+                bot = _make_bot(
+                    settings=config_module.config,
+                    session_manager=session_module.session_manager,
+                    project_chat=project_chat_module.project_chat_handler,
+                )
+                bot._check_access = AsyncMock(return_value=True)
+
+                async def run_now(user_id, run_task, on_overflow):
+                    del user_id, on_overflow
+                    await run_task()
+                    return True
+
+                bot._enqueue_user_task = run_now
+                bot._download_voice_file = AsyncMock(return_value=None)
+                bot._prepare_audio_for_whisper = AsyncMock(
+                    side_effect=lambda path, cleanup: path
+                )
+                bot._process_user_message_text = AsyncMock()
+                transcriber = SimpleNamespace(
+                    transcribe_audio=AsyncMock(return_value="hello from voice")
+                )
+                bot._get_whisper_transcriber = lambda: transcriber
+                voice = SimpleNamespace(
+                    file_id="v1", duration=duration, mime_type="audio/ogg"
+                )
+                update = _build_update(11, voice)
+
+                with TemporaryDirectory() as td:
+                    bot._audio_dir = Path(td)
+                    await bot._handle_voice_message(update, None)
+
+                transcriber.transcribe_audio.assert_awaited_once()
+                sent = transcriber.transcribe_audio.await_args.kwargs["duration_seconds"]
+                self.assertEqual(sent, 30)
+                self.assertIs(type(sent), int)
 
     async def test_reports_queue_overflow(self):
         bot = _make_bot(

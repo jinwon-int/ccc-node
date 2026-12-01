@@ -126,7 +126,8 @@ warn_return_any = false
 # so cross-module types are no longer silently Any. The errors that surfaced
 # (239 at a3dcf97e: 238 here in 30 modules, plus bot_approvals' one
 # no-any-return in the list above; 124 in 29 after batch D1 cleared
-# danso_worker) are a ratchet baseline: each module disables
+# danso_worker, 119 in 28 after D2 cleared bot_voice) are a ratchet baseline:
+# each module disables
 # only the error codes it currently raises, every other check stays on. Drop
 # a code (or a module) once it is clean; never add one.
 [[tool.mypy.overrides]]
@@ -186,12 +187,6 @@ module = [
   "telegram_bot.tests.test_codex_runtime",  # 7
 ]
 disable_error_code = ["dict-item"]
-
-[[tool.mypy.overrides]]
-module = [
-  "telegram_bot.core.bot_voice",  # 5
-]
-disable_error_code = ["arg-type", "assignment", "operator"]
 
 [[tool.mypy.overrides]]
 module = [
