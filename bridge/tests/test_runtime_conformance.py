@@ -71,19 +71,19 @@ from claude_agent_sdk import (  # noqa: E402 -- must follow the stub purge above
 )
 
 if TYPE_CHECKING:
-    from core.agent_runtime import AgentRuntime, AgentSession, SessionBrowser
-    from core.claude_runtime import ClaudeRuntime
-    from core.codex_app_server import (
+    from telegram_bot.core.agent_runtime import AgentRuntime, AgentSession, SessionBrowser
+    from telegram_bot.core.claude_runtime import ClaudeRuntime
+    from telegram_bot.core.codex_app_server import (
         CodexNotification,
         CodexServerRequest,
         CodexThread,
         CodexThreadListPage,
         CodexThreadSummary,
     )
-    from core.codex_runtime import CodexRuntime
-    from core.crush_runtime import CrushEvent, CrushRuntime
-    from core.piri_runtime import PiriLaunchConfig, PiriRuntime
-    from core.provider_capabilities import (
+    from telegram_bot.core.codex_runtime import CodexRuntime
+    from telegram_bot.core.crush_runtime import CrushEvent, CrushRuntime
+    from telegram_bot.core.piri_runtime import PiriLaunchConfig, PiriRuntime
+    from telegram_bot.core.provider_capabilities import (
         PROVIDER_CAPABILITY_MATRIX,
         CapabilityState,
     )

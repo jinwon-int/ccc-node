@@ -16,8 +16,8 @@ import unittest
 from unittest.mock import patch
 
 if TYPE_CHECKING:
-    from core.agent_runtime import AgentEvent
-    from core.piri_runtime import PiriLaunchConfig
+    from telegram_bot.core.agent_runtime import AgentEvent
+    from telegram_bot.core.piri_runtime import PiriLaunchConfig
 else:
     from telegram_bot.core.agent_runtime import (
         ApprovalRequestEvent,

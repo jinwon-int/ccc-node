@@ -5,29 +5,19 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 import unittest
 
-if TYPE_CHECKING:
-    from core.codex_app_server import (
-        STDOUT_BUFFER_LIMIT,
-        CodexAppServerClient,
-        CodexConnectionClosedError,
-        CodexNotification,
-        CodexProtocolError,
-        CodexServerRequest,
-    )
-else:
-    from telegram_bot.core.codex_app_server import (
-        STDOUT_BUFFER_LIMIT,
-        CodexAppServerClient,
-        CodexConnectionClosedError,
-        CodexNotification,
-        CodexProtocolError,
-        CodexServerRequest,
-    )
+from telegram_bot.core.codex_app_server import (
+    STDOUT_BUFFER_LIMIT,
+    CodexAppServerClient,
+    CodexConnectionClosedError,
+    CodexNotification,
+    CodexProtocolError,
+    CodexServerRequest,
+)
 
 
 class FakeWriter:

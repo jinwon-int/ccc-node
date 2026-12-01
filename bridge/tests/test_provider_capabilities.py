@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 import unittest
 
 if TYPE_CHECKING:
-    from core.provider_capabilities import (
+    from telegram_bot.core.provider_capabilities import (
         CAPABILITY_AXES,
         PROVIDER_CAPABILITY_MATRIX,
         SUPPORTED_PROVIDERS,

@@ -19,81 +19,43 @@ New code should import from ``telegram_bot.contracts``. See
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 
-# Type checkers resolve ``bridge/`` as a source root (``mypy_path = "bridge"``
-# in the repository pyproject.toml), so the real symbols are only visible to
-# them under the root-relative ``contracts.*`` name; the installed distribution
-# exposes the same modules under the ``telegram_bot.*`` package. Importing the
-# same names both ways keeps static analysis on the genuine Protocol and
-# dataclass definitions instead of silently degrading them to ``Any``, which
-# would make the structural conformance assertions in the contract tests
-# vacuous. This mirrors the split already used in
-# ``bridge/tests/test_agent_runtime_contract.py``.
-if TYPE_CHECKING:
-    from contracts.agent_runtime import (
-        AgentEvent,
-        AgentRuntime,
-        AgentSession,
-        ApprovalDecision,
-        ApprovalHandler,
-        ApprovalRequestEvent,
-        ApprovalResolvedEvent,
-        AsyncCompletionCapability,
-        AsyncCompletionRuntime,
-        CompletionEvent,
-        DelegatedTaskLifecycleEvent,
-        ErrorEvent,
-        JsonValue,
-        MessageCompletedEvent,
-        ModelInfo,
-        ReasoningDeltaEvent,
-        ResultEvent,
-        SessionBrowser,
-        SessionHistory,
-        SessionHistoryMessage,
-        SessionRequest,
-        SessionSummary,
-        TaskProgressEvent,
-        TextDeltaEvent,
-        ToolCompletedEvent,
-        ToolStartedEvent,
-        approval_target_kind,
-        deny_approval,
-        freeze_json,
-    )
-else:
-    from telegram_bot.contracts.agent_runtime import (
-        AgentEvent,
-        AgentRuntime,
-        AgentSession,
-        ApprovalDecision,
-        ApprovalHandler,
-        ApprovalRequestEvent,
-        ApprovalResolvedEvent,
-        AsyncCompletionCapability,
-        AsyncCompletionRuntime,
-        CompletionEvent,
-        DelegatedTaskLifecycleEvent,
-        ErrorEvent,
-        JsonValue,
-        MessageCompletedEvent,
-        ModelInfo,
-        ReasoningDeltaEvent,
-        ResultEvent,
-        SessionBrowser,
-        SessionHistory,
-        SessionHistoryMessage,
-        SessionRequest,
-        SessionSummary,
-        TaskProgressEvent,
-        TextDeltaEvent,
-        ToolCompletedEvent,
-        ToolStartedEvent,
-        approval_target_kind,
-        deny_approval,
-        freeze_json,
-    )
+# mypy reads the source as the ``telegram_bot`` package (``mypy_path =
+# ".github/pythonpath"`` in the repository pyproject.toml, #3004), the same name
+# the installed distribution uses, so this re-export is typed directly. An
+# earlier ``bridge/``-rooted layout needed a TYPE_CHECKING import under the
+# root-relative ``contracts.*`` name to avoid silently degrading to ``Any``.
+from telegram_bot.contracts.agent_runtime import (
+    AgentEvent,
+    AgentRuntime,
+    AgentSession,
+    ApprovalDecision,
+    ApprovalHandler,
+    ApprovalRequestEvent,
+    ApprovalResolvedEvent,
+    AsyncCompletionCapability,
+    AsyncCompletionRuntime,
+    CompletionEvent,
+    DelegatedTaskLifecycleEvent,
+    ErrorEvent,
+    JsonValue,
+    MessageCompletedEvent,
+    ModelInfo,
+    ReasoningDeltaEvent,
+    ResultEvent,
+    SessionBrowser,
+    SessionHistory,
+    SessionHistoryMessage,
+    SessionRequest,
+    SessionSummary,
+    TaskProgressEvent,
+    TextDeltaEvent,
+    ToolCompletedEvent,
+    ToolStartedEvent,
+    approval_target_kind,
+    deny_approval,
+    freeze_json,
+)
 
 __all__ = [
     "AgentEvent",

@@ -14,14 +14,8 @@ app-server stack, which contract-only consumers should not have to pay for.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 
-# Same dual-name resolution as ``core/agent_runtime.py``: type checkers see the
-# ``bridge/``-relative source root, the installed distribution sees the
-# ``telegram_bot`` package. Both branches bind the identical class object.
-if TYPE_CHECKING:
-    from core.codex_runtime import CodexRuntime
-else:
-    from telegram_bot.core.codex_runtime import CodexRuntime
+# mypy and the installed distribution both see the ``telegram_bot`` package (#3004).
+from telegram_bot.core.codex_runtime import CodexRuntime
 
 __all__ = ["CodexRuntime"]

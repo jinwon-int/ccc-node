@@ -33,59 +33,33 @@ from collections import deque
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack
 import re
-from typing import TYPE_CHECKING, Literal, TypeAlias
+from typing import Literal, TypeAlias
 import unittest
 
-if TYPE_CHECKING:
-    from core.agent_runtime import (
-        AgentEvent,
-        AgentRuntime,
-        AgentSession,
-        ApprovalDecision,
-        ApprovalHandler,
-        ApprovalRequestEvent,
-        CompletionEvent,
-        ErrorEvent,
-        MessageCompletedEvent,
-        ModelInfo,
-        ReasoningDeltaEvent,
-        ResultEvent,
-        SessionBrowser,
-        SessionHistory,
-        SessionHistoryMessage,
-        SessionRequest,
-        SessionSummary,
-        TextDeltaEvent,
-        ToolCompletedEvent,
-        ToolStartedEvent,
-        deny_approval,
-    )
-    from core.provider_capabilities import CapabilityState
-else:
-    from telegram_bot.core.agent_runtime import (
-        AgentEvent,
-        AgentRuntime,
-        AgentSession,
-        ApprovalDecision,
-        ApprovalHandler,
-        ApprovalRequestEvent,
-        CompletionEvent,
-        ErrorEvent,
-        MessageCompletedEvent,
-        ModelInfo,
-        ReasoningDeltaEvent,
-        ResultEvent,
-        SessionBrowser,
-        SessionHistory,
-        SessionHistoryMessage,
-        SessionRequest,
-        SessionSummary,
-        TextDeltaEvent,
-        ToolCompletedEvent,
-        ToolStartedEvent,
-        deny_approval,
-    )
-    from telegram_bot.core.provider_capabilities import CapabilityState
+from telegram_bot.core.agent_runtime import (
+    AgentEvent,
+    AgentRuntime,
+    AgentSession,
+    ApprovalDecision,
+    ApprovalHandler,
+    ApprovalRequestEvent,
+    CompletionEvent,
+    ErrorEvent,
+    MessageCompletedEvent,
+    ModelInfo,
+    ReasoningDeltaEvent,
+    ResultEvent,
+    SessionBrowser,
+    SessionHistory,
+    SessionHistoryMessage,
+    SessionRequest,
+    SessionSummary,
+    TextDeltaEvent,
+    ToolCompletedEvent,
+    ToolStartedEvent,
+    deny_approval,
+)
+from telegram_bot.core.provider_capabilities import CapabilityState
 
 
 DEFAULT_LIVENESS_TIMEOUT = 5.0

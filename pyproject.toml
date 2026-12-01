@@ -45,25 +45,25 @@ python_version = "3.11"
 warn_unused_ignores = true
 no_implicit_optional = true
 ignore_missing_imports = true
-mypy_path = "bridge"
+mypy_path = ".github/pythonpath"
 explicit_package_bases = true
 files = [
-  "bridge/dependency_bootstrap.py",
-  "bridge/core",
-  "bridge/memory/codex_exec_backend.py",
-  "bridge/memory/journal_core.py",
-  "bridge/memory/distill_journal.py",
-  "bridge/memory/distill_types.py",
-  "bridge/memory/distill_worker.py",
-  "bridge/memory/promotion.py",
-  "bridge/tests/runtime_conformance.py",
-  "bridge/tests/test_agent_runtime_contract.py",
-  "bridge/tests/test_codex_app_server.py",
-  "bridge/tests/test_codex_runtime.py",
-  "bridge/tests/test_claude_unrestricted.py",
-  "bridge/tests/test_provider_capabilities.py",
-  "bridge/tests/test_runtime_conformance.py",
-  "bridge/tests/test_usage_meter.py",
+  ".github/pythonpath/telegram_bot/dependency_bootstrap.py",
+  ".github/pythonpath/telegram_bot/core",
+  ".github/pythonpath/telegram_bot/memory/codex_exec_backend.py",
+  ".github/pythonpath/telegram_bot/memory/journal_core.py",
+  ".github/pythonpath/telegram_bot/memory/distill_journal.py",
+  ".github/pythonpath/telegram_bot/memory/distill_types.py",
+  ".github/pythonpath/telegram_bot/memory/distill_worker.py",
+  ".github/pythonpath/telegram_bot/memory/promotion.py",
+  ".github/pythonpath/telegram_bot/tests/runtime_conformance.py",
+  ".github/pythonpath/telegram_bot/tests/test_agent_runtime_contract.py",
+  ".github/pythonpath/telegram_bot/tests/test_codex_app_server.py",
+  ".github/pythonpath/telegram_bot/tests/test_codex_runtime.py",
+  ".github/pythonpath/telegram_bot/tests/test_claude_unrestricted.py",
+  ".github/pythonpath/telegram_bot/tests/test_provider_capabilities.py",
+  ".github/pythonpath/telegram_bot/tests/test_runtime_conformance.py",
+  ".github/pythonpath/telegram_bot/tests/test_usage_meter.py",
   "scripts/agent_cron_lib.py",
   "scripts/agent_cron_alarm.py",
   "scripts/agent_cron_schema.py",
@@ -84,63 +84,137 @@ files = [
 # partial signatures rejected if that flag is ever relaxed for a submodule.
 # warn_return_any is on for core.* with its own ratchet baseline below.
 [[tool.mypy.overrides]]
-module = ["core.*"]
+module = ["telegram_bot.core.*"]
 disallow_untyped_defs = true
 check_untyped_defs = true
 disallow_incomplete_defs = true
 warn_return_any = true
 
 # #2959 stage 3, part 2: warn_return_any ratchet baseline. These modules still
-# return Any from a typed function (145 errors at a26f37c1). Remove a module
-# once it is clean, and never add one: a new or already-clean core module is
-# enforced.
+# return Any from a typed function (22 modules once #3004 made mypy see the
+# telegram_bot package; 45 before, most of them import artifacts). Remove a
+# module once it is clean, and never add one: a new or already-clean core
+# module is enforced.
 [[tool.mypy.overrides]]
 module = [
-  "core.bot",
-  "core.bot_access",
-  "core.bot_commands",
-  "core.bot_danso_recovery",
-  "core.bot_delivery",
-  "core.bot_followup_queue",
-  "core.bot_lifecycle",
-  "core.bot_status",
-  "core.bot_voice",
-  "core.bot_wait_status",
-  "core.claude_audience_sidecar",
-  "core.claude_runtime",
-  "core.continuation",
-  "core.continuation_monitor",
-  "core.curated_memory",
-  "core.danso_recovery",
-  "core.danso_runtime",
-  "core.external_wait",
-  "core.external_wait_cli",
-  "core.external_wait_monitor",
-  "core.external_wait_status",
-  "core.family_ops_server",
-  "core.family_skills_server",
-  "core.grok_protocol",
-  "core.hande.attachments",
-  "core.hande.bot",
-  "core.matrix.bot",
-  "core.matrix.media",
-  "core.matrix.state",
-  "core.matrix.transport",
-  "core.matrix.voice",
-  "core.memory_distill",
-  "core.piri_rpc",
-  "core.piri_runtime",
-  "core.project_chat",
-  "core.project_chat_history",
-  "core.project_chat_process",
-  "core.project_chat_state",
-  "core.project_chat_types",
-  "core.skill_advice",
-  "core.skill_command",
-  "core.span_ledger",
-  "core.streaming",
-  "core.telegram_rich_text",
-  "core.tool_policy",
+  "telegram_bot.core.bot",
+  "telegram_bot.core.bot_approvals",
+  "telegram_bot.core.bot_commands",
+  "telegram_bot.core.bot_danso_recovery",
+  "telegram_bot.core.bot_followup_queue",
+  "telegram_bot.core.bot_lifecycle",
+  "telegram_bot.core.bot_voice",
+  "telegram_bot.core.continuation",
+  "telegram_bot.core.danso_runtime",
+  "telegram_bot.core.external_wait",
+  "telegram_bot.core.grok_protocol",
+  "telegram_bot.core.hande.bot",
+  "telegram_bot.core.matrix.bot",
+  "telegram_bot.core.matrix.transport",
+  "telegram_bot.core.memory_distill",
+  "telegram_bot.core.piri_rpc",
+  "telegram_bot.core.project_chat",
+  "telegram_bot.core.project_chat_history",
+  "telegram_bot.core.skill_advice",
+  "telegram_bot.core.streaming",
+  "telegram_bot.core.telegram_rich_text",
+  "telegram_bot.core.tool_policy",
 ]
 warn_return_any = false
+
+# #3004: mypy reads the source as the telegram_bot package (mypy_path above),
+# so cross-module types are no longer silently Any. The errors that surfaced
+# (239 at a3dcf97e: 238 here in 30 modules, plus bot_approvals' one
+# no-any-return in the list above) are a ratchet baseline: each module disables
+# only the error codes it currently raises, every other check stays on. Drop
+# a code (or a module) once it is clean; never add one.
+[[tool.mypy.overrides]]
+module = [
+  "telegram_bot.core.danso_worker",  # 114
+]
+disable_error_code = ["arg-type", "assignment", "union-attr"]
+
+[[tool.mypy.overrides]]
+module = [
+  "telegram_bot.core.async_completion_journal",  # 1
+  "telegram_bot.core.deployment_diff",  # 1
+  "telegram_bot.core.family_ops_server",  # 15
+  "telegram_bot.core.family_skills_server",  # 11
+  "telegram_bot.core.incident_find",  # 1
+  "telegram_bot.core.node_status",  # 1
+  "telegram_bot.core.pr_readiness",  # 1
+  "telegram_bot.core.task_status",  # 1
+  "telegram_bot.dependency_bootstrap",  # 2
+  "telegram_bot.memory.journal_core",  # 4
+]
+disable_error_code = ["no-redef"]
+
+[[tool.mypy.overrides]]
+module = [
+  "telegram_bot.core.bot",  # 25
+]
+disable_error_code = ["attr-defined", "misc", "override"]
+
+[[tool.mypy.overrides]]
+module = [
+  "telegram_bot.core.bot_lifecycle",  # 1
+  "telegram_bot.core.danso_memory",  # 1
+  "telegram_bot.core.danso_runtime",  # 4
+  "telegram_bot.core.external_wait_monitor",  # 5
+  "telegram_bot.core.hande.bot",  # 1
+  "telegram_bot.core.project_chat_turn_state",  # 1
+  "telegram_bot.core.webhook_nudge",  # 1
+  "telegram_bot.tests.test_agent_runtime_contract",  # 1
+]
+disable_error_code = ["arg-type"]
+
+[[tool.mypy.overrides]]
+module = [
+  "telegram_bot.core.matrix.bot",  # 10
+]
+disable_error_code = ["arg-type", "attr-defined", "call-arg", "misc", "override"]
+
+[[tool.mypy.overrides]]
+module = [
+  "telegram_bot.core.bot_commands",  # 9
+]
+disable_error_code = ["arg-type", "attr-defined", "call-arg", "has-type", "misc"]
+
+[[tool.mypy.overrides]]
+module = [
+  "telegram_bot.core.bot_delivery",  # 8
+]
+disable_error_code = ["misc"]
+
+[[tool.mypy.overrides]]
+module = [
+  "telegram_bot.tests.test_codex_runtime",  # 7
+]
+disable_error_code = ["dict-item"]
+
+[[tool.mypy.overrides]]
+module = [
+  "telegram_bot.core.bot_voice",  # 5
+]
+disable_error_code = ["arg-type", "assignment", "operator"]
+
+[[tool.mypy.overrides]]
+module = [
+  "telegram_bot.core.matrix.repin",  # 1
+  "telegram_bot.tests.test_provider_capabilities",  # 1
+  "telegram_bot.tests.test_runtime_conformance",  # 1
+]
+disable_error_code = ["attr-defined"]
+
+[[tool.mypy.overrides]]
+module = [
+  "telegram_bot.core.matrix.transport",  # 2
+]
+disable_error_code = ["arg-type", "assignment"]
+
+[[tool.mypy.overrides]]
+module = [
+  "telegram_bot.core.project_chat",  # 2
+]
+disable_error_code = ["arg-type", "return-value"]
 
