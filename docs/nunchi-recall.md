@@ -176,3 +176,22 @@ guards, both on by default:
   else falls back to 2). No band when the threshold is 100% or more. Fabrication, contamination
   and backend-degraded verdicts still outrank it. Roll-ups that count PASS/FAIL should count
   BORDERLINE separately.
+
+**Retrieval trace and paired comparison (#2885).** The weekly totals cannot show the effect of a
+retrieval change: across two weeks the same number of rows was answered while six different rows
+flipped, and nothing on the sheet said whether a flip came from retrieval or from the synthesis.
+
+- *Trace.* `bench.sh` sets `NUNCHI_DIALECTIC_TRACE_FILE` for each dialectic call; dialectic appends
+  one JSON line there — the retrieved fact ids in rank order, open/history counts and the size of
+  the verbatim excerpt, never text. The row gains `retrieved=<ids|none> verbatim=<chars>` right
+  after `cited_ids=`, the ledger gains columns 8–9, and the summary adds
+  `- retrieval trace (#2885): N positive rows; no peer facts A, no verbatim excerpt B, neither C` —
+  a row counted under "neither" reached the model with nothing to answer from. Outside the bench
+  the variable is unset and dialectic writes nothing. No extra model call.
+- *Comparison.* `bench-compare.py OLD.md NEW.md [--qset bench-qset.tsv] [--json]` pairs the last
+  run of each sheet by question id and reports improved / worsened / moved between layers /
+  unchanged / not comparable, and for each changed row `same retrieval` (same ids on both sides —
+  synthesis noise), `retrieval changed`, or `no trace` (a sheet from before the trace). With
+  `--qset` it also shows how the rows a layer is expected to answer fared on that layer. An exact
+  two-sided sign test over improved vs worsened is printed; p > 0.05 reads "indistinguishable from
+  noise". Read-only, standard library only.

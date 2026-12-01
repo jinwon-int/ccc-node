@@ -1007,5 +1007,58 @@ run_band wide NUNCHI_BENCH_UNANSWERED_MAX_PCT=95 NUNCHI_BENCH_BORDERLINE_PCT=11
 ok "a band wider than 10 falls back to 2 (#2823)" \
   'grep -q "^- gate verdict: FAIL — unanswered 100% > 95%$" "$TMP/band-wide.md"'
 
+# ---- #2885: retrieval trace ---------------------------------------------------
+# dialectic writes what its synthesis was given to NUNCHI_DIALECTIC_TRACE_FILE.
+# The row then carries retrieved=/verbatim= right after cited_ids=, and the
+# summary counts rows that reached the synthesis with nothing to answer from.
+tr_home="$TMP/trace-home"; tr_hooks="$tr_home/.claude/hooks/nunchi"; tr_state="$tr_home/.claude/state"
+tr_tmp="$TMP/trace-tmp"
+mkdir -p "$tr_hooks" "$tr_state" "$tr_home/.nunchi" "$tr_tmp"
+cp "$ROOT/claude/hooks/nunchi/bench.sh" "$tr_hooks/bench.sh"
+printf 'on' > "$tr_state/nunchi.mode"
+cat > "$tr_hooks/nunchi.py" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+
+if sys.argv[1:2] == ["synth-model"]:
+    print("stub-model")
+    sys.exit(0)
+if sys.argv[1:2] == ["dialectic"]:
+    query = sys.argv[2]
+    rows = {"with facts": {"ids": [12, 7, 30], "verbatim_chars": 40},
+            "no facts": {"ids": [], "verbatim_chars": 0},
+            "verbatim only": {"ids": [], "verbatim_chars": 15}}
+    trace = os.environ.get("NUNCHI_DIALECTIC_TRACE_FILE")
+    if trace and query in rows:
+        with open(trace, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rows[query]) + "\n")
+    print("기록 없음" if query == "no facts" else "답이다 [#12]")
+    sys.exit(0)
+print("x")
+PY
+cat > "$tr_hooks/bench-qset.tsv" <<'EOF'
+id	category	query	expect_hint	source	evidence
+q1	relational	with facts	e	nunchi	ev
+q2	relational	no facts	e	nunchi	ev
+q3	relational	verbatim only	e	nunchi	ev
+q4	relational	untraced	e	nunchi	ev
+EOF
+HOME="$tr_home" CCC_STATE_DIR="$tr_state" NUNCHI_HOME="$tr_home/.nunchi" NUNCHI_BENCH_WIKI_CLI=/nonexistent \
+  NUNCHI_BENCH_QSET="$tr_hooks/bench-qset.tsv" CCC_NODE=test-node TMPDIR="$tr_tmp" \
+  bash "$tr_hooks/bench.sh" > "$TMP/trace.stdout" 2> "$TMP/trace.stderr"
+tr_out="$(find "$tr_home/.nunchi" -maxdepth 1 -name 'bench-*.md' -type f -print -quit)"
+ok "a traced row records the retrieved ids in rank order and the excerpt size (#2885)" \
+  'grep -q "^## q1 .* cited_ids=12 retrieved=12,7,30 verbatim=40 rc=0 status=OK source=nunchi$" "$tr_out"'
+ok "a row that retrieved nothing says so instead of omitting the field (#2885)" \
+  'grep -q "^## q2 .* cited_ids=none retrieved=none verbatim=0 rc=0 status=OK source=none$" "$tr_out"'
+ok "a row without a trace keeps the old header shape (#2885)" \
+  'grep -q "^## q4 .* cited_ids=12 rc=0 status=OK source=nunchi$" "$tr_out"'
+ok "the summary counts traced rows and the ones with nothing to answer from (#2885)" \
+  'grep -q "^- retrieval trace (#2885): 3 positive rows; no peer facts 2, no verbatim excerpt 1, neither 1$" "$tr_out"'
+ok "the trace file is temporary and does not outlive the run (#2885)" \
+  '[ -z "$(find "$tr_tmp" -mindepth 1 -print -quit)" ]'
+ok "a run with no trace at all prints no trace summary line (#2885)" \
+  '! grep -q "retrieval trace" "$out"'
+
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]
