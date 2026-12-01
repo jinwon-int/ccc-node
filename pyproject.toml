@@ -126,25 +126,11 @@ warn_return_any = false
 # so cross-module types are no longer silently Any. The errors that surfaced
 # (239 at a3dcf97e: 238 here in 30 modules, plus bot_approvals' one
 # no-any-return in the list above; 124 in 29 after batch D1 cleared
-# danso_worker, 119 in 28 after D2 cleared bot_voice) are a ratchet baseline:
+# danso_worker, 119 in 28 after D2 cleared bot_voice, 81 in 18 after D3
+# cleared the no-redef fallback imports) are a ratchet baseline:
 # each module disables
 # only the error codes it currently raises, every other check stays on. Drop
 # a code (or a module) once it is clean; never add one.
-[[tool.mypy.overrides]]
-module = [
-  "telegram_bot.core.async_completion_journal",  # 1
-  "telegram_bot.core.deployment_diff",  # 1
-  "telegram_bot.core.family_ops_server",  # 15
-  "telegram_bot.core.family_skills_server",  # 11
-  "telegram_bot.core.incident_find",  # 1
-  "telegram_bot.core.node_status",  # 1
-  "telegram_bot.core.pr_readiness",  # 1
-  "telegram_bot.core.task_status",  # 1
-  "telegram_bot.dependency_bootstrap",  # 2
-  "telegram_bot.memory.journal_core",  # 4
-]
-disable_error_code = ["no-redef"]
-
 [[tool.mypy.overrides]]
 module = [
   "telegram_bot.core.bot",  # 25

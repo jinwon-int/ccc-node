@@ -27,7 +27,7 @@ from typing import TextIO
 if __package__:
     from .termux_native import dependency_lock, ensure_termux_cryptography
 else:
-    from termux_native import dependency_lock, ensure_termux_cryptography
+    from termux_native import dependency_lock, ensure_termux_cryptography  # type: ignore[no-redef]
 
 
 class InstallMode(str, Enum):
