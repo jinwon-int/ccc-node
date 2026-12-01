@@ -11,7 +11,7 @@ this file records the *why* and the measured context.
 | --- | --- | --- |
 | Branch coverage floor | `fail_under = 72` | `bridge/pyproject.toml` `[tool.coverage.report]`, applied to the CI `--cov` run in `bridge-tests` |
 | Cyclomatic complexity | `C901`, `max-complexity = 15` | root `pyproject.toml` ruff config, `python-lint` job |
-| Type checking | all of `bridge/core` (`disallow_untyped_defs` + `check_untyped_defs` + `disallow_incomplete_defs` with no exemptions; `warn_return_any` with a shrinking baseline, #2959) + contract tests + agent-cron schedule/schema/model/repository modules | root `pyproject.toml` `[tool.mypy]`, `python-lint` job |
+| Type checking | all of `bridge/core` (`disallow_untyped_defs` + `check_untyped_defs` + `disallow_incomplete_defs` with no exemptions; `warn_return_any` with a shrinking baseline, #2959; cross-module types checked since #3004, with a per-module error-code baseline) + contract tests + agent-cron schedule/schema/model/repository modules | root `pyproject.toml` `[tool.mypy]`, `python-lint` job |
 
 ## Coverage
 
@@ -152,6 +152,30 @@ modules that still return `Any` from a typed function (145 errors at
 module from that list once it is clean; never add one. As with the stage-1
 baseline, count what is left against a copy of `pyproject.toml` without that
 override.
+
+Until #3004, mypy read `bridge/` as the source root (`mypy_path = "bridge"`), so
+it knew the modules as `core.*`, while the code imports them as
+`telegram_bot.core.*`. With `ignore_missing_imports = true`, all 384 such
+imports in `bridge/core` were silently `Any`: the mixin bases of `TelegramBot`,
+the `bot_ports` Protocols, and every cross-module helper. Most of the 145
+`warn_return_any` errors were this artifact. #3004 points `mypy_path` at
+`.github/pythonpath`, whose tracked `telegram_bot -> ../../bridge` symlink gives
+mypy the same package name the runtime uses, and lists `files` through it. The
+`TYPE_CHECKING` dual imports that worked around the old layout
+(`core/agent_runtime.py`, `contracts/codex_runtime.py`, five tests; three
+other tests only renamed theirs) were
+collapsed to their runtime branch. The errors that surfaced, 239 at `a3dcf97e`,
+are a ratchet baseline. Each of the 30 modules disables only the error codes it
+raises, with the count in a comment next to it, and every other check stays on.
+The largest clusters are:
+- `danso_worker._execute` (110 `union-attr` on 9 lines): one variable holds both
+  event types.
+- 38 `no-redef` from `try/except ImportError` fallback imports in the MCP server
+  modules.
+- 8 `Cannot infer type of lambda` in `bot_delivery`.
+The `warn_return_any` baseline shrank from 45 modules to 22, and `bot_approvals`
+joined it: before the switch, its returns looked clean only because its imports
+were `Any`.
 
 ## Test time and flakiness baseline
 

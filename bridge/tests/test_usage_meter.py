@@ -7,24 +7,15 @@ from pathlib import Path
 import stat
 import tempfile
 import threading
-from typing import TYPE_CHECKING
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-if TYPE_CHECKING:
-    from core.usage import UsageSnapshot
-    from core.usage_meter import (
-        MODE_AUTONOMOUS,
-        MODE_INTERACTIVE,
-        UsageMeter,
-    )
-else:
-    from telegram_bot.core.usage import UsageSnapshot
-    from telegram_bot.core.usage_meter import (
-        MODE_AUTONOMOUS,
-        MODE_INTERACTIVE,
-        UsageMeter,
-    )
+from telegram_bot.core.usage import UsageSnapshot
+from telegram_bot.core.usage_meter import (
+    MODE_AUTONOMOUS,
+    MODE_INTERACTIVE,
+    UsageMeter,
+)
 
 # 2026-07-16 12:00 KST (03:00 UTC).
 FIXED_NOW = 1784170800.0

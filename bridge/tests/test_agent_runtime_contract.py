@@ -11,55 +11,31 @@ from pathlib import Path
 import subprocess
 import sys
 import textwrap
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 import unittest
 
-if TYPE_CHECKING:
-    from core.agent_runtime import (
-        AgentEvent,
-        AgentRuntime,
-        AgentSession,
-        AsyncCompletionCapability,
-        ApprovalDecision,
-        ApprovalHandler,
-        ApprovalRequestEvent,
-        CompletionEvent,
-        DelegatedTaskLifecycleEvent,
-        ErrorEvent,
-        JsonValue,
-        ModelInfo,
-        ReasoningDeltaEvent,
-        ResultEvent,
-        SessionRequest,
-        TextDeltaEvent,
-        ToolCompletedEvent,
-        ToolStartedEvent,
-        deny_approval,
-    )
-    from core.claude_runtime import ClaudeRuntime, _ActiveTurn
-else:
-    from telegram_bot.core.agent_runtime import (
-        AgentEvent,
-        AgentRuntime,
-        AgentSession,
-        AsyncCompletionCapability,
-        ApprovalDecision,
-        ApprovalHandler,
-        ApprovalRequestEvent,
-        CompletionEvent,
-        DelegatedTaskLifecycleEvent,
-        ErrorEvent,
-        JsonValue,
-        ModelInfo,
-        ReasoningDeltaEvent,
-        ResultEvent,
-        SessionRequest,
-        TextDeltaEvent,
-        ToolCompletedEvent,
-        ToolStartedEvent,
-        deny_approval,
-    )
-    from telegram_bot.core.claude_runtime import ClaudeRuntime, _ActiveTurn
+from telegram_bot.core.agent_runtime import (
+    AgentEvent,
+    AgentRuntime,
+    AgentSession,
+    AsyncCompletionCapability,
+    ApprovalDecision,
+    ApprovalHandler,
+    ApprovalRequestEvent,
+    CompletionEvent,
+    DelegatedTaskLifecycleEvent,
+    ErrorEvent,
+    JsonValue,
+    ModelInfo,
+    ReasoningDeltaEvent,
+    ResultEvent,
+    SessionRequest,
+    TextDeltaEvent,
+    ToolCompletedEvent,
+    ToolStartedEvent,
+    deny_approval,
+)
+from telegram_bot.core.claude_runtime import ClaudeRuntime, _ActiveTurn
 
 
 from telegram_bot.core.agent_runtime import (

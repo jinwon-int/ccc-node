@@ -10,47 +10,27 @@ from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
 import time
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 import unittest
 
-if TYPE_CHECKING:
-    from core.agent_runtime import (
-        AgentEvent,
-        AgentRuntime,
-        ApprovalDecision,
-        ApprovalRequestEvent,
-        CompletionEvent,
-        MessageCompletedEvent,
-        ModelInfo,
-        ReasoningDeltaEvent,
-        ResultEvent,
-        SessionRequest,
-        TextDeltaEvent,
-        ToolCompletedEvent,
-        ToolStartedEvent,
-    )
-    from core.codex_app_server import CodexConnectionClosedError, CodexNotification, CodexServerRequest
-    from core.codex_runtime import CodexRuntime, _run_codex_memory_bootstrap
-    from core.usage import SNAPSHOT_TTL_SECONDS, UsageSnapshot
-else:
-    from telegram_bot.core.agent_runtime import (
-        AgentEvent,
-        AgentRuntime,
-        ApprovalDecision,
-        ApprovalRequestEvent,
-        CompletionEvent,
-        MessageCompletedEvent,
-        ModelInfo,
-        ReasoningDeltaEvent,
-        ResultEvent,
-        SessionRequest,
-        TextDeltaEvent,
-        ToolCompletedEvent,
-        ToolStartedEvent,
-    )
-    from telegram_bot.core.codex_app_server import CodexConnectionClosedError, CodexNotification, CodexServerRequest
-    from telegram_bot.core.codex_runtime import CodexRuntime, _run_codex_memory_bootstrap
-    from telegram_bot.core.usage import SNAPSHOT_TTL_SECONDS, UsageSnapshot
+from telegram_bot.core.agent_runtime import (
+    AgentEvent,
+    AgentRuntime,
+    ApprovalDecision,
+    ApprovalRequestEvent,
+    CompletionEvent,
+    MessageCompletedEvent,
+    ModelInfo,
+    ReasoningDeltaEvent,
+    ResultEvent,
+    SessionRequest,
+    TextDeltaEvent,
+    ToolCompletedEvent,
+    ToolStartedEvent,
+)
+from telegram_bot.core.codex_app_server import CodexConnectionClosedError, CodexNotification, CodexServerRequest
+from telegram_bot.core.codex_runtime import CodexRuntime, _run_codex_memory_bootstrap
+from telegram_bot.core.usage import SNAPSHOT_TTL_SECONDS, UsageSnapshot
 
 
 async def next_event(stream: AsyncIterator[AgentEvent]) -> AgentEvent:
