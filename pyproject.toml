@@ -76,16 +76,71 @@ files = [
 # #2959: bridge/core must annotate every function (disallow_untyped_defs).
 # The stage-1 ratchet baseline (a second override exempting the modules that
 # still carried unannotated functions) emptied in stage 2, batch 6 and was
-# removed. Do not reintroduce a per-module exemption: annotate the function.
+# removed. Do not reintroduce a per-module exemption for it: annotate the function.
 # Stage 3 (both clean when enabled): check_untyped_defs still type-checks the
 # body of a def whose no-untyped-def error is silenced with a type: ignore
 # (mypy otherwise skips it with only an annotation-unchecked note).
 # disallow_incomplete_defs is implied by disallow_untyped_defs today; it keeps
 # partial signatures rejected if that flag is ever relaxed for a submodule.
-# warn_return_any is not on yet (145 errors in 45 files at 48760ce3).
+# warn_return_any is on for core.* with its own ratchet baseline below.
 [[tool.mypy.overrides]]
 module = ["core.*"]
 disallow_untyped_defs = true
 check_untyped_defs = true
 disallow_incomplete_defs = true
+warn_return_any = true
+
+# #2959 stage 3, part 2: warn_return_any ratchet baseline. These modules still
+# return Any from a typed function (145 errors at a26f37c1). Remove a module
+# once it is clean, and never add one: a new or already-clean core module is
+# enforced.
+[[tool.mypy.overrides]]
+module = [
+  "core.bot",
+  "core.bot_access",
+  "core.bot_commands",
+  "core.bot_danso_recovery",
+  "core.bot_delivery",
+  "core.bot_followup_queue",
+  "core.bot_lifecycle",
+  "core.bot_status",
+  "core.bot_voice",
+  "core.bot_wait_status",
+  "core.claude_audience_sidecar",
+  "core.claude_runtime",
+  "core.continuation",
+  "core.continuation_monitor",
+  "core.curated_memory",
+  "core.danso_recovery",
+  "core.danso_runtime",
+  "core.external_wait",
+  "core.external_wait_cli",
+  "core.external_wait_monitor",
+  "core.external_wait_status",
+  "core.family_ops_server",
+  "core.family_skills_server",
+  "core.grok_protocol",
+  "core.hande.attachments",
+  "core.hande.bot",
+  "core.matrix.bot",
+  "core.matrix.media",
+  "core.matrix.state",
+  "core.matrix.transport",
+  "core.matrix.voice",
+  "core.memory_distill",
+  "core.piri_rpc",
+  "core.piri_runtime",
+  "core.project_chat",
+  "core.project_chat_history",
+  "core.project_chat_process",
+  "core.project_chat_state",
+  "core.project_chat_types",
+  "core.skill_advice",
+  "core.skill_command",
+  "core.span_ledger",
+  "core.streaming",
+  "core.telegram_rich_text",
+  "core.tool_policy",
+]
+warn_return_any = false
 
