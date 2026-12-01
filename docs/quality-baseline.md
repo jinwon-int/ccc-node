@@ -176,6 +176,15 @@ The largest clusters are:
 The `warn_return_any` baseline shrank from 45 modules to 22, and `bot_approvals`
 joined it: before the switch, its returns looked clean only because its imports
 were `Any`.
+Batch D1 cleared `danso_worker` (114 errors), leaving 124 in 29 modules.
+- 110 `union-attr` and 2 `assignment` errors came from `_execute`, which reused
+  one variable for both the tool-event and the progress-record queue results.
+  The progress branch now has its own `progress` variable, and `last_progress`
+  is typed `TaskProgressEvent | None`.
+- The other 2 were in `_task_progress`. It now passes the four validated
+  counters explicitly instead of `**values`, and casts the already-validated
+  `state` to a `_TaskProgressState` Literal. `TASK_PROGRESS_STATES` is built
+  from that Literal, so the two cannot drift.
 
 ## Test time and flakiness baseline
 
