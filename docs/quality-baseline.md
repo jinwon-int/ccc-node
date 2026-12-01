@@ -152,6 +152,13 @@ modules that still return `Any` from a typed function (145 errors at
 module from that list once it is clean; never add one. As with the stage-1
 baseline, count what is left against a copy of `pyproject.toml` without that
 override.
+Batch A1 removed `bot_voice`, `bot` and `bot_access` (37 errors), leaving 42
+modules and 108 errors. 24 of the 37 came from `telegram_bot.core.*` imports,
+which mypy resolves to `Any` because it reads `bridge/` as the source root
+(#3004). Importing `media`, `paths` and `tool_policy` under their root names
+behind `TYPE_CHECKING` (the `agent_runtime` pattern) typed them and surfaced no
+further errors. The other 13 bind a `getattr`/session-dict/port value to a
+typed local before returning it.
 
 ## Test time and flakiness baseline
 

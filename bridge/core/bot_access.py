@@ -3,13 +3,19 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path as FilePath
-from typing import Any, Callable, Iterable, List, Optional, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Iterable, List, Optional, Protocol
 
 from claude_agent_sdk.types import PermissionResultAllow, PermissionResultDeny
 from telegram import Update
 
-from telegram_bot.core import paths as path_scope
-from telegram_bot.core import tool_policy
+if TYPE_CHECKING:
+    # mypy resolves bridge/ as the source root (#2959): import the real modules
+    # under their root names so these helpers are typed instead of Any.
+    from core import paths as path_scope
+    from core import tool_policy
+else:
+    from telegram_bot.core import paths as path_scope
+    from telegram_bot.core import tool_policy
 from telegram_bot.core.bot_ports import (
     AccessControlConfigPort,
     RuntimeDataConfigPort,
@@ -208,7 +214,7 @@ class BotAccessMixin:
                 return False
             expected["bash_approved_digest"] = approval_digest
             remove_fields.add("bash_approved_digest")
-        consumed = await self._session_manager.patch_session_if(
+        consumed: bool = await self._session_manager.patch_session_if(
             session_key,
             expected=expected,
             updates={flag: False},

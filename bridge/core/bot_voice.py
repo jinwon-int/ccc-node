@@ -5,7 +5,7 @@ import os
 import platform
 import time
 from pathlib import Path as FilePath
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple
 
 from telegram import (
     Chat,
@@ -19,7 +19,12 @@ from telegram.ext import (
     Application,
     ContextTypes,
 )
-from telegram_bot.core import media
+if TYPE_CHECKING:
+    # mypy resolves bridge/ as the source root (#2959): import the real module
+    # under its root name so media helpers are typed instead of Any.
+    from core import media
+else:
+    from telegram_bot.core import media
 from telegram_bot.core.bot_shared import build_reply_context_prefix
 from telegram_bot.core.bot_ports import (
     EnqueueUserTaskFn,
@@ -144,10 +149,11 @@ class BotVoiceMixin:
     async def _cleanup_stale_audio_files(
         self, audio_dir: FilePath, max_age_seconds: int
     ) -> int:
-        return await self._audio_processor.cleanup_stale_audio_files(
+        removed: int = await self._audio_processor.cleanup_stale_audio_files(
             audio_dir=audio_dir,
             max_age_seconds=max_age_seconds,
         )
+        return removed
 
     @staticmethod
     def _resolve_voice_extension(mime_type: Optional[str]) -> str:
@@ -498,7 +504,8 @@ class BotVoiceMixin:
 
     async def _get_document_file(self, document: Any) -> File:
         app = self._require_application()
-        return await app.bot.get_file(document.file_id)
+        telegram_file: File = await app.bot.get_file(document.file_id)
+        return telegram_file
 
     async def _download_document_file(
         self, telegram_file: Any, destination: media.BoundedDocumentWriter
@@ -764,7 +771,7 @@ class BotVoiceMixin:
 
         converted_path = source_path.with_suffix(".mp3")
         cleanup_paths.append(converted_path)
-        converted = await self._audio_processor.convert_audio(
+        converted: FilePath = await self._audio_processor.convert_audio(
             source_path, converted_path
         )
         return converted

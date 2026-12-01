@@ -96,15 +96,12 @@ warn_return_any = true
 # enforced.
 [[tool.mypy.overrides]]
 module = [
-  "core.bot",
-  "core.bot_access",
   "core.bot_commands",
   "core.bot_danso_recovery",
   "core.bot_delivery",
   "core.bot_followup_queue",
   "core.bot_lifecycle",
   "core.bot_status",
-  "core.bot_voice",
   "core.bot_wait_status",
   "core.claude_audience_sidecar",
   "core.claude_runtime",
