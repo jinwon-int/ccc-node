@@ -1027,13 +1027,21 @@ def _fleet(value: str) -> list:
 
 
 def _summary(snapshot: dict, result: dict) -> str:
-    issues = [i for i in snapshot["items"] if i.get("kind") == "issue"]
+    """One result line for the result file, journal and notice.
+
+    Classifies exactly as the page does (``_classified_issues`` with the
+    generation time), so 「표식 갱신 필요」 items are counted as such and not as
+    날짜 대기/기한 지남 (#3025: the line once said 날짜 대기 81 · 기한 지남 1
+    while the page said 78 · 0 with 4 to refresh).
+    """
     gen = _kst(snapshot["generated_at"])
     today = gen.date() if gen else date.today()
-    c = Counter(classify(i, today) for i in issues)
+    issues = _classified_issues(snapshot, today, gen) if gen else [
+        {**i, "_bucket": classify(i, today)} for i in snapshot.get("items") or [] if i.get("kind") == "issue"]
+    c = Counter(i["_bucket"] for i in issues)
     state = "갱신" if result.get("changed") else "변경 없음"
     return (f"현황판 {state}: 열린 이슈 {len(issues)} · 오너 차례 {c.get('owner', 0)} · 날짜 대기 {c.get('date', 0)} · "
-            f"기한 지남 {c.get('overdue', 0)} · 분류 안 됨 {c.get('unclassified', 0)}")
+            f"표식 갱신 필요 {c.get('refresh', 0)} · 기한 지남 {c.get('overdue', 0)} · 분류 안 됨 {c.get('unclassified', 0)}")
 
 
 def _cmd_schedules(args: argparse.Namespace) -> int:

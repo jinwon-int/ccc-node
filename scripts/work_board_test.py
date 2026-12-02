@@ -296,6 +296,37 @@ def test_result_after_due_needs_a_fleet_comment_after_the_due_time(tmp_path):
     assert "## 표식 갱신 필요 (0건)" in board.render(legacy, "DOC-77")  # snapshots from before the field
 
 
+def test_result_line_counts_like_the_page_summary(tmp_path):
+    # #3025: the result line (result file, journal, notice) once classified without the
+    # generation time, so refresh items were counted as 날짜 대기/기한 지남 and the line
+    # disagreed with the page. Same fixture as above: 2 refresh, 3 date, 1 overdue, 1 owner.
+    issues = {"alpha-repo": [
+        _dated(1, "2026-11-27T03:43:20Z", "2026-11-28T09:00", [("2026-11-28T00:00:31Z", "seoseo-ai", "## result 12/12")]),
+        _dated(2, "2026-11-27T03:43:20Z", "2026-11-28T09:00", [("2026-11-27T05:00:00Z", "jinon86", "note")]),
+        _dated(3, "2026-11-27T03:43:20Z", "2026-11-28T09:00", [("2026-11-28T01:00:00Z", "stranger", "me too")]),
+        _dated(4, "2026-11-27T03:43:20Z", "2026-11-30T11:30", [("2026-11-28T02:00:00Z", "jinon86", "x")]),
+        _dated(5, "2026-11-27T03:43:20Z", "2026-11-28T09:00", [("2026-11-28T00:01:00Z", "seoseo-ai",
+               m(waiting="owner", next_text="close?") + "\n## result")]),
+        _dated(6, "2026-11-20T00:00:00Z", "2026-11-25", [("2026-11-25T01:00:00Z", "jinon86", "done")]),
+        _dated(7, "2026-11-20T00:00:00Z", "2026-11-25", [("2026-11-24T12:00:00Z", "jinon86", "eve")]),
+    ]}
+    from datetime import datetime, timezone
+    snap = board.collect(ORG, str(fake_gh(tmp_path, issues, {})), now=datetime(2026, 11, 28, 20, 30, tzinfo=timezone.utc))
+    page = board.render(snap, "DOC-77")
+
+    def page_count(label):
+        found = re.search(rf"^\| {re.escape(label)} \| (\d+) \|$", page, re.M)
+        assert found, label
+        return int(found[1])
+
+    line = board._summary(snap, {"changed": True})
+    assert line == (f"현황판 갱신: 열린 이슈 7 · 오너 차례 {page_count('오너 차례')} · 날짜 대기 {page_count('날짜 대기')} · "
+                    f"표식 갱신 필요 {page_count('표식 갱신 필요')} · 기한 지남 {page_count('기한 지남')} · "
+                    f"분류 안 됨 {page_count('분류 안 됨')}"), line
+    assert (page_count("날짜 대기"), page_count("표식 갱신 필요"), page_count("기한 지남")) == (3, 2, 1)
+    assert board._summary(snap, {"changed": False}).startswith("현황판 변경 없음: ")
+
+
 def test_standing_label_and_outside_issues_leave_unclassified(tmp_path):
     issues = {"alpha-repo": [
         issue(1, labels=("board:standing",), comments=[("2026-11-27T23:10:00Z", "jinon86", "### daily report")]),
@@ -401,9 +432,10 @@ def test_run_cli_writes_result_line_and_holds_lock(tmp_path):
     assert out.returncode == 0, out.stdout + out.stderr
     line = result.read_text(encoding="utf-8")
     # `run` reads the real clock, so issue 2 (due 2026-11-29T20:00) moves from 날짜 대기
-    # to 기한 지남 as days pass; their sum and the other counts do not.
-    m = re.match(r"현황판 갱신: 열린 이슈 8 · 오너 차례 1 · 날짜 대기 (\d+) · 기한 지남 (\d+) · 분류 안 됨 2\n", line)
-    assert m and int(m[1]) + int(m[2]) == 2 and int(m[2]) >= 1, line
+    # to 기한 지남 (or 표식 갱신 필요) as days pass; their sum and the other counts do not.
+    m = re.match(r"현황판 갱신: 열린 이슈 8 · 오너 차례 1 · 날짜 대기 (\d+) · 표식 갱신 필요 (\d+) · "
+                 r"기한 지남 (\d+) · 분류 안 됨 2\n", line)
+    assert m and int(m[1]) + int(m[2]) + int(m[3]) == 2 and int(m[2]) + int(m[3]) >= 1, line
     assert BODY not in out.stdout + line
     import fcntl
     with open(tmp_path / "state" / "work-board.lock", "w") as fh:

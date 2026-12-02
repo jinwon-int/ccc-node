@@ -94,7 +94,10 @@ scripts/install-work-board-timer.sh --uninstall --apply    # removes them (page 
 The unit needs the account's HOME: the `gh` login that can read the
 organisation and the `wiki-agent` PR worktree. Each run writes one result line
 to `<state>/ccc-work-board.result`; with the detached-job notifier installed, a
-success goes to the morning digest and a failure is sent at once. A run that
+success goes to the morning digest and a failure is sent at once. The line
+counts buckets exactly as the page does (with the generation time, so
+「표식 갱신 필요」 is its own count, #3025):
+`현황판 갱신: 열린 이슈 N · 오너 차례 N · 날짜 대기 N · 표식 갱신 필요 N · 기한 지남 N · 분류 안 됨 N`. A run that
 finds another run holding `<state>/work-board.lock` exits 1.
 
 ## Not covered
