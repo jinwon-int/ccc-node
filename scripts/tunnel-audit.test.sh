@@ -107,7 +107,7 @@ ok "cloudflared classified" 'jq -e ".units[] | select(.unit == \"cloudflared.ser
 ok "ssh -R classified as reverse, -L as forward" 'jq -e "[.units[] | select(.kind == \"ssh-reverse\")] | length == 1" <<<"$out" >/dev/null && jq -e "[.units[] | select(.kind == \"ssh-forward\")] | length == 1" <<<"$out" >/dev/null'
 ok "ngrok classified as public tunnel" 'jq -e ".units[] | select(.unit == \"ngrok-web.service\") | .kind == \"public-tunnel\" and .active == \"failed\"" <<<"$out" >/dev/null'
 ok "token argument masked in exec shape" '! grep -q "SECRETVALUE123" <<<"$out" && grep -q "authtoken <masked>" <<<"$out"'
-ok "token-file path masked too" 'jq -r ".units[] | select(.kind == \"cloudflared\") | .exec_start" <<<"$out" | grep -q -- "--token-file <masked>"'
+ok "token-file path masked too" 'jq -r ".units[] | select(.kind == \"cloudflared\") | .exec_start" <<<"$out" | qgrep -- "--token-file <masked>"'
 ok "removed-unit residue listed" 'jq -e "(.residue | length) == 1 and (.residue[0].file | test(\"removed-20260626\"))" <<<"$out" >/dev/null'
 ok "crontab tunnel line found, unrelated line skipped, cron token masked" '[ "$(jq "[.cron[] | select(.source == \"crontab\")] | length" <<<"$out")" = 1 ] && ! grep -q "abc123" <<<"$out"'
 ok "cron.d autossh -L line found, comment skipped" 'jq -e ".cron[] | select(.source == \"cron.d/hub\") | .line | test(\"autossh\")" <<<"$out" >/dev/null && [ "$(jq ".cron | length" <<<"$out")" = 2 ]'
@@ -166,7 +166,7 @@ esac
 EOF
 out="$(bash "$AUDIT" 2>/dev/null)"
 ok "exposure summary counts" 'jq -e ".exposure == {cloudflared_units:1, reverse_ssh_units:1, public_tunnel_units:1, public_listeners:3, funnel_configured:false, residue_files:1, firewall_default_deny:true}" <<<"$out" >/dev/null'
-ok "ufw active: default incoming + 3 normalised rules (comments stripped, whitespace collapsed)" 'jq -e ".firewall.ufw | .status == \"active\" and .default_incoming == \"deny\" and (.rules | length == 3) and (.rules | index([\"8123/tcp ALLOW IN 192.168.55.0/24\"]) != null) and (.rules_hash | length == 64)" <<<"$out" >/dev/null && ! jq -r ".firewall.ufw.rules[]" <<<"$out" | grep -q "home-assistant-lan"'
+ok "ufw active: default incoming + 3 normalised rules (comments stripped, whitespace collapsed)" 'jq -e ".firewall.ufw | .status == \"active\" and .default_incoming == \"deny\" and (.rules | length == 3) and (.rules | index([\"8123/tcp ALLOW IN 192.168.55.0/24\"]) != null) and (.rules_hash | length == 64)" <<<"$out" >/dev/null && ! jq -r ".firewall.ufw.rules[]" <<<"$out" | qgrep "home-assistant-lan"'
 # Pinned pre-#1536 output for the static-only fixture: the ufw block must stay
 # byte-identical (no dynamic_rules key, same sha256 of the sorted rules) so the
 # baselines accepted before #1536 keep comparing OK on nodes without bans.
@@ -211,10 +211,10 @@ Anywhere                   REJECT IN   198.51.100.9               # FAIL2BAN-rec
 UFW
 EOF
 out="$(bash "$AUDIT" 2>/dev/null)"
-ok "fail2ban bans leave rules and rules_hash identical to the static-only fixture" '[ "$(jq -r ".firewall.ufw.rules_hash" <<<"$out")" = "$h0" ] && jq -e ".firewall.ufw.rules | length == 3" <<<"$out" >/dev/null && ! jq -r ".firewall.ufw.rules[]" <<<"$out" | grep -q REJECT'
+ok "fail2ban bans leave rules and rules_hash identical to the static-only fixture" '[ "$(jq -r ".firewall.ufw.rules_hash" <<<"$out")" = "$h0" ] && jq -e ".firewall.ufw.rules | length == 3" <<<"$out" >/dev/null && ! jq -r ".firewall.ufw.rules[]" <<<"$out" | qgrep REJECT'
 ok "fail2ban bans are listed under dynamic_rules (sorted, comment stripped)" 'jq -e ".firewall.ufw.dynamic_rules == [\"Anywhere REJECT IN 198.51.100.9\", \"Anywhere REJECT IN 203.0.113.7\"]" <<<"$out" >/dev/null'
-ok "markdown ufw line carries the dynamic count only when bans exist" 'bash "$AUDIT" --markdown 2>/dev/null | grep -q "^- ufw: active · default incoming deny · 3 rules · hash a9e09f43 · dynamic 2 (fail2ban, excluded from hash)$"'
-ok "markdown lists dynamic rules separately" 'bash "$AUDIT" --markdown 2>/dev/null | grep -q "^- ufw (dynamic): \`Anywhere REJECT IN 203.0.113.7\`$"'
+ok "markdown ufw line carries the dynamic count only when bans exist" 'bash "$AUDIT" --markdown 2>/dev/null | qgrep "^- ufw: active · default incoming deny · 3 rules · hash a9e09f43 · dynamic 2 (fail2ban, excluded from hash)$"'
+ok "markdown lists dynamic rules separately" 'bash "$AUDIT" --markdown 2>/dev/null | qgrep "^- ufw (dynamic): \`Anywhere REJECT IN 203.0.113.7\`$"'
 write_exec_stub "$TMP/bin/ufw" <<'EOF'
 cat <<'UFW'
 Status: active

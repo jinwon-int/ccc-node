@@ -118,7 +118,7 @@ id1="$(seed dungae "사용자는 병렬 실행을 선호한다" "$OLD" 1 1 d1)"
 out="$(run_batch NUNCHI_JUDGE_APPLY=1)"
 ok "lonely flagged fact cleared deterministically (no judge call needed)" '[ "$(review_of "$id1")" = 0 ]'
 ok "stdout carries the scope tag (unset outside fan-out)" \
-  'printf "%s" "$out" | grep -q "^judge-batch (APPLY) \[unset\]:"'
+  'printf "%s" "$out" | qgrep "^judge-batch (APPLY) \[unset\]:"'
 ok "audit recorded the deterministic class" 'grep -q "\"class\": \"deterministic-clear\"" "$NUNCHI_HOME/judge-audit.jsonl"'
 ok "apply created a pre-mutation backup" 'ls "$NUNCHI_HOME"/backup/facts-prejudge-*.db >/dev/null 2>&1'
 
@@ -164,14 +164,14 @@ ok "fresh flagged fact untouched" '[ "$(review_of "$id6")" = 1 ]'
 id7="$(seed dungae "드라이런 대상" "$OLD" 1 1 d7)"
 out="$(run_batch)"
 ok "dry-run leaves every flag in place" '[ "$(review_of "$id7")" = 1 ]'
-ok "dry-run audit marks applied=false" 'tail -1 "$NUNCHI_HOME/judge-audit.jsonl" | grep -q "\"applied\": false"'
+ok "dry-run audit marks applied=false" 'tail -1 "$NUNCHI_HOME/judge-audit.jsonl" | qgrep "\"applied\": false"'
 
 # ---- 6. CAP: at most N items per run (fresh DB so the queue is exact) ------
 reset_db
 for i in $(seq 1 12); do seed "node$i" "캡 테스트 항목 $i" "$OLD" 1 1 "cap$i" >/dev/null; done
 out="$(run_batch NUNCHI_JUDGE_APPLY=1 NUNCHI_JUDGE_CAP=10)"
 ok "CAP 10 enforced across a 12-item queue" '[ "$(flagged_count)" = 2 ]'
-ok "CAP processes oldest first" 'grep -c "deterministic-clear" "$NUNCHI_HOME/judge-audit.jsonl" | grep -q "^10$"'
+ok "CAP processes oldest first" 'grep -c "deterministic-clear" "$NUNCHI_HOME/judge-audit.jsonl" | qgrep "^10$"'
 
 # ---- 7. flock: a held lock skips the whole run ------------------------------
 reset_db
@@ -243,9 +243,9 @@ ok "report header names the scope that wrote it (fan-out overwrite)" \
   'grep -q "^- scope: shared " "$CCC_STATE_DIR/nunchi-review-report.md"'
 ok "report header carries triaged/held counters" \
   'grep -q "^- triaged: 0 .* held: 0" "$CCC_STATE_DIR/nunchi-review-report.md"'
-ok "stdout tags the shared scope" 'printf "%s" "$out" | grep -q "judge-batch (dry-run) \[shared\]:"'
+ok "stdout tags the shared scope" 'printf "%s" "$out" | qgrep "judge-batch (dry-run) \[shared\]:"'
 ok "stdout tags the private scope" \
-  'printf "%s" "$out" | grep -q "judge-batch (dry-run) \[private-0123456789abcdef0123456789abcdef\]:"'
+  'printf "%s" "$out" | qgrep "judge-batch (dry-run) \[private-0123456789abcdef0123456789abcdef\]:"'
 
 # ---- 8. G5: a reasonless decision is never deterministic-cleared (#1264) ---
 # The deterministic pass clears anything without a live >=0.6 sibling — that
@@ -285,7 +285,7 @@ idh1="$(seed_kind dungae context "브리지 포트는 8791 이며 루프백에�
 idh2="$(seed_kind dungae preference "사용자는 번호형 선택지를 선호한다" "$OLD" 1 1 hol-ok-2 "")"
 out="$(NUNCHI_JUDGE_APPLY=1 NUNCHI_JUDGE_CAP=3 run_batch 2>&1)"
 ok "items behind the g5 head are reached despite CAP=3" '[ "$(review_of "$idh1")" = 0 ] && [ "$(review_of "$idh2")" = 0 ]'
-ok "run line states the deferred g5 count" 'printf "%s" "$out" | grep -q "3 g5-deferred"'
+ok "run line states the deferred g5 count" 'printf "%s" "$out" | qgrep "3 g5-deferred"'
 ok "g5 items still stay flagged for the owner" '[ "$(flagged_count)" = 3 ]'
 
 # ---- 10. G3 batch pool mirrors ingest: cross-session siblings (#1255) ------
@@ -335,7 +335,7 @@ ok "g3-duplicate is audited once as an aggregate with a merge proposal" \
   'grep -q "\"class\": \"g3-duplicate-backlog\"" "$NUNCHI_HOME/judge-audit.jsonl" && grep -q "nunchi.py merge $idd2 --into $idd1" "$NUNCHI_HOME/judge-audit.jsonl"'
 ok "report lists the merge command (newer folds into older)" \
   'grep -q "nunchi.py merge $idd2 --into $idd1" "$CCC_STATE_DIR/nunchi-review-report.md"'
-ok "run line states the g3-duplicate count" 'printf "%s" "$out" | grep -q "1 g3-duplicate"'
+ok "run line states the g3-duplicate count" 'printf "%s" "$out" | qgrep "1 g3-duplicate"'
 ok "partial-overlap pair still goes to the judge and clears" '[ "$(review_of "$idp2")" = 0 ]'
 # threshold 1.0 disables the class: the identical pair is judged like before
 reset_db
@@ -383,7 +383,7 @@ ok "high-overlap pair without containment is judged, not proposed" \
   '[ "$(review_of "$idn2")" = 0 ] && ! grep -q "merge $idn2 " "$CCC_STATE_DIR/nunchi-review-report.md" && ! grep -q "merge $idn1 " "$CCC_STATE_DIR/nunchi-review-report.md"'
 ok "mutual identical rows yield exactly one proposal" \
   '[ "$(grep -c "nunchi.py merge $idm2 --into $idm1" "$CCC_STATE_DIR/nunchi-review-report.md")" = 1 ] && ! grep -q "merge $idm1 " "$CCC_STATE_DIR/nunchi-review-report.md"'
-ok "run line counts the deduplicated proposals" 'printf "%s" "$out" | grep -q "3 g3-duplicate"'
+ok "run line counts the deduplicated proposals" 'printf "%s" "$out" | qgrep "3 g3-duplicate"'
 
 # ---- 11. Codex adapter: isolated strict-output fallback (#1278) ------------
 reset_db
@@ -867,7 +867,7 @@ rc=$?
 ok "gate fixture ran (threshold 0.9 parsed from the environment)" '[ "$rc" = 0 ]'
 [ "$rc" = 0 ] || printf '%s\n' "$gate_out"
 ok "confidence 0.5 clear under a 0.9 gate is not applied" '[ "$(review_of "$idg_low")" = 1 ]'
-ok "gated clear is reclassified low-confidence" 'printf "%s" "$gate_out" | grep -q "\"held\": \[$idg_low\]"'
+ok "gated clear is reclassified low-confidence" 'printf "%s" "$gate_out" | qgrep "\"held\": \[$idg_low\]"'
 ok "confidence 0.95 clear passes the same gate" '[ "$(review_of "$idg_high")" = 0 ]'
 # THE regression guard: haiku/codex return no confidence at all. If a missing
 # confidence were treated as 0.0, setting any threshold would silently stop
@@ -1186,7 +1186,7 @@ ok "#2910 does not write review flags or text" \
   '[ "$(review_of "$mpb2")" = 1 ] && [ "$(review_of "$mpa2")" = 1 ] && [ "$(review_of "$mpa1")" = 0 ] && [ "$(col_of "$mpb2" fact)" = "롤백은 태그 기준으로 수행한다 그리고 로그를 남긴다" ]'
 ok "#2910 backs the store up before folding" '[ "$(find "$NUNCHI_HOME/backup" -name "facts-prejudge-*.db" | wc -l)" = 2 ]'
 ok "#2910 audit row is body-free and records the pairs" \
-  'grep -q "\"class\": \"g3-duplicate-merge\"" "$NUNCHI_HOME/judge-audit.jsonl" && grep -q "\[$mpb1, $mpb2\]" "$NUNCHI_HOME/judge-audit.jsonl" && ! grep "g3-duplicate-merge" "$NUNCHI_HOME/judge-audit.jsonl" | grep -q "스모크\|롤백"'
+  'grep -q "\"class\": \"g3-duplicate-merge\"" "$NUNCHI_HOME/judge-audit.jsonl" && grep -q "\[$mpb1, $mpb2\]" "$NUNCHI_HOME/judge-audit.jsonl" && ! grep "g3-duplicate-merge" "$NUNCHI_HOME/judge-audit.jsonl" | qgrep "스모크\|롤백"'
 out="$(mp --apply 2>&1)"
 ok "#2910 a second run finds nothing to fold" 'grep -q "to_merge=0" <<<"$out" && grep -q "merged=0" <<<"$out"'
 run_batch NUNCHI_JUDGE_APPLY=1 NUNCHI_G3_DUP_THRESHOLD=0.85 >/dev/null

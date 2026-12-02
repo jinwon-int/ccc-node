@@ -30,11 +30,11 @@ ok "file under the cap is left in place" '[ -f "$D/a.log" ] && [ ! -e "$D/a.log.
 export CCC_LOG_ROTATE_GZIP=0
 D="$TMP/gens"; mkdir -p "$D"
 fill "$D/a.log" 2000 gen1; ccc_rotate_log_if_large "$D/a.log" 1000 2
-ok "over-cap live file moves to .1" '[ ! -e "$D/a.log" ] && head -n1 "$D/a.log.1" | grep -qx gen1'
+ok "over-cap live file moves to .1" '[ ! -e "$D/a.log" ] && head -n1 "$D/a.log.1" | qgrep -x gen1'
 fill "$D/a.log" 2000 gen2; ccc_rotate_log_if_large "$D/a.log" 1000 2
 fill "$D/a.log" 2000 gen3; ccc_rotate_log_if_large "$D/a.log" 1000 2
-ok "newest rotated generation is .1" 'head -n1 "$D/a.log.1" | grep -qx gen3'
-ok "previous generation shifts to .2" 'head -n1 "$D/a.log.2" | grep -qx gen2'
+ok "newest rotated generation is .1" 'head -n1 "$D/a.log.1" | qgrep -x gen3'
+ok "previous generation shifts to .2" 'head -n1 "$D/a.log.2" | qgrep -x gen2'
 ok "generations beyond keep are dropped" '[ ! -e "$D/a.log.3" ] && ! grep -rqx gen1 "$D"'
 ok "no staging leftovers" '[ -z "$(find "$D" -name "*.rotating.*")" ]'
 ok "rotated generation is owner-only" '[ "$(stat -c %a "$D/a.log.1" 2>/dev/null || stat -f %Lp "$D/a.log.1")" = 600 ]'
@@ -46,16 +46,16 @@ if command -v gzip >/dev/null 2>&1; then
   export CCC_LOG_ROTATE_GZIP=1 CCC_LOG_ROTATE_GZIP_SYNC=1
   D="$TMP/gz"; mkdir -p "$D"
   fill "$D/a.log" 5000 gz1; ccc_rotate_log_if_large "$D/a.log" 1000 2
-  ok "rotated generation is gzip-compressed" '[ -f "$D/a.log.1.gz" ] && [ ! -e "$D/a.log.1" ] && gzip -dc "$D/a.log.1.gz" | head -n1 | grep -qx gz1'
+  ok "rotated generation is gzip-compressed" '[ -f "$D/a.log.1.gz" ] && [ ! -e "$D/a.log.1" ] && gzip -dc "$D/a.log.1.gz" | head -n1 | qgrep -x gz1'
   fill "$D/a.log" 5000 gz2; ccc_rotate_log_if_large "$D/a.log" 1000 2
   fill "$D/a.log" 5000 gz3; ccc_rotate_log_if_large "$D/a.log" 1000 2
   ok "compressed generations shift and cap at keep" \
-    'gzip -dc "$D/a.log.1.gz" | head -n1 | grep -qx gz3 && gzip -dc "$D/a.log.2.gz" | head -n1 | grep -qx gz2 && [ ! -e "$D/a.log.3.gz" ]'
+    'gzip -dc "$D/a.log.1.gz" | head -n1 | qgrep -x gz3 && gzip -dc "$D/a.log.2.gz" | head -n1 | qgrep -x gz2 && [ ! -e "$D/a.log.3.gz" ]'
   # A mixed leftover (.1 uncompressed from a gzip-less run) still shifts.
   D="$TMP/mixed"; mkdir -p "$D"
   fill "$D/a.log.1" 10 old-plain
   fill "$D/a.log" 5000 new; ccc_rotate_log_if_large "$D/a.log" 1000 2
-  ok "uncompressed leftover generation shifts to .2" 'head -n1 "$D/a.log.2" | grep -qx old-plain && [ -f "$D/a.log.1.gz" ]'
+  ok "uncompressed leftover generation shifts to .2" 'head -n1 "$D/a.log.2" | qgrep -x old-plain && [ -f "$D/a.log.1.gz" ]'
   unset CCC_LOG_ROTATE_GZIP_SYNC
   export CCC_LOG_ROTATE_GZIP=0
 fi
@@ -76,14 +76,14 @@ fill "$S/distill.log" 3000 legacy
 CCC_STATE_DIR="$S" CCC_DISTILL_LOG_MAX_BYTES=1000 CCC_DISTILL_LOG_KEEP=2 \
   bash "$HOOKS/distill.sh" sessionend </dev/null >/dev/null 2>&1
 ok "distill.sh rotates an oversized distill.log before appending" \
-  'head -n1 "$S/distill.log.1" | grep -qx legacy && [ "$(size_of "$S/distill.log")" -lt 1000 ] && grep -q "skipped reason=disabled" "$S/distill.log"'
+  'head -n1 "$S/distill.log.1" | qgrep -x legacy && [ "$(size_of "$S/distill.log")" -lt 1000 ] && grep -q "skipped reason=disabled" "$S/distill.log"'
 
 S="$TMP/state-drain"; mkdir -p "$S"
 fill "$S/distill.log" 3000 legacy-drain
 CCC_STATE_DIR="$S" CCC_DISTILL_LOG_MAX_BYTES=1000 \
   bash "$HOOKS/distill/pending-drain.sh" </dev/null >/dev/null 2>&1
 ok "pending-drain.sh rotates an oversized distill.log" \
-  'head -n1 "$S/distill.log.1" | grep -qx legacy-drain && [ ! -e "$S/distill.log" ]'
+  'head -n1 "$S/distill.log.1" | qgrep -x legacy-drain && [ ! -e "$S/distill.log" ]'
 
 S="$TMP/state-small"; mkdir -p "$S"
 fill "$S/distill.log" 10 small

@@ -169,7 +169,7 @@ ok "external author: enforce exits 16" '[ "$rc" = 16 ]'
 ok "external author: HEAD not moved" '[ "$(head_sha)" = "$before" ]'
 ok "external author: working tree clean, setup.sh not run" '[ -z "$(git -C "$REPO" status --porcelain)" ] && [ "$(setup_runs)" = "$setups" ]'
 ok "external author: owner notified with login + sha12 + approved file" \
-  'spool_text | grep -q "외부 작성자.*evil-contrib ${ext_sha:0:12}.*$APPROVED.*stalled-external-author"'
+  'spool_text | qgrep "외부 작성자.*evil-contrib ${ext_sha:0:12}.*$APPROVED.*stalled-external-author"'
 ok "external author: abort logged" 'grep -q "abort reason=external-author .*rev=$ext_sha untrusted=1" "$LOGF"'
 ok "external author: clear stderr line" 'grep -q "refusing origin/main ${ext_sha:0:12}: 1 incoming commit(s) by untrusted authors" <<<"$out"'
 
@@ -178,7 +178,7 @@ reset_tick
 write_compare - null
 out="$(run_selfup 2>&1)"; rc=$?
 ok "unlinked author: exits 16" '[ "$rc" = 16 ] && [ "$(head_sha)" = "$before" ]'
-ok "unlinked author: notification says unlinked" 'spool_text | grep -q "unlinked ${ext_sha:0:12}"'
+ok "unlinked author: notification says unlinked" 'spool_text | qgrep "unlinked ${ext_sha:0:12}"'
 
 # --- unknown mode value is treated as enforce ------------------------------
 reset_tick
@@ -203,7 +203,7 @@ write_compare - outsider jinon86
 out="$(run_selfup 2>&1)"; rc=$?
 ok "mixed: one untrusted of two blocks the tick" '[ "$rc" = 16 ] && [ "$(head_sha)" = "$before" ]'
 ok "mixed: only the untrusted commit is listed" \
-  'grep -q "untrusted=1 commits=2 authors=outsider:$(seed_sha | cut -c1-12)$" "$LOGF" && ! spool_text | grep -q jinon86'
+  'grep -q "untrusted=1 commits=2 authors=outsider:$(seed_sha | cut -c1-12)$" "$LOGF" && ! spool_text | qgrep jinon86'
 
 # --- warn mode reports and proceeds ------------------------------------------
 reset_tick
@@ -211,7 +211,7 @@ out="$(CCC_SELF_UPDATE_PROVENANCE_MODE=warn run_selfup 2>&1)"; rc=$?
 ok "warn: update proceeds" '[ "$rc" = 0 ] && [ "$(head_sha)" = "$(seed_sha)" ]'
 ok "warn: untrusted logged and warned" \
   'grep -q "provenance untrusted .*untrusted=1 .*mode=warn proceeding" "$LOGF" && grep -q "WARNING 1 incoming commit(s) by untrusted authors" <<<"$out"'
-ok "warn: no stall notification" '! spool_text | grep -q stalled-external-author'
+ok "warn: no stall notification" '! spool_text | qgrep stalled-external-author'
 
 # --- gh missing -> hold (exit 16); alert only on the 2nd consecutive tick ----
 land nogh
@@ -222,12 +222,12 @@ rm -f "$FAILS"
 out="$(GH_PATH="$NOGH" run_selfup 2>&1)"; rc=$?
 ok "gh missing: holds with exit 16" '[ "$rc" = 16 ] && [ "$(head_sha)" = "$before" ]'
 ok "gh missing: unverifiable abort logged" 'grep -q "abort reason=provenance-unverifiable .*detail=no-gh consecutive=1" "$LOGF"'
-ok "gh missing: first failure does not notify" '! spool_text | grep -q stalled-provenance-unverifiable'
+ok "gh missing: first failure does not notify" '! spool_text | qgrep stalled-provenance-unverifiable'
 ok "gh missing: failure counter = 1" '[ "$(cat "$FAILS")" = 1 ]'
 reset_tick
 out="$(GH_PATH="$NOGH" run_selfup 2>&1)"; rc=$?
 ok "gh missing: second consecutive failure still holds" '[ "$rc" = 16 ] && [ "$(head_sha)" = "$before" ]'
-ok "gh missing: second consecutive failure notifies" 'spool_text | grep -q "2회 연속.*no-gh.*stalled-provenance-unverifiable"'
+ok "gh missing: second consecutive failure notifies" 'spool_text | qgrep "2회 연속.*no-gh.*stalled-provenance-unverifiable"'
 
 # --- warn mode never blocks on a lookup error (ON_ERROR defaults to proceed) --
 reset_tick
@@ -296,7 +296,7 @@ reset_tick
 before="$(head_sha)"
 write_compare - jinon86
 out="$(run_selfup 2>&1)"; rc=$?
-ok "trusted file: built-in login no longer trusted" '[ "$rc" = 16 ] && [ "$(head_sha)" = "$before" ] && spool_text | grep -q "jinon86 "'
+ok "trusted file: built-in login no longer trusted" '[ "$rc" = 16 ] && [ "$(head_sha)" = "$before" ] && spool_text | qgrep "jinon86 "'
 reset_tick
 write_compare - Alice
 out="$(run_selfup 2>&1)"; rc=$?

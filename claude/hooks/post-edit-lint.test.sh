@@ -59,9 +59,9 @@ rc=0; out="$(CCC_POST_EDIT_LINT_RUFF="$TMP/bin/ruff" run_hook "$(payload Edit "$
 ok "ruff finding is returned as PostToolUse additionalContext, exit 0" \
   '[ "$rc" = 0 ] && jq -e ".hookSpecificOutput.hookEventName == \"PostToolUse\" and (.hookSpecificOutput.additionalContext | contains(\"F401\"))" <<<"$out" >/dev/null'
 ok "context names the mode, the count and the repo-relative path" \
-  'jq -r ".hookSpecificOutput.additionalContext" <<<"$out" | head -1 | grep -q "post-edit-lint (ruff): 1 finding(s) in pkg/unused.py"'
+  'jq -r ".hookSpecificOutput.additionalContext" <<<"$out" | head -1 | qgrep "post-edit-lint (ruff): 1 finding(s) in pkg/unused.py"'
 ok "the ruff summary line (Found N errors.) is not forwarded" \
-  '! jq -r ".hookSpecificOutput.additionalContext" <<<"$out" | grep -q "Found 1 error"'
+  '! jq -r ".hookSpecificOutput.additionalContext" <<<"$out" | qgrep "Found 1 error"'
 
 rc=0; out="$(CCC_POST_EDIT_LINT_RUFF="$TMP/bin/ruff" run_hook "$(payload Write "$REPO/pkg/clean.py")")" || rc=$?
 ok "a clean file produces no output and exit 0" '[ "$rc" = 0 ] && [ -z "$out" ]'
@@ -72,7 +72,7 @@ ok "measurement log is body-free: counts only, no path, no finding text" \
 # --- py_compile fallback -----------------------------------------------------
 rc=0; out="$(PATH="$TMP/nobin:/usr/bin:/bin" CCC_POST_EDIT_LINT_RUFF="" run_hook "$(payload Edit "$REPO/pkg/broken.py")")" || rc=$?
 ok "without ruff a syntax error is reported via py_compile" \
-  '[ "$rc" = 0 ] && jq -r ".hookSpecificOutput.additionalContext" <<<"$out" | grep -q "post-edit-lint (py_compile): "'
+  '[ "$rc" = 0 ] && jq -r ".hookSpecificOutput.additionalContext" <<<"$out" | qgrep "post-edit-lint (py_compile): "'
 rc=0; out="$(PATH="$TMP/nobin:/usr/bin:/bin" CCC_POST_EDIT_LINT_RUFF="" run_hook "$(payload Edit "$REPO/pkg/clean.py")")" || rc=$?
 ok "without ruff a syntactically valid file stays silent" '[ "$rc" = 0 ] && [ -z "$out" ]'
 
@@ -137,7 +137,7 @@ rc=0; out="$(lint "$CFG/pkg/long.py")" || rc=$?
 ok "pyproject [tool.ruff] repo: no --select is passed (repo config decides)" \
   '[ "$rc" = 0 ] && grep -q -- "--no-fix" "$CCC_TEST_RUFF_ARGS" && ! grep -q -- "--select" "$CCC_TEST_RUFF_ARGS"'
 ok "pyproject [tool.ruff] ignore E501: a long line is not reported" '[ -z "$out" ]'
-ok "log records the rule source" 'tail -1 "$CCC_STATE_DIR/post-edit-lint.log" | grep -q "mode=ruff findings=0 rules=repo preexisting=0"'
+ok "log records the rule source" 'tail -1 "$CCC_STATE_DIR/post-edit-lint.log" | qgrep "mode=ruff findings=0 rules=repo preexisting=0"'
 
 NOCFG="$TMP/nocfg"; mkdir -p "$NOCFG/pkg"; git -C "$NOCFG" init -q
 printf '[project]\nname = "x"\n' > "$NOCFG/pyproject.toml"   # pyproject without [tool.ruff]
@@ -145,7 +145,7 @@ printf '%s\n' "$LONG" > "$NOCFG/pkg/long.py"
 rc=0; out="$(lint "$NOCFG/pkg/long.py")" || rc=$?
 ok "repo without ruff config (pyproject lacks [tool.ruff]): --select E,F is passed" \
   '[ "$rc" = 0 ] && grep -q -- "--select E,F" "$CCC_TEST_RUFF_ARGS"'
-ok "repo without ruff config: E501 is reported" 'ctx_of "$out" | grep -q "E501 Line too long"'
+ok "repo without ruff config: E501 is reported" 'ctx_of "$out" | qgrep "E501 Line too long"'
 
 for cfgname in ruff.toml .ruff.toml; do
   RT="$TMP/rt-$cfgname"; mkdir -p "$RT/pkg"; git -C "$RT" init -q
@@ -170,34 +170,34 @@ printf 'x = 1\n\ny = 2\n' > "$LR/pkg/syn.py"
 gitc "$LR" add -A; gitc "$LR" commit -qm base
 rc=0; out="$(lint "$LR/pkg/mod.py")" || rc=$?
 ok "tracked file with no change vs HEAD: a pre-existing F401 is not repeated" \
-  '[ "$rc" = 0 ] && [ -z "$out" ] && tail -1 "$CCC_STATE_DIR/post-edit-lint.log" | grep -q "findings=0 rules=default preexisting=1"'
+  '[ "$rc" = 0 ] && [ -z "$out" ] && tail -1 "$CCC_STATE_DIR/post-edit-lint.log" | qgrep "findings=0 rules=default preexisting=1"'
 printf 'import sys\n' >> "$LR/pkg/mod.py"
 rc=0; out="$(lint "$LR/pkg/mod.py")" || rc=$?
 ok "a new F401 on an edited line is reported, the pre-existing one is not" \
-  '[ "$rc" = 0 ] && ctx_of "$out" | grep -q "pkg/mod.py:4:8: F401" && ! ctx_of "$out" | grep -q "mod.py:1:8"'
+  '[ "$rc" = 0 ] && ctx_of "$out" | qgrep "pkg/mod.py:4:8: F401" && ! ctx_of "$out" | qgrep "mod.py:1:8"'
 ok "header counts edited-line findings only; pre-existing ones are summarised" \
-  'ctx_of "$out" | head -1 | grep -q "post-edit-lint (ruff): 1 finding(s) in pkg/mod.py" && ctx_of "$out" | grep -q "^(1 pre-existing finding(s) outside the edited lines not shown)$"'
+  'ctx_of "$out" | head -1 | qgrep "post-edit-lint (ruff): 1 finding(s) in pkg/mod.py" && ctx_of "$out" | qgrep "^(1 pre-existing finding(s) outside the edited lines not shown)$"'
 gitc "$LR" add pkg/mod.py
 rc=0; out="$(lint "$LR/pkg/mod.py")" || rc=$?
-ok "staged edits still count as changed (diff is against HEAD)" 'ctx_of "$out" | grep -q "pkg/mod.py:4:8: F401"'
+ok "staged edits still count as changed (diff is against HEAD)" 'ctx_of "$out" | qgrep "pkg/mod.py:4:8: F401"'
 printf 'import os\n' > "$LR/pkg/del.py"
 rc=0; out="$(lint "$LR/pkg/del.py")" || rc=$?
-ok "a pure deletion touches the adjacent lines" 'ctx_of "$out" | grep -q "pkg/del.py:1:8: F401"'
+ok "a pure deletion touches the adjacent lines" 'ctx_of "$out" | qgrep "pkg/del.py:1:8: F401"'
 printf 'x = 1\n\ndef f(:\n' > "$LR/pkg/syn.py"
 rc=0; out="$(lint "$LR/pkg/syn.py")" || rc=$?
-ok "syntax errors are kept even off the edited lines" 'ctx_of "$out" | grep -q "pkg/syn.py:1:7: invalid-syntax"'
+ok "syntax errors are kept even off the edited lines" 'ctx_of "$out" | qgrep "pkg/syn.py:1:7: invalid-syntax"'
 printf 'import os\nimport re\n' > "$LR/pkg/new.py"
 rc=0; out="$(lint "$LR/pkg/new.py")" || rc=$?
 ok "an untracked new file reports every line" \
-  'ctx_of "$out" | head -1 | grep -q "2 finding(s) in pkg/new.py" && ! ctx_of "$out" | grep -q "pre-existing"'
+  'ctx_of "$out" | head -1 | qgrep "2 finding(s) in pkg/new.py" && ! ctx_of "$out" | qgrep "pre-existing"'
 NH="$TMP/nohead"; mkdir -p "$NH"; git -C "$NH" init -q
 printf 'import os\n' > "$NH/a.py"; gitc "$NH" add a.py
 rc=0; out="$(lint "$NH/a.py")" || rc=$?
-ok "a repo without HEAD falls back to the whole file" 'ctx_of "$out" | grep -q "a.py:1:8: F401"'
+ok "a repo without HEAD falls back to the whole file" 'ctx_of "$out" | qgrep "a.py:1:8: F401"'
 mkdir -p "$TMP/outside2"; printf 'import os\n%s\n' "$LONG" > "$TMP/outside2/loose.py"
 rc=0; out="$(CCC_POST_EDIT_LINT_SCOPE=all lint "$TMP/outside2/loose.py")" || rc=$?
 ok "non-git path (scope=all): whole-file report with --select E,F" \
-  '[ "$rc" = 0 ] && ctx_of "$out" | head -1 | grep -q "2 finding(s)" && grep -q -- "--select E,F" "$CCC_TEST_RUFF_ARGS"'
+  '[ "$rc" = 0 ] && ctx_of "$out" | head -1 | qgrep "2 finding(s)" && grep -q -- "--select E,F" "$CCC_TEST_RUFF_ARGS"'
 
 # --- #2983: builtin config scan and exec budget ------------------------------------
 CM="$TMP/comment"; mkdir -p "$CM"; git -C "$CM" init -q
@@ -220,7 +220,7 @@ ok "#2983: a [tool.ruff.lint] header on a last line without newline counts" \
 rc=0; out="$(CCC_POST_EDIT_LINT_RUFF="$TMP/bin/ruff" run_hook "$(jq -nc --arg p "$REPO/pkg/notes.md" '{tool_name:"Edit",tool_input:{file_path:$p,new_string:"see \"pkg/unused.py\""}}')")" || rc=$?
 ok "#2983: a non-.py edit whose text names a .py file stays silent" '[ "$rc" = 0 ] && [ -z "$out" ]'
 rc=0; out="$(cd "$HERE" && printf '%s' "$(payload Edit "$REPO/pkg/unused.py")" | CCC_POST_EDIT_LINT_RUFF="$TMP/bin/ruff" bash post-edit-lint.sh)" || rc=$?
-ok "#2983: invoked by a bare relative name it still lints" '[ "$rc" = 0 ] && ctx_of "$out" | grep -q F401'
+ok "#2983: invoked by a bare relative name it still lints" '[ "$rc" = 0 ] && ctx_of "$out" | qgrep F401'
 tail -1 "$CCC_STATE_DIR/post-edit-lint.log" > "$TMP/lastlog"
 ok "#2983: the log timestamp stays ISO-8601 UTC" \
   'grep -qE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z tool=Edit mode=ruff " "$TMP/lastlog"'

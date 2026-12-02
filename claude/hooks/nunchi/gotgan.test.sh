@@ -157,8 +157,8 @@ ok "stale harness/self-prompt rows are searchable before prune" 'grep -q OLDENVL
 out="$(python3 "$GG" prune)"
 ok "prune reports both classes" 'grep -q "\"codex_harness\": 1" <<<"$out" && grep -q "\"self_prompt\": 1" <<<"$out" && grep -q "\"pruned\": 2" <<<"$out"'
 ok "pruned rows gone from search" '[ -z "$(s OLDENVLEAK)" ] && [ -z "$(s OLDSYNTHLEAK)" ]'
-ok "prune is idempotent" 'python3 "$GG" prune | grep -q "\"pruned\": 0"'
-ok "prune on absent db reports absent, rc 0" 'GOTGAN_DB="$TMP/none.db" python3 "$GG" prune | grep -q "\"state\": \"absent\""'
+ok "prune is idempotent" 'python3 "$GG" prune | qgrep "\"pruned\": 0"'
+ok "prune on absent db reports absent, rc 0" 'GOTGAN_DB="$TMP/none.db" python3 "$GG" prune | qgrep "\"state\": \"absent\""'
 
 # ---- 6e. per-run byte budget (Termux RSS ceiling) --------------------------------
 mkdir -p "$TMP/claude/big"
@@ -184,14 +184,14 @@ ok "every budgeted line landed exactly once" '[ "$(python3 -c "
 import sqlite3, os; c = sqlite3.connect(os.environ[\"GOTGAN_DB\"])
 print(c.execute(\"SELECT COUNT(*) FROM chunks WHERE session IN (\x27b1\x27,\x27b2\x27,\x27b3\x27)\").fetchone()[0])")" = 3000 ]'
 ok "a single line larger than the budget still makes progress" 'grep -q "한줄거대" <<<"$(s 한줄거대)"'
-ok "GOTGAN_RUN_BYTES below the floor is clamped to 1 MiB" 'GOTGAN_RUN_BYTES=10 python3 "$GG" index claude "$TMP/claude" | grep -q "\"run_bytes\": 1048576"'
-ok "malformed GOTGAN_RUN_BYTES falls back to the default" 'GOTGAN_RUN_BYTES=abc python3 "$GG" index claude "$TMP/claude" | grep -q "\"run_bytes\": 67108864"'
+ok "GOTGAN_RUN_BYTES below the floor is clamped to 1 MiB" 'GOTGAN_RUN_BYTES=10 python3 "$GG" index claude "$TMP/claude" | qgrep "\"run_bytes\": 1048576"'
+ok "malformed GOTGAN_RUN_BYTES falls back to the default" 'GOTGAN_RUN_BYTES=abc python3 "$GG" index claude "$TMP/claude" | qgrep "\"run_bytes\": 67108864"'
 
 # ---- 7. status ------------------------------------------------------------------
 st="$(python3 "$GG" status)"
 ok "status reports ok + integrity" 'grep -q "\"state\": \"ok\"" <<<"$st" && grep -q "\"integrity\": \"ok\"" <<<"$st"'
 ok "status lexical-only (no vectors)" 'grep -q "\"vectors\": 0" <<<"$st"'
-ok "absent db reports absent" 'GOTGAN_DB="$TMP/none.db" python3 "$GG" status | grep -q "\"state\": \"absent\""'
+ok "absent db reports absent" 'GOTGAN_DB="$TMP/none.db" python3 "$GG" status | qgrep "\"state\": \"absent\""'
 ok "search on absent db is empty, rc 0" '[ -z "$(GOTGAN_DB="$TMP/none.db" python3 "$GG" search 배정)" ]'
 
 # ---- 7b. read path never takes a write lock (bench q2 30s stall regression) ----
@@ -225,7 +225,7 @@ cat > "$TMP/bin/mempalace" <<'SH'
 for i in $(seq 1 60); do echo "MP-FLOOD-$i"; done
 SH
 ok "both: a flooding MemPalace does not starve gotgan (per-backend cap)" 'out="$(v both)"; grep -q 교체된 <<<"$out" && [ "$(grep -c MP-FLOOD <<<"$out")" -le 20 ] && [ "$(wc -l <<<"$out")" -le 40 ]'
-ok "both: interleaved — a gotgan line appears within the first 2 lines" 'out="$(v both)"; head -2 <<<"$out" | grep -q 교체된'
+ok "both: interleaved — a gotgan line appears within the first 2 lines" 'out="$(v both)"; head -2 <<<"$out" | qgrep 교체된'
 cat > "$TMP/bin/mempalace" <<'SH'
 #!/usr/bin/env bash
 echo "MP-STUB-LINE"
