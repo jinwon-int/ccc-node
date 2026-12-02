@@ -617,14 +617,14 @@ gpayload s90 observation session "PR #9 머지 완료" | NUNCHI_DB="$GDB" python
 ok "G1 closes the stale in-flight fact" \
   '[ "$(gq "SELECT COUNT(*) FROM peer_facts WHERE valid_to IS NOT NULL" | tr -dc 0-9)" = 1 ]'
 ok "G1 keeps the supersedes link on the newcomer" \
-  'gq "SELECT supersedes FROM peer_facts WHERE fact LIKE \"%머지 완료%\"" | grep -q "(1,)"'
+  'gq "SELECT supersedes FROM peer_facts WHERE fact LIKE \"%머지 완료%\"" | qgrep "(1,)"'
 
 # G1 cross-session: a later session's completion closes an earlier session's
 # in-flight fact (session:* peers are one actor's log split by session id)
 gpayload s90b context session "PR #12 배포 승인 대기" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 gpayload s90c observation session "PR #12 배포 완료" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G1 matches across session peers" \
-  'gq "SELECT valid_to IS NOT NULL FROM peer_facts WHERE fact LIKE \"%배포 승인 대기%\"" | grep -q "(1,)"'
+  'gq "SELECT valid_to IS NOT NULL FROM peer_facts WHERE fact LIKE \"%배포 승인 대기%\"" | qgrep "(1,)"'
 
 # G1 identifier guard (#1890): a completion that names a DIFFERENT PR/issue
 # number must not close the in-flight fact even when the shared approval-phrase
@@ -633,14 +633,14 @@ ok "G1 matches across session peers" \
 gpayload s90d context session "PR #1941 CI 결과 대기 중 — 승인 문구 '승인: PR #1941 교차계정 리뷰+머지'" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 gpayload s90e observation session "PR #1942 머지 완료 — 승인 문구 '승인: PR #1942 교차계정 리뷰+머지'" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G1 does not close a fact that names a different PR number" \
-  'gq "SELECT valid_to FROM peer_facts WHERE fact LIKE \"%PR #1941 CI 결과 대기%\"" | grep -q "(None,)"'
+  'gq "SELECT valid_to FROM peer_facts WHERE fact LIKE \"%PR #1941 CI 결과 대기%\"" | qgrep "(None,)"'
 ok "G1 leaves no supersedes link when identifiers disagree" \
-  'gq "SELECT supersedes FROM peer_facts WHERE fact LIKE \"%PR #1942 머지 완료%\"" | grep -q "(None,)"'
+  'gq "SELECT supersedes FROM peer_facts WHERE fact LIKE \"%PR #1942 머지 완료%\"" | qgrep "(None,)"'
 # ...while a matching identifier still closes (the guard only blocks disjoint sets)
 gpayload s90f context session "PR #77 리뷰 진행 중, 승인 대기" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 gpayload s90g observation session "PR #77 머지 완료, 승인 확인" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G1 still closes when the PR numbers match" \
-  'gq "SELECT valid_to IS NOT NULL FROM peer_facts WHERE fact LIKE \"%PR #77 리뷰 진행%\"" | grep -q "(1,)"'
+  'gq "SELECT valid_to IS NOT NULL FROM peer_facts WHERE fact LIKE \"%PR #77 리뷰 진행%\"" | qgrep "(1,)"'
 
 # G5 connectives (#1892): Korean causal endings that carry the reason inline
 # (measured on yukson 2026-09-21: 56 of 511 G5-backlog decisions use "~므로",
@@ -648,16 +648,16 @@ ok "G1 still closes when the PR numbers match" \
 # they mark order, not cause, and a false "has reason" would hide the gap forever.
 gpayload s93 decision user "PR #1043은 저자가 seoseo-ai이므로 Direction B로 리뷰한다" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G5 accepts ~므로 as an inline reason" \
-  'gq "SELECT review FROM peer_facts WHERE fact LIKE \"%seoseo-ai이므로%\"" | grep -q "(0,)"'
+  'gq "SELECT review FROM peer_facts WHERE fact LIKE \"%seoseo-ai이므로%\"" | qgrep "(0,)"'
 gpayload s93 decision user "H1과 H2는 clock 요구가 전부 달라서 병렬로 진행하기로 한다" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G5 accepts ~라서 as an inline reason" \
-  'gq "SELECT review FROM peer_facts WHERE fact LIKE \"%전부 달라서%\"" | grep -q "(0,)"'
+  'gq "SELECT review FROM peer_facts WHERE fact LIKE \"%전부 달라서%\"" | qgrep "(0,)"'
 gpayload s93 decision user "PR #1044 리뷰 담당은 nosuk로 한다" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G5 still flags a decision with no reason in either channel" \
-  'gq "SELECT review FROM peer_facts WHERE fact LIKE \"%리뷰 담당은 nosuk로%\"" | grep -q "(1,)"'
+  'gq "SELECT review FROM peer_facts WHERE fact LIKE \"%리뷰 담당은 nosuk로%\"" | qgrep "(1,)"'
 gpayload s93 decision user "설정 파일을 수정해서 배포 순서를 A로 한다" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G5 does not treat the sequence ending ~해서 as a reason" \
-  'gq "SELECT review FROM peer_facts WHERE fact LIKE \"%수정해서 배포 순서%\"" | grep -q "(1,)"'
+  'gq "SELECT review FROM peer_facts WHERE fact LIKE \"%수정해서 배포 순서%\"" | qgrep "(1,)"'
 
 # G2: verified quote earns the claimed rank; unverifiable claim demotes + review
 TR="$TMP/gate-transcript.jsonl"
@@ -665,11 +665,11 @@ printf '{"type":"user","message":{"content":"등애는 절대 원격 삭제 금�
 gpayload s91 preference user "원격 삭제 금지 선호" user-stated "절대 원격 삭제 금지" "$TR" \
   | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G2 verified user-stated quote earns rank 3, no review" \
-  'gq "SELECT source_rank, review FROM peer_facts WHERE fact LIKE \"%삭제 금지 선호%\"" | grep -q "(3, 0)"'
+  'gq "SELECT source_rank, review FROM peer_facts WHERE fact LIKE \"%삭제 금지 선호%\"" | qgrep "(3, 0)"'
 gpayload s91 observation user "사용자가 X를 승인했다고 함" user-stated "이 인용은 원문에 없다" "$TR" \
   | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G2 unverifiable claim demotes to rank 1 and flags review" \
-  'gq "SELECT source_rank, review FROM peer_facts WHERE fact LIKE \"%승인했다고%\"" | grep -q "(1, 1)"'
+  'gq "SELECT source_rank, review FROM peer_facts WHERE fact LIKE \"%승인했다고%\"" | qgrep "(1, 1)"'
 
 # G2 guard: an inferred completion cannot close a verified user-stated fact
 printf '{"type":"user","message":{"content":"배포 승인 대기 원칙 유지 진행 중이라고 했다"}}\n' > "$TMP/tr2.jsonl"
@@ -678,7 +678,7 @@ gpayload s92 preference user "배포 승인 대기 원칙 유지 진행 중" use
 gpayload s92 observation user "배포 승인 대기 원칙 폐기 완료" inferred "" "$TMP/tr2.jsonl" \
   | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G2 rank guard: inferred done cannot close user-stated fact" \
-  'gq "SELECT valid_to FROM peer_facts WHERE fact LIKE \"%원칙 유지 진행 중%\"" | grep -q "(None,)"'
+  'gq "SELECT valid_to FROM peer_facts WHERE fact LIKE \"%원칙 유지 진행 중%\"" | qgrep "(None,)"'
 
 # G2 quote-gate defects (#1099). Measured on 20 archived payloads, the gate
 # demoted 29 of 34 verifiable claims (85%) — burying real user statements as
@@ -699,7 +699,7 @@ print(json.dumps({"session_id": sys.argv[1], "source_cwd": "/root/some/deep/subd
               "source": "user-stated", "quote": "야간에는 알림을 보내지 마라"}]}, ensure_ascii=False))
 PY
 ok "G2 finds the transcript by session id when source_cwd misleads" \
-  'gq "SELECT source_rank, review FROM peer_facts WHERE fact LIKE \"%야간 알림 비활성화%\"" | grep -q "(3, 0)"'
+  'gq "SELECT source_rank, review FROM peer_facts WHERE fact LIKE \"%야간 알림 비활성화%\"" | qgrep "(3, 0)"'
 
 # (b) quote spanning a newline. Skeletonizing raw jsonl bytes left the escape
 # letter behind (\n -> literal "n"), so these could never match.
@@ -708,7 +708,7 @@ printf '{"type":"user","message":{"content":"브로커를 재시작하려면\\n�
 gpayload s95 preference user "브로커 재시작 사전승인" user-stated "브로커를 재시작하려면 반드시 사전 승인을 받아라" "$TRN" \
   | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G2 verifies a quote spanning a transcript newline" \
-  'gq "SELECT source_rank, review FROM peer_facts WHERE fact LIKE \"%브로커 재시작 사전승인%\"" | grep -q "(3, 0)"'
+  'gq "SELECT source_rank, review FROM peer_facts WHERE fact LIKE \"%브로커 재시작 사전승인%\"" | qgrep "(3, 0)"'
 
 # (c) markdown emphasis: the model quotes rendered prose, the transcript holds
 # the source. Same words, rejected on formatting alone.
@@ -717,20 +717,20 @@ printf '{"type":"user","message":{"content":"재전환은 **서두르지 않는 
 gpayload s96 preference user "재전환 신중 진행 선호" user-stated "재전환은 서두르지 않는 게 좋겠습니다" "$TRM" \
   | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G2 verifies a quote across markdown emphasis" \
-  'gq "SELECT source_rank, review FROM peer_facts WHERE fact LIKE \"%재전환 신중%\"" | grep -q "(3, 0)"'
+  'gq "SELECT source_rank, review FROM peer_facts WHERE fact LIKE \"%재전환 신중%\"" | qgrep "(3, 0)"'
 
 # (d) the gate must still reject a quote that is genuinely absent — the
 # normalization above widens matching, so pin the security property.
 gpayload s96 observation user "사용자가 롤백을 승인했다" user-stated "롤백을 승인한다" "$TRM" \
   | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G2 still demotes a quote absent from the transcript" \
-  'gq "SELECT source_rank, review FROM peer_facts WHERE fact LIKE \"%롤백을 승인했다%\"" | grep -q "(1, 1)"'
+  'gq "SELECT source_rank, review FROM peer_facts WHERE fact LIKE \"%롤백을 승인했다%\"" | qgrep "(1, 1)"'
 
 # G3: high-overlap non-update conflict flags review, never auto-resolves
 gpayload s93 context node "기본 모델 값은 fable-5 이다" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 gpayload s93 context node "기본 모델 값은 opus 이다" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G3 conflicting sibling stays open and is flagged" \
-  'gq "SELECT valid_to, review FROM peer_facts WHERE fact LIKE \"%opus 이다%\"" | grep -q "(None, 1)"'
+  'gq "SELECT valid_to, review FROM peer_facts WHERE fact LIKE \"%opus 이다%\"" | qgrep "(None, 1)"'
 
 # G3 cross-session (#1255): the same conclusion re-extracted under a *different*
 # session id must still be compared — a plain observed=? match would silently
@@ -740,7 +740,7 @@ gpayload s97a decision session "게이트 정밀도 50% 손실률 80% 근거로 
 gpayload s97b decision session "게이트 정밀도 50% 손실률 80% 근거로 V2 자동 승격을 차단하기로 함" \
   | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G3 flags a same-kind near-duplicate landed under a different session id" \
-  'gq "SELECT valid_to, review FROM peer_facts WHERE fact LIKE \"%차단하기로 함%\"" | grep -q "(None, 1)"'
+  'gq "SELECT valid_to, review FROM peer_facts WHERE fact LIKE \"%차단하기로 함%\"" | qgrep "(None, 1)"'
 
 # G3 cross-session stays kind-scoped: a different (non-excluded) kind sharing
 # tokens must not be flagged just because it lands in the same cross-session
@@ -748,7 +748,7 @@ ok "G3 flags a same-kind near-duplicate landed under a different session id" \
 gpayload s97c context session "게이트 정밀도 50% 손실률 80% 근거로 V2 자동 승격을 차단하기로 기록" \
   | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 ok "G3 cross-session match stays scoped to the same kind" \
-  'gq "SELECT review FROM peer_facts WHERE fact LIKE \"%차단하기로 기록%\"" | grep -q "(0,)"'
+  'gq "SELECT review FROM peer_facts WHERE fact LIKE \"%차단하기로 기록%\"" | qgrep "(0,)"'
 
 # G4: constraints always injected into the snapshot, ahead of the limit
 gpayload s94 constraint user "절대 main 브랜치에 직접 푸시 금지" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
@@ -762,23 +762,23 @@ ok "review lists flagged facts" 'grep -q "opus 이다" <<<"$out"'
 rid="$(gq "SELECT id FROM peer_facts WHERE fact LIKE \"%opus 이다%\"" | tr -dc 0-9)"
 NUNCHI_DB="$GDB" python3 "$NP" review "$rid" --clear >/dev/null
 ok "review --clear drops the flag" \
-  'gq "SELECT review FROM peer_facts WHERE id=$rid" | grep -q "(0,)"'
+  'gq "SELECT review FROM peer_facts WHERE id=$rid" | qgrep "(0,)"'
 
 # review-stale: retro G1 lists then closes only on --close
 gpayload s95 context session "이슈 #7 분석 실행 중" | NUNCHI_NO_AUTO_SUPERSEDE=1 NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 gpayload s95 observation session "이슈 #7 분석 종결" | NUNCHI_NO_AUTO_SUPERSEDE=1 NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
 out="$(NUNCHI_DB="$GDB" python3 "$NP" review-stale)"
 ok "review-stale lists the retro candidate without closing" \
-  'grep -q "1 candidates" <<<"$out" && gq "SELECT valid_to FROM peer_facts WHERE fact LIKE \"%분석 실행 중%\"" | grep -q "(None,)"'
+  'grep -q "1 candidates" <<<"$out" && gq "SELECT valid_to FROM peer_facts WHERE fact LIKE \"%분석 실행 중%\"" | qgrep "(None,)"'
 NUNCHI_DB="$GDB" python3 "$NP" review-stale --close >/dev/null
 ok "review-stale --close closes the stale fact" \
-  'gq "SELECT valid_to FROM peer_facts WHERE fact LIKE \"%분석 실행 중%\"" | grep -qv "(None,)"'
+  'gq "SELECT valid_to FROM peer_facts WHERE fact LIKE \"%분석 실행 중%\"" | qgrep -v "(None,)"'
 # retro G1 shares the #1890 identifier guard: the earlier PR #1941 in-flight
 # fact (left open by the live guard above) must not become a stale candidate
 # because of the PR #1942 completion.
 out="$(NUNCHI_DB="$GDB" python3 "$NP" review-stale)"
 ok "review-stale does not pair facts about different PR numbers" \
-  '! grep -q "PR #1941" <<<"$out" && gq "SELECT valid_to FROM peer_facts WHERE fact LIKE \"%PR #1941 CI 결과 대기%\"" | grep -q "(None,)"'
+  '! grep -q "PR #1941" <<<"$out" && gq "SELECT valid_to FROM peer_facts WHERE fact LIKE \"%PR #1941 CI 결과 대기%\"" | qgrep "(None,)"'
 
 # metrics: body-free counters present
 out="$(NUNCHI_DB="$GDB" python3 "$NP" metrics)"
@@ -1017,9 +1017,9 @@ for flag in --safe-mode --strict-mcp-config --no-session-persistence; do
   ok "claude synthesis passes $flag (#2531)" 'grep -qxF -- "$flag" "$argv_log"'
 done
 ok "claude synthesis disables tools and MCP tools (#2531)" \
-  'grep -A1 -xF -- "--tools" "$argv_log" | sed -n 2p | grep -qx "" && grep -A1 -xF -- "--disallowedTools" "$argv_log" | sed -n 2p | grep -qxF "mcp__*"'
+  'grep -A1 -xF -- "--tools" "$argv_log" | sed -n 2p | qgrep -x "" && grep -A1 -xF -- "--disallowedTools" "$argv_log" | sed -n 2p | qgrep -xF "mcp__*"'
 ok "claude synthesis keeps the prompt directly after -p (#2531)" \
-  '[ "$(sed -n 1p "$argv_log")" = "-p" ] && sed -n 2p "$argv_log" | grep -q "peer 메모리"'
+  '[ "$(sed -n 1p "$argv_log")" = "-p" ] && sed -n 2p "$argv_log" | qgrep "peer 메모리"'
 
 # #2531 — the partial-gap wording must never read as a refusal to bench.sh, and
 # the prompts must not tell the model to write '기록 없음' for an uncited clause.
@@ -1617,7 +1617,7 @@ gpayload r5 context session "PR #31 후속 배포 진행 중, CI 대기" | rin >
 out="$(gpayload r4 observation session "PR #31 머지 완료" | rin)"
 ok "#2739 re-fed completion stores nothing" 'grep -q "ingested 0/1" <<<"$out"'
 ok "#2739 re-fed completion does not close the newer in-flight fact (G1)" \
-  'rq "SELECT valid_to IS NULL FROM peer_facts WHERE fact LIKE \"%후속 배포 진행 중%\"" | grep -q "(1,)"'
+  'rq "SELECT valid_to IS NULL FROM peer_facts WHERE fact LIKE \"%후속 배포 진행 중%\"" | qgrep "(1,)"'
 # one payload carrying the same item twice: the second copy is a no-op too
 python3 - <<'PY' | rin >/dev/null
 import json
@@ -1627,7 +1627,7 @@ print(json.dumps({"session_id": "r6", "distilled_at": "2026-08-03T00:00:00+00:00
                  ensure_ascii=False))
 PY
 ok "#2739 a duplicate inside one payload closes only the intended fact" \
-  'rq "SELECT valid_to IS NULL FROM peer_facts WHERE fact LIKE \"%master 아니라 main%\"" | grep -q "(1,)" && rq "SELECT valid_to IS NOT NULL FROM peer_facts WHERE fact = \"기본 브랜치는 master 이다\"" | grep -q "(1,)"'
+  'rq "SELECT valid_to IS NULL FROM peer_facts WHERE fact LIKE \"%master 아니라 main%\"" | qgrep "(1,)" && rq "SELECT valid_to IS NOT NULL FROM peer_facts WHERE fact = \"기본 브랜치는 master 이다\"" | qgrep "(1,)"'
 
 # ---- #2739: B2 rank/kind guard --------------------------------------------
 # _auto_supersede had no G2 guard (G1 always had one): an inferred (rank 1)
@@ -1643,30 +1643,30 @@ BTR="$TMP/b2guard-transcript.jsonl"
 printf '{"type":"user","message":{"content":"배포 채널은 알파 릴리스 채널 이다 그리고 로그 보존은 삼십일 보존 정책 이다"}}\n' > "$BTR"
 gpayload b1 preference user "배포 채널은 알파 릴리스 채널 이다" user-stated "배포 채널은 알파 릴리스 채널 이다" "$BTR" | bin >/dev/null
 ok "#2739 B2 setup: the user statement is verified rank 3" \
-  'bq "SELECT source_rank FROM peer_facts WHERE fact = \"배포 채널은 알파 릴리스 채널 이다\"" | grep -q "(3,)"'
+  'bq "SELECT source_rank FROM peer_facts WHERE fact = \"배포 채널은 알파 릴리스 채널 이다\"" | qgrep "(3,)"'
 # a rank-1 runner-up that also clears the 0.5 overlap bar (4 of the 8
 # correction tokens; the user statement shares 6)
 gpayload b1 context user "배포 채널은 알파 릴리스 운영 노트" | bin >/dev/null
 gpayload b2 correction user "배포 채널은 알파 아니라 베타 릴리스 채널 이다" | bin >/dev/null
 ok "#2739 B2 an inferred correction cannot close a user-stated fact" \
-  'bq "SELECT valid_to IS NULL FROM peer_facts WHERE fact = \"배포 채널은 알파 릴리스 채널 이다\"" | grep -q "(1,)"'
+  'bq "SELECT valid_to IS NULL FROM peer_facts WHERE fact = \"배포 채널은 알파 릴리스 채널 이다\"" | qgrep "(1,)"'
 ok "#2739 B2 a protected best match blocks the close (runner-up stays open, no supersedes link)" \
-  'bq "SELECT valid_to IS NULL FROM peer_facts WHERE fact = \"배포 채널은 알파 릴리스 운영 노트\"" | grep -q "(1,)" && bq "SELECT supersedes IS NULL, evidence FROM peer_facts WHERE kind = \"correction\"" | grep -q "(1, .distill:b2.)"'
+  'bq "SELECT valid_to IS NULL FROM peer_facts WHERE fact = \"배포 채널은 알파 릴리스 운영 노트\"" | qgrep "(1,)" && bq "SELECT supersedes IS NULL, evidence FROM peer_facts WHERE kind = \"correction\"" | qgrep "(1, .distill:b2.)"'
 gpayload b3 constraint user "로그 보존 기간 변경 시 사전 승인 필수" | bin >/dev/null
 gpayload b4 correction user "로그 보존 기간 변경 시 사전 승인 필수 아님" | bin >/dev/null
 ok "#2739 B2 a correction never closes a constraint" \
-  'bq "SELECT valid_to IS NULL FROM peer_facts WHERE kind = \"constraint\"" | grep -q "(1,)"'
+  'bq "SELECT valid_to IS NULL FROM peer_facts WHERE kind = \"constraint\"" | qgrep "(1,)"'
 # not over-blocked: equal rank (user-stated vs user-stated) and lower-rank
 # targets still close exactly like before
 gpayload b5 preference user "로그 보존은 삼십일 보존 정책 이다" user-stated "로그 보존은 삼십일 보존 정책 이다" "$BTR" | bin >/dev/null
 printf '{"type":"user","message":{"content":"로그 보존은 삼십일 아니라 구십일 보존 정책 이다"}}\n' > "$TMP/b2guard-tr2.jsonl"
 gpayload b6 correction user "로그 보존은 삼십일 아니라 구십일 보존 정책 이다" user-stated "로그 보존은 삼십일 아니라 구십일 보존 정책 이다" "$TMP/b2guard-tr2.jsonl" | bin >/dev/null
 ok "#2739 B2 an equal-rank (user-stated) correction still closes a user-stated fact" \
-  'bq "SELECT valid_to IS NOT NULL FROM peer_facts WHERE fact = \"로그 보존은 삼십일 보존 정책 이다\"" | grep -q "(1,)"'
+  'bq "SELECT valid_to IS NOT NULL FROM peer_facts WHERE fact = \"로그 보존은 삼십일 보존 정책 이다\"" | qgrep "(1,)"'
 gpayload b7 fact user "알림 채널은 메일 채널 이다" | bin >/dev/null
 gpayload b8 correction user "알림 채널은 메일 아니라 메신저 채널 이다" | bin >/dev/null
 ok "#2739 B2 an inferred correction still closes an inferred fact" \
-  'bq "SELECT valid_to IS NOT NULL FROM peer_facts WHERE fact = \"알림 채널은 메일 채널 이다\"" | grep -q "(1,)"'
+  'bq "SELECT valid_to IS NOT NULL FROM peer_facts WHERE fact = \"알림 채널은 메일 채널 이다\"" | qgrep "(1,)"'
 
 # ---- #2739: snapshot() constraint block is budget-bounded -----------------
 # snapshot wrote every open constraint ahead of the facts with no bound (the

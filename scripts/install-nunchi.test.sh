@@ -131,9 +131,9 @@ ok "Codex refresh uses the native incremental conversation miner with --wing cod
 # per-node approval, never an installer default).
 out="$(run_install --apply --codex --judge 2>&1)"; rc=$?
 ok "--judge adds a managed hourly judge-batch cron alongside feed/refresh/bench" \
-  '[ "$rc" = 0 ] && [ "$(grep -c "nunchi:#816" "$cron_store")" = 4 ] && grep "judge-batch.py" "$cron_store" | grep -q "^41 \\* \\* \\* \\* "'
+  '[ "$rc" = 0 ] && [ "$(grep -c "nunchi:#816" "$cron_store")" = 4 ] && grep "judge-batch.py" "$cron_store" | qgrep "^41 \\* \\* \\* \\* "'
 ok "judge cron is dry-run only (no APPLY env) and keeps the gen stamp" \
-  '! grep "judge-batch.py" "$cron_store" | grep -q "NUNCHI_JUDGE_APPLY" && grep "judge-batch.py" "$cron_store" | grep -qE "gen=h_[0-9a-f]{12}$"'
+  '! grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_APPLY" && grep "judge-batch.py" "$cron_store" | qgrep -E "gen=h_[0-9a-f]{12}$"'
 # The install record is what self-update replays. If --judge is not
 # materialized there, the replay runs a plain --apply, strip_cron drops every
 # managed line, and only the recorded flags re-add them — so the judge cron
@@ -159,7 +159,7 @@ ok "opting out also drops --judge from the install record" \
 # and an invalid value is a hard installer error (not a fail-closed cron).
 out="$(CCC_NUNCHI_JUDGE_PROVIDER=typesafe run_install --apply --codex --judge 2>&1)"; rc=$?
 ok "CCC_NUNCHI_JUDGE_PROVIDER=typesafe lands in the judge cron line" \
-  '[ "$rc" = 0 ] && grep "judge-batch.py" "$cron_store" | grep -q "NUNCHI_JUDGE_PROVIDER=typesafe"'
+  '[ "$rc" = 0 ] && grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_PROVIDER=typesafe"'
 ok "provider passthrough is reported by the installer" \
   'grep -q "provider typesafe" <<<"$out"'
 ok "replay with the same env keeps exactly one provider-stamped judge line" \
@@ -174,7 +174,7 @@ ok "invalid provider value is a hard error (exit 2), cron untouched" \
 # hard installer error rather than a silently gate-less apply cron.
 out="$(CCC_NUNCHI_JUDGE_PROVIDER=typesafe CCC_NUNCHI_JUDGE_MIN_CONFIDENCE=0.5 run_install --apply --codex --judge-apply 2>&1)"; rc=$?
 ok "MIN_CONFIDENCE=0.5 lands alongside APPLY + provider in the judge cron line" \
-  '[ "$rc" = 0 ] && grep "judge-batch.py" "$cron_store" | grep -q "NUNCHI_JUDGE_APPLY=1.*NUNCHI_JUDGE_PROVIDER=typesafe.*NUNCHI_JUDGE_MIN_CONFIDENCE=0.5\|NUNCHI_JUDGE_PROVIDER=typesafe.*NUNCHI_JUDGE_MIN_CONFIDENCE=0.5.*NUNCHI_JUDGE_APPLY=1\|NUNCHI_JUDGE_MIN_CONFIDENCE=0.5.*NUNCHI_JUDGE_PROVIDER=typesafe.*NUNCHI_JUDGE_APPLY=1"'
+  '[ "$rc" = 0 ] && grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_APPLY=1.*NUNCHI_JUDGE_PROVIDER=typesafe.*NUNCHI_JUDGE_MIN_CONFIDENCE=0.5\|NUNCHI_JUDGE_PROVIDER=typesafe.*NUNCHI_JUDGE_MIN_CONFIDENCE=0.5.*NUNCHI_JUDGE_APPLY=1\|NUNCHI_JUDGE_MIN_CONFIDENCE=0.5.*NUNCHI_JUDGE_PROVIDER=typesafe.*NUNCHI_JUDGE_APPLY=1"'
 ok "replay with the same env keeps exactly one gate-stamped judge line" \
   'CCC_NUNCHI_JUDGE_PROVIDER=typesafe CCC_NUNCHI_JUDGE_MIN_CONFIDENCE=0.5 run_install --apply --codex --judge-apply >/dev/null 2>&1 && [ "$(grep -c "NUNCHI_JUDGE_MIN_CONFIDENCE=0.5.*judge-batch.py\|judge-batch.py.*NUNCHI_JUDGE_MIN_CONFIDENCE=0.5" "$cron_store")" = 1 ]'
 for bad in 0 1.5 abc -0.5; do
@@ -187,13 +187,13 @@ done
 # --- #2271: auto-mode judge is Claude-only; the GPT fallback is opt-in -------
 out="$(run_install --apply --codex --judge --allow-drop-optins 2>&1)"; rc=$?
 ok "a Codex-runtime node stamps NUNCHI_JUDGE_PROVIDER=codex on the judge line" \
-  '[ "$rc" = 0 ] && grep "judge-batch.py" "$cron_store" | grep -q "NUNCHI_JUDGE_PROVIDER=codex "'
+  '[ "$rc" = 0 ] && grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_PROVIDER=codex "'
 out="$(run_install --apply --claude --judge 2>&1)"; rc=$?
 ok "a Claude node keeps auto (no provider stamp) and no Codex fallback" \
-  '[ "$rc" = 0 ] && ! grep "judge-batch.py" "$cron_store" | grep -q "NUNCHI_JUDGE_PROVIDER=" && ! grep "judge-batch.py" "$cron_store" | grep -q "NUNCHI_JUDGE_CODEX_FALLBACK"'
+  '[ "$rc" = 0 ] && ! grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_PROVIDER=" && ! grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_CODEX_FALLBACK"'
 out="$(CCC_NUNCHI_JUDGE_CODEX_FALLBACK=1 run_install --apply --claude --judge 2>&1)"; rc=$?
 ok "CCC_NUNCHI_JUDGE_CODEX_FALLBACK=1 opts the judge line into the Codex fallback" \
-  '[ "$rc" = 0 ] && grep "judge-batch.py" "$cron_store" | grep -q "NUNCHI_JUDGE_CODEX_FALLBACK=1 "'
+  '[ "$rc" = 0 ] && grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_CODEX_FALLBACK=1 "'
 out="$(CCC_NUNCHI_JUDGE_CODEX_FALLBACK=yes run_install --apply --claude --judge 2>&1)"; rc=$?
 ok "an invalid CCC_NUNCHI_JUDGE_CODEX_FALLBACK is a hard error (exit 2)" '[ "$rc" = 2 ]'
 run_install --apply --codex --judge >/dev/null 2>&1
@@ -204,18 +204,18 @@ run_install --apply --codex --judge >/dev/null 2>&1
 # strip_cron rewrites, silently switching the pilot back off.
 out="$(run_install --apply --codex --judge-apply 2>&1)"; rc=$?
 ok "--judge-apply puts NUNCHI_JUDGE_APPLY=1 on the judge cron line" \
-  '[ "$rc" = 0 ] && grep "judge-batch.py" "$cron_store" | grep -q "NUNCHI_JUDGE_APPLY=1"'
+  '[ "$rc" = 0 ] && grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_APPLY=1"'
 ok "--judge-apply implies --judge (one judge line, not zero or two)" \
   '[ "$(grep -c "judge-batch.py" "$cron_store")" = 1 ]'
 ok "--judge-apply announces that it mutates the store" 'grep -q "APPLY — mutates the fact store" <<<"$out"'
 ok "install record materializes --judge-apply, not the weaker --judge" \
   'jq -e ".argv==[\"--apply\",\"--codex\",\"--judge-apply\"]" "$nrec" >/dev/null'
 ok "replaying the recorded argv keeps APPLY (no silent downgrade to dry-run)" \
-  'run_install --apply --codex --judge-apply >/dev/null 2>&1 && grep "judge-batch.py" "$cron_store" | grep -q "NUNCHI_JUDGE_APPLY=1"'
+  'run_install --apply --codex --judge-apply >/dev/null 2>&1 && grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_APPLY=1"'
 # Stepping back down to plain --judge must actually disarm the cron.
 out="$(run_install --apply --codex --judge --allow-drop-optins 2>&1)"; rc=$?
 ok "re-applying with plain --judge disarms APPLY on the cron line" \
-  '[ "$rc" = 0 ] && grep -q "judge-batch.py" "$cron_store" && ! grep "judge-batch.py" "$cron_store" | grep -q "NUNCHI_JUDGE_APPLY"'
+  '[ "$rc" = 0 ] && grep -q "judge-batch.py" "$cron_store" && ! grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_APPLY"'
 ok "stepping down also rewrites the install record to --judge" \
   'jq -e ".argv==[\"--apply\",\"--codex\",\"--judge\"]" "$nrec" >/dev/null'
 run_install --apply --codex --allow-drop-optins >/dev/null 2>&1
@@ -227,7 +227,7 @@ out="$(run_install --apply --codex --wiki-promote 2>&1)"; rc=$?
 ok "--wiki-promote adds a managed weekly wiki-promote cron alongside feed/refresh/bench" \
   '[ "$rc" = 0 ] && [ "$(grep -c "nunchi:#816" "$cron_store")" = 4 ] && grep -q "wiki-promote.py" "$cron_store" && ! grep -q "judge-batch.py" "$cron_store"'
 ok "wiki-promote cron is weekly Mon 06:40, dry-run only, with the gen stamp" \
-  'grep "wiki-promote.py" "$cron_store" | grep -qE "^40 6 \\* \\* 1 " && ! grep "wiki-promote.py" "$cron_store" | grep -q "NUNCHI_WIKI_PROMOTE_APPLY" && grep "wiki-promote.py" "$cron_store" | grep -qE "gen=h_[0-9a-f]{12}$"'
+  'grep "wiki-promote.py" "$cron_store" | qgrep -E "^40 6 \\* \\* 1 " && ! grep "wiki-promote.py" "$cron_store" | qgrep "NUNCHI_WIKI_PROMOTE_APPLY" && grep "wiki-promote.py" "$cron_store" | qgrep -E "gen=h_[0-9a-f]{12}$"'
 # Same silent-revert class as --judge (#1264): the record must materialize the
 # flag or a self-update replay deletes the cron with no error.
 ok "install record materializes --wiki-promote so a self-update replay keeps the cron" \
@@ -244,17 +244,17 @@ ok "opting out also drops --wiki-promote from the install record" \
 # the cron line so an approved pilot cannot be silently switched back off.
 out="$(run_install --apply --codex --wiki-promote-apply 2>&1)"; rc=$?
 ok "--wiki-promote-apply puts NUNCHI_WIKI_PROMOTE_APPLY=1 on the cron line" \
-  '[ "$rc" = 0 ] && grep "wiki-promote.py" "$cron_store" | grep -q "NUNCHI_WIKI_PROMOTE_APPLY=1"'
+  '[ "$rc" = 0 ] && grep "wiki-promote.py" "$cron_store" | qgrep "NUNCHI_WIKI_PROMOTE_APPLY=1"'
 ok "--wiki-promote-apply implies --wiki-promote (one line, not zero or two)" \
   '[ "$(grep -c "wiki-promote.py" "$cron_store")" = 1 ]'
 ok "--wiki-promote-apply announces that it writes the queue" 'grep -q "APPLY — writes the wiki-candidates queue" <<<"$out"'
 ok "install record materializes --wiki-promote-apply, not the weaker flag" \
   'jq -e ".argv==[\"--apply\",\"--codex\",\"--wiki-promote-apply\"]" "$nrec" >/dev/null'
 ok "replaying the recorded argv keeps APPLY (no silent downgrade to dry-run)" \
-  'run_install --apply --codex --wiki-promote-apply >/dev/null 2>&1 && grep "wiki-promote.py" "$cron_store" | grep -q "NUNCHI_WIKI_PROMOTE_APPLY=1"'
+  'run_install --apply --codex --wiki-promote-apply >/dev/null 2>&1 && grep "wiki-promote.py" "$cron_store" | qgrep "NUNCHI_WIKI_PROMOTE_APPLY=1"'
 out="$(run_install --apply --codex --wiki-promote --allow-drop-optins 2>&1)"; rc=$?
 ok "re-applying with plain --wiki-promote disarms APPLY on the cron line" \
-  '[ "$rc" = 0 ] && grep -q "wiki-promote.py" "$cron_store" && ! grep "wiki-promote.py" "$cron_store" | grep -q "NUNCHI_WIKI_PROMOTE_APPLY"'
+  '[ "$rc" = 0 ] && grep -q "wiki-promote.py" "$cron_store" && ! grep "wiki-promote.py" "$cron_store" | qgrep "NUNCHI_WIKI_PROMOTE_APPLY"'
 ok "stepping down also rewrites the install record to --wiki-promote" \
   'jq -e ".argv==[\"--apply\",\"--codex\",\"--wiki-promote\"]" "$nrec" >/dev/null'
 run_install --apply --codex --allow-drop-optins >/dev/null 2>&1
@@ -267,11 +267,11 @@ ok "plain --apply installs no conflict-sweep line (opt-in)" \
   '! grep -q " conflict-sweep " "$cron_store"'
 out="$(run_install --apply --codex --conflict-sweep 2>&1)"; rc=$?
 ok "--conflict-sweep adds a 4th managed line, daily 04:53" \
-  '[ "$rc" = 0 ] && [ "$(grep -c "nunchi:#816" "$cron_store")" = 4 ] && grep " conflict-sweep " "$cron_store" | grep -qE "^53 4 \\* \\* \\* "'
+  '[ "$rc" = 0 ] && [ "$(grep -c "nunchi:#816" "$cron_store")" = 4 ] && grep " conflict-sweep " "$cron_store" | qgrep -E "^53 4 \\* \\* \\* "'
 ok "conflict-sweep line runs the installed nunchi.py with the exact args, log and gen stamp" \
   'grep -qE "nunchi/nunchi\\.py conflict-sweep --apply --since-days 2 --max-pairs 100 >> [^ ]*/\\.nunchi/conflict-sweep\\.cron\\.log 2>&1 # nunchi:#816 gen=h_[0-9a-f]{12}$" "$cron_store"'
 ok "conflict-sweep line carries the store env like the judge line" \
-  'grep " conflict-sweep " "$cron_store" | grep -q "CCC_STATE_DIR=$state NUNCHI_HOME=$nunchi_home NUNCHI_DB=$nunchi_home/facts.db NUNCHI_SNAPSHOT=$nunchi_home/snapshot.md "'
+  'grep " conflict-sweep " "$cron_store" | qgrep "CCC_STATE_DIR=$state NUNCHI_HOME=$nunchi_home NUNCHI_DB=$nunchi_home/facts.db NUNCHI_SNAPSHOT=$nunchi_home/snapshot.md "'
 ok "--conflict-sweep announces flag-only behaviour" 'grep -q "daily conflict-sweep cron added (04:53, flag review=1 only, never closes)" <<<"$out"'
 ok "status counts the conflict-sweep line" 'grep -q "^conflict_sweep_cron: 1 line(s)" <<<"$out"'
 ok "install record materializes --conflict-sweep so a self-update replay keeps it" \
@@ -307,12 +307,12 @@ ok "an invalid CCC_NUNCHI_CONFLICT_SWEEP exits 2 and leaves the crontab untouche
   '[ "$rc" = 2 ] && grep -q "CCC_NUNCHI_CONFLICT_SWEEP=.yes. invalid (0|1)" <<<"$out" && cmp -s "$TMP/cron.before" "$cron_store"'
 out="$(NUNCHI_SYNTH_ORDER="piri,claude" NUNCHI_PIRI_ARGS="--provider openai-codex --model gpt-x" run_install --apply --codex --conflict-sweep 2>&1)"; rc=$?
 ok "per-node synthesis knobs set at install time are stamped on the sweep line" \
-  '[ "$rc" = 0 ] && grep " conflict-sweep " "$cron_store" | grep -q "NUNCHI_SYNTH_ORDER=piri,claude NUNCHI_PIRI_ARGS='"'"'--provider openai-codex --model gpt-x'"'"' "'
+  '[ "$rc" = 0 ] && grep " conflict-sweep " "$cron_store" | qgrep "NUNCHI_SYNTH_ORDER=piri,claude NUNCHI_PIRI_ARGS='"'"'--provider openai-codex --model gpt-x'"'"' "'
 ok "synthesis knobs stay off the other managed lines" \
   '[ "$(grep -c "NUNCHI_SYNTH_ORDER" "$cron_store")" = 1 ]'
 out="$(NUNCHI_SYNTH_CLAUDE_MODEL=claude-haiku-5-5 run_install --apply --codex --conflict-sweep 2>&1)"; rc=$?
 ok "#2824 a pinned claude synthesis model is stamped on the sweep line" \
-  '[ "$rc" = 0 ] && grep " conflict-sweep " "$cron_store" | grep -q "NUNCHI_SYNTH_CLAUDE_MODEL=claude-haiku-5-5 "'
+  '[ "$rc" = 0 ] && grep " conflict-sweep " "$cron_store" | qgrep "NUNCHI_SYNTH_CLAUDE_MODEL=claude-haiku-5-5 "'
 # A hook tree older than #2474 has no subcommand: refuse BEFORE strip_cron so
 # the node keeps its previous managed lines instead of a half re-render.
 cp "$hooks/nunchi/nunchi.py" "$TMP/nunchi.py.keep"
@@ -437,7 +437,7 @@ out="$(env "${common_env[@]}" bash "$ROOT/scripts/install-nunchi.sh" \
 ok "scoped Piri install persists the exact audience dispatcher root in managed cron" \
   '[ "$rc" = 0 ] && [ "$(grep -c "CCC_NUNCHI_AUDIENCE_SCOPED=1" "$cron_store")" = 3 ] && [ "$(grep -c "CCC_NUNCHI_AUDIENCE_ROOT=$audience_root" "$cron_store")" = 3 ] && grep -q "audience_scoped: enabled=1 root=$audience_root" <<<"$out"'
 ok "the weekly bench cron is scoped alongside the feed and refresh lines" \
-  'grep "bench.sh" "$cron_store" | grep -q "CCC_NUNCHI_AUDIENCE_SCOPED=1 CCC_NUNCHI_AUDIENCE_ROOT=$audience_root"'
+  'grep "bench.sh" "$cron_store" | qgrep "CCC_NUNCHI_AUDIENCE_SCOPED=1 CCC_NUNCHI_AUDIENCE_ROOT=$audience_root"'
 ok "scoped apply materializes provider and audience flags into the install record" \
   'jq -e --arg root "$audience_root" ".argv==[\"--apply\",\"--piri\",\"--audience-scoped\",\$root]" "$nrec" >/dev/null'
 out="$(run_install 2>&1)"; rc=$?
@@ -509,7 +509,7 @@ out="$(env "${common_env[@]}" bash "$ROOT/scripts/install-nunchi.sh" \
 ok "claude + audience-scoped is accepted" \
   '[ "$rc" = 0 ] && grep -q "provider=claude, feed=ingest-cron.sh" <<<"$out"'
 ok "claude scoped feed cron carries the audience flag and root" \
-  'grep "ingest-cron.sh" "$cron_store" | grep -q "CCC_NUNCHI_AUDIENCE_SCOPED=1 CCC_NUNCHI_AUDIENCE_ROOT=$audience_root"'
+  'grep "ingest-cron.sh" "$cron_store" | qgrep "CCC_NUNCHI_AUDIENCE_SCOPED=1 CCC_NUNCHI_AUDIENCE_ROOT=$audience_root"'
 ok "claude scoped install wires no unroutable verbatim MemPalace sweep" \
   '! grep -q "mempalace-refresh.sh" "$cron_store" && grep -q "verbatim MemPalace refresh is not audience-routable" <<<"$out"'
 ok "claude scoped install warns while no sidecar exists yet" \
@@ -901,10 +901,10 @@ out="$(run_install --apply --codex --verbatim-backend both 2>&1)"; rc=$?
 ok "--verbatim-backend both adds a managed :27 gotgan refresh beside the MemPalace sweep (4 managed lines)" \
   '[ "$rc" = 0 ] && [ "$(grep -c "nunchi:#816" "$cron_store")" = 4 ] && grep -q "^47 2 \* \* \* .*gotgan-refresh.sh codex $codex_home/sessions .*nunchi:#816 gen=$want_gen$" "$cron_store" && grep -q "mempalace-refresh.sh codex" "$cron_store"'
 ok "gotgan line carries db/status/timeout/flock pins" \
-  'grep "gotgan-refresh.sh" "$cron_store" | grep -q "GOTGAN_DB=$nunchi_home/gotgan.db CCC_NUNCHI_GOTGAN_STATUS=$nunchi_home/gotgan-refresh.status.json CCC_NUNCHI_GOTGAN_REFRESH_TIMEOUT_SEC=1500 CCC_NUNCHI_TIMEOUT_CLI="'
+  'grep "gotgan-refresh.sh" "$cron_store" | qgrep "GOTGAN_DB=$nunchi_home/gotgan.db CCC_NUNCHI_GOTGAN_STATUS=$nunchi_home/gotgan-refresh.status.json CCC_NUNCHI_GOTGAN_REFRESH_TIMEOUT_SEC=1500 CCC_NUNCHI_TIMEOUT_CLI="'
 ok "both: hand-installed gotgan-shadow line is retired" \
   '! grep -q "nunchi:gotgan-shadow" "$cron_store" && grep -q "gotgan-shadow cron line(s) replaced" <<<"$out"'
-ok "both: bench line scores the chosen backend" 'grep "bench.sh" "$cron_store" | grep -q "CCC_NUNCHI_VERBATIM_BACKEND=both "'
+ok "both: bench line scores the chosen backend" 'grep "bench.sh" "$cron_store" | qgrep "CCC_NUNCHI_VERBATIM_BACKEND=both "'
 ok "both: owner-only backend file records the choice for SessionStart" \
   '[ "$(cat "$backend_file")" = both ] && [ "$(stat -c %a "$backend_file")" = 600 ]'
 ok "both: install record materializes --verbatim-backend" \
@@ -948,20 +948,20 @@ ok "re-apply without the flag returns to mempalace (gotgan line and file gone)" 
 GOTGAN_RUN_BYTES=33554432 CCC_NUNCHI_GOTGAN_PYTHON=/usr/bin/python3 \
   run_install --apply --codex --verbatim-backend both >/dev/null 2>&1; rc=$?
 ok "env-pinned gotgan budget/interpreter reach the :27 line" \
-  '[ "$rc" = 0 ] && grep "gotgan-refresh.sh" "$cron_store" | grep -q "GOTGAN_RUN_BYTES=33554432 CCC_NUNCHI_GOTGAN_PYTHON=/usr/bin/python3 "'
+  '[ "$rc" = 0 ] && grep "gotgan-refresh.sh" "$cron_store" | qgrep "GOTGAN_RUN_BYTES=33554432 CCC_NUNCHI_GOTGAN_PYTHON=/usr/bin/python3 "'
 ok "install record materializes --gotgan-run-bytes / --gotgan-python" \
   'jq -e ".argv==[\"--apply\",\"--codex\",\"--verbatim-backend\",\"both\",\"--gotgan-run-bytes\",\"33554432\",\"--gotgan-python\",\"/usr/bin/python3\"]" "$nrec" >/dev/null'
 mapfile -t rec_argv < <(jq -r '.argv[]' "$nrec")
 env -u GOTGAN_RUN_BYTES -u CCC_NUNCHI_GOTGAN_PYTHON "${common_env[@]}" \
   bash "$ROOT/scripts/install-nunchi.sh" "${rec_argv[@]}" >/dev/null 2>&1
 ok "replaying the record without the env keeps the pinned budget on exactly one :27 line" \
-  '[ "$(grep -c "gotgan-refresh.sh codex" "$cron_store")" = 1 ] && grep "gotgan-refresh.sh" "$cron_store" | grep -q "GOTGAN_RUN_BYTES=33554432 CCC_NUNCHI_GOTGAN_PYTHON=/usr/bin/python3 "'
+  '[ "$(grep -c "gotgan-refresh.sh codex" "$cron_store")" = 1 ] && grep "gotgan-refresh.sh" "$cron_store" | qgrep "GOTGAN_RUN_BYTES=33554432 CCC_NUNCHI_GOTGAN_PYTHON=/usr/bin/python3 "'
 run_install --apply --codex --verbatim-backend both --gotgan-run-bytes 16777216 --allow-drop-optins >/dev/null 2>&1
 ok "the flag sets the budget directly and wins over nothing in env" \
-  'grep "gotgan-refresh.sh" "$cron_store" | grep -q "GOTGAN_RUN_BYTES=16777216 " && ! grep "gotgan-refresh.sh" "$cron_store" | grep -q "CCC_NUNCHI_GOTGAN_PYTHON=" && jq -e ".argv==[\"--apply\",\"--codex\",\"--verbatim-backend\",\"both\",\"--gotgan-run-bytes\",\"16777216\"]" "$nrec" >/dev/null'
+  'grep "gotgan-refresh.sh" "$cron_store" | qgrep "GOTGAN_RUN_BYTES=16777216 " && ! grep "gotgan-refresh.sh" "$cron_store" | qgrep "CCC_NUNCHI_GOTGAN_PYTHON=" && jq -e ".argv==[\"--apply\",\"--codex\",\"--verbatim-backend\",\"both\",\"--gotgan-run-bytes\",\"16777216\"]" "$nrec" >/dev/null'
 run_install --apply --codex --verbatim-backend both --allow-drop-optins >/dev/null 2>&1
 ok "unset budget leaves the line and the record unchanged (no pin)" \
-  '! grep "gotgan-refresh.sh" "$cron_store" | grep -q "GOTGAN_RUN_BYTES=" && jq -e ".argv==[\"--apply\",\"--codex\",\"--verbatim-backend\",\"both\"]" "$nrec" >/dev/null'
+  '! grep "gotgan-refresh.sh" "$cron_store" | qgrep "GOTGAN_RUN_BYTES=" && jq -e ".argv==[\"--apply\",\"--codex\",\"--verbatim-backend\",\"both\"]" "$nrec" >/dev/null'
 rc=0; run_install --apply --codex --gotgan-run-bytes 0 >/dev/null 2>&1 || rc=$?
 ok "--gotgan-run-bytes rejects zero" '[ "$rc" = 2 ]'
 rc=0; run_install --apply --codex --gotgan-run-bytes 32M >/dev/null 2>&1 || rc=$?
@@ -1119,13 +1119,13 @@ ok "#2759 refusal prints the exact command that keeps them and names both switch
   'grep -q "To keep them: .*install-nunchi.sh --apply --codex --judge-apply --conflict-sweep$" <<<"$out" && grep -q -- "--keep-optins" <<<"$out" && grep -q -- "--allow-drop-optins" <<<"$out"'
 ok "#2759 refused apply leaves crontab, install record, hook settings and mode untouched" 'guard_untouched'
 ok "#2759 refused apply keeps the judge APPLY and conflict-sweep cron lines" \
-  'grep "judge-batch.py" "$cron_store" | grep -q "NUNCHI_JUDGE_APPLY=1" && [ "$(grep -c " conflict-sweep " "$cron_store")" = 1 ]'
+  'grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_APPLY=1" && [ "$(grep -c " conflict-sweep " "$cron_store")" = 1 ]'
 
 # self-update reapply replays the recorded argv verbatim: must never be refused
 mapfile -t rec_argv < <(jq -r '.argv[]' "$nrec")
 out="$(env "${common_env[@]}" bash "$ROOT/scripts/install-nunchi.sh" "${rec_argv[@]}" 2>&1)"; rc=$?
 ok "#2759 replaying the recorded argv (self-update reapply) proceeds, record and lines unchanged" \
-  '[ "$rc" = 0 ] && ! grep -q "REFUSED\|WARNING: --apply" <<<"$out" && [ "$(guard_argv)" = "[\"--apply\",\"--codex\",\"--judge-apply\",\"--conflict-sweep\"]" ] && grep "judge-batch.py" "$cron_store" | grep -q "NUNCHI_JUDGE_APPLY=1" && [ "$(grep -c " conflict-sweep " "$cron_store")" = 1 ]'
+  '[ "$rc" = 0 ] && ! grep -q "REFUSED\|WARNING: --apply" <<<"$out" && [ "$(guard_argv)" = "[\"--apply\",\"--codex\",\"--judge-apply\",\"--conflict-sweep\"]" ] && grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_APPLY=1" && [ "$(grep -c " conflict-sweep " "$cron_store")" = 1 ]'
 out="$(CCC_NUNCHI_JUDGE=1 CCC_NUNCHI_JUDGE_APPLY=1 CCC_NUNCHI_CONFLICT_SWEEP=1 run_install --apply --codex 2>&1)"; rc=$?
 ok "#2759 opt-ins resolved from CCC_NUNCHI_* env count as present" \
   '[ "$rc" = 0 ] && ! grep -q "REFUSED" <<<"$out" && [ "$(guard_argv)" = "[\"--apply\",\"--codex\",\"--judge-apply\",\"--conflict-sweep\"]" ]'
@@ -1139,7 +1139,7 @@ out="$(run_install --apply --codex --judge --conflict-sweep --allow-drop-optins 
 ok "#2759 --allow-drop-optins proceeds and says what it dropped" \
   '[ "$rc" = 0 ] && ! grep -q "REFUSED" <<<"$out" && grep -q "as acknowledged (--allow-drop-optins)" <<<"$out" && grep -qx "    --judge-apply " <<<"$out"'
 ok "#2759 acknowledged drop updates the record and disarms APPLY on the cron line" \
-  '[ "$(guard_argv)" = "[\"--apply\",\"--codex\",\"--judge\",\"--conflict-sweep\"]" ] && [ "$(grep -c "judge-batch.py" "$cron_store")" = 1 ] && ! grep "judge-batch.py" "$cron_store" | grep -q "NUNCHI_JUDGE_APPLY"'
+  '[ "$(guard_argv)" = "[\"--apply\",\"--codex\",\"--judge\",\"--conflict-sweep\"]" ] && [ "$(grep -c "judge-batch.py" "$cron_store")" = 1 ] && ! grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_APPLY"'
 ok "#2759 the acknowledgement is never written to the install record" '! grep -q "allow-drop-optins\|keep-optins" "$nrec"'
 out="$(run_install --apply --codex --judge-apply --conflict-sweep 2>&1)"; rc=$?
 ok "#2759 --judge-apply alone covers a recorded --judge (upgrade, not a drop)" \
@@ -1171,7 +1171,7 @@ out="$(run_install --apply --codex --keep-optins 2>&1)"; rc=$?
 ok "#2759 --apply --keep-optins re-applies with every recorded opt-in" \
   '[ "$rc" = 0 ] && ! grep -q "REFUSED" <<<"$out" && grep -q "keeping opt-in(s) recorded by the previous install" <<<"$out" && [ "$(guard_argv)" = "[\"--apply\",\"--codex\",\"--judge-apply\",\"--wiki-promote-apply\",\"--conflict-sweep\"]" ]'
 ok "#2759 --keep-optins keeps the opt-in cron lines armed" \
-  'grep "judge-batch.py" "$cron_store" | grep -q "NUNCHI_JUDGE_APPLY=1" && grep "wiki-promote.py" "$cron_store" | grep -q "NUNCHI_WIKI_PROMOTE_APPLY=1" && [ "$(grep -c " conflict-sweep " "$cron_store")" = 1 ]'
+  'grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_APPLY=1" && grep "wiki-promote.py" "$cron_store" | qgrep "NUNCHI_WIKI_PROMOTE_APPLY=1" && [ "$(grep -c " conflict-sweep " "$cron_store")" = 1 ]'
 guard_snap
 out="$(run_install --apply --codex --keep-optins --allow-drop-optins 2>&1)"; rc=$?
 ok "#2759 --keep-optins and --allow-drop-optins are exclusive" \

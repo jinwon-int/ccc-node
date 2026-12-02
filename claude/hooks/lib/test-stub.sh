@@ -202,3 +202,25 @@ write_exec_stub() {
     return 1
   fi
 }
+
+# qgrep [grep options] PATTERN — `grep -q` for a piped producer, without the
+# SIGPIPE race (#3018, #3020).
+#
+# `<producer> | grep -q PAT` is racy under `set -o pipefail`. grep -q exits on
+# the first match, so a producer that is still writing gets SIGPIPE, and
+# pipefail turns a match into a failure. Large outputs make this likely: a 2 MB
+# producer failed 20 of 20 runs. One such false failure evicted an unrelated PR
+# from the merge queue on 2026-12-02.
+#
+# qgrep reads all of stdin first, then greps a here-string, so the producer
+# always finishes. Exit status is grep's: 0 on a match, 1 on none, 2 on a grep
+# error. An empty input matches only a pattern that matches an empty line.
+# Use `<producer> | qgrep [-E|-F|-x|-v ...] PAT` wherever the old form was
+# `<producer> | grep -q[EFxv...] PAT`. It is a shell function, so it is not
+# visible inside `bash -c`, `sh -c`, or a stub script written by
+# write_exec_stub. Keep plain `grep -q` there.
+qgrep() {
+  local _ccc_qgrep_in
+  _ccc_qgrep_in=$(cat)
+  grep -q "$@" <<<"$_ccc_qgrep_in"
+}
