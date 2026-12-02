@@ -1154,9 +1154,21 @@ nc="$(run_scope claude "$claude_cron" "" "$TMP/bridge-environ-off")"
 ok "a live bridge env of off beats an env file that says audience-scoped — no audience-scope row" \
   'jq -e ".klass == \"none\"" <<<"$nc" >/dev/null'
 printf 'BOT_DATA_DIR=%s\n' "$TMP/hande-data" > "$TMP/bridge-environ-datadir"
+# #3015: Config.load reads <PROJECT_ROOT>/.telegram_bot/.env whatever BOT_DATA_DIR
+# says (a hande unit sets BOT_DATA_DIR=~/.ccc-hande and still takes its settings
+# from the project file), so the project file's audience-scoped mode is live.
 nc="$(run_scope claude "$claude_cron" "" "$TMP/bridge-environ-datadir")"
-ok "a live BOT_DATA_DIR elsewhere means the project .telegram_bot/.env is not the bridge's — no row" \
+ok "a live BOT_DATA_DIR elsewhere still reads the project .telegram_bot/.env (Config.load) — DEFECT" \
+  'jq -e ".klass == \"경고\" and (.status | contains(\"DEFECT\") and contains(\"source=file\"))" <<<"$nc" >/dev/null'
+rm -f "$TMP/nc-home/.telegram_bot/.env"
+mkdir -p "$TMP/hande-data"
+printf 'CCC_BRIDGE_MEMORY_MODE="audience-scoped"\n' > "$TMP/hande-data/.env"
+# shellcheck disable=SC2034  # nc is read via eval inside ok()
+nc="$(run_scope claude "$claude_cron" "" "$TMP/bridge-environ-datadir")"
+ok "a .env under the live BOT_DATA_DIR is never read by the bridge — no row" \
   'jq -e ".klass == \"none\"" <<<"$nc" >/dev/null'
+rm -f "$TMP/hande-data/.env"
+printf 'CCC_BRIDGE_MEMORY_MODE="audience-scoped"\n' > "$TMP/nc-home/.telegram_bot/.env"
 nc="$(run_scope claude "$claude_cron" "" "$TMP/no-such-environ")"
 ok "env-file-only audience-scoped with an unreadable live bridge env is 확인 필요, not a DEFECT" \
   'jq -e ".klass == \"경고\" and (.status | contains(\"확인 필요\") and (contains(\"DEFECT\") | not))" <<<"$nc" >/dev/null'
