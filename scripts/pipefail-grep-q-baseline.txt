@@ -1,0 +1,67 @@
+# pipefail-grep-q-scan baseline (#3020). Generated —
+# regenerate with: bash scripts/pipefail-grep-q-scan.sh --update-baseline
+# One '<lines> <path>' per tracked *.test.sh that sets pipefail and still
+# pipes into grep -q (SIGPIPE race, #3018). Ratchet: new files and higher
+# counts fail CI; lower counts fail until this file is regenerated, so
+# progress is locked in. Never hand-edit.
+1 bridge/restart.test.sh
+1 bridge/service-install.test.sh
+1 bridge/start-lib.test.sh
+9 claude/headless.test.sh
+2 claude/hooks/ccc-context-stats.test.sh
+1 claude/hooks/distill/local-facts.test.sh
+2 claude/hooks/distill/pending-drain.test.sh
+1 claude/hooks/distill/wiki-queue.test.sh
+4 claude/hooks/lib/brief_allowlist.test.sh
+4 claude/hooks/lib/detached_jobs.test.sh
+9 claude/hooks/lib/fleet_alerts.test.sh
+1 claude/hooks/lib/test-stub.test.sh
+2 claude/hooks/lib/trajectory_render.test.sh
+1 claude/hooks/memory-hooks.test.sh
+2 claude/hooks/nunchi/assemble-fixtures.test.sh
+4 claude/hooks/nunchi/bridge-journal.test.sh
+2 claude/hooks/nunchi/codex-feed.test.sh
+1 claude/hooks/nunchi/conflict-sweep.test.sh
+1 claude/hooks/nunchi/curation-authority.test.sh
+1 claude/hooks/nunchi/query-prefix.test.sh
+1 claude/hooks/nunchi/sessionstart.test.sh
+1 claude/hooks/nunchi/wiki-promote.test.sh
+4 claude/hooks/observability.test.sh
+3 claude/hooks/report-style-canary.test.sh
+4 claude/hooks/skill-review.test.sh
+4 claude/hooks/skill-review/autoinstall.test.sh
+1 claude/hooks/skill-review/codex-autoinstall.test.sh
+5 claude/hooks/skill-review/curator-bump.test.sh
+1 claude/hooks/skill-review/ownership-incremental.test.sh
+1 claude/hooks/tool-streak.test.sh
+1 claude/mcp-setup.test.sh
+1 scripts/a2a-broker-worker-watch.test.sh
+4 scripts/a2a-termux-native-worker-health.test.sh
+1 scripts/board-brief-run.test.sh
+1 scripts/ccc-bridge-locate.test.sh
+2 scripts/ccc-deps-lock-pr.test.sh
+6 scripts/ccc-doctor.test.sh
+1 scripts/ccc-erasure-handoff.test.sh
+1 scripts/ccc-fleet-skills-sync.test.sh
+1 scripts/ccc-memory.test.sh
+2 scripts/ccc-skill-promotion.test.sh
+3 scripts/cost-ledger.test.sh
+6 scripts/fleet-bridge-watch.test.sh
+3 scripts/install-agent-trust-audit-cron.test.sh
+5 scripts/install-fleet-skills-sync-cron.test.sh
+2 scripts/install-memory-refresh-cron.test.sh
+2 scripts/install-pr-status-poll-cron.test.sh
+3 scripts/install-skill-promotion-results-cron.test.sh
+3 scripts/install-termux-dns-health-watch-cron.test.sh
+8 scripts/install-timed-followup-scan-cron.test.sh
+7 scripts/install-timed-relative-scan-cron.test.sh
+9 scripts/install-timed-test-deadline-scan-cron.test.sh
+3 scripts/install-tunnel-audit-cron.test.sh
+1 scripts/install-work-board-timer.test.sh
+1 scripts/installer-gen-stamp.test.sh
+1 scripts/retire-nunchi-jev-review-cron.test.sh
+1 scripts/termux-dns-health-watch.test.sh
+5 scripts/termux-prepare-generation.test.sh
+3 scripts/validate-harness.test.sh
+1 skills/fleet-diagram/scripts/render_diagram.test.sh
+8 skills/gh-pr-flow/merge-queue-watch.test.sh

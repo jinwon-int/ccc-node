@@ -164,6 +164,20 @@ CCC_HARNESS_PHASE=hook-tests CCC_HARNESS_SHARD=1/6 bash scripts/validate-harness
 
 The bridge suite is likewise ~6 minutes; it is hermetic and needs no network.
 
+Shell suites that run under `set -o pipefail` must not pipe into `grep -q`
+(#3018, #3020). `grep -q` exits on its first match. A producer that is still
+writing then gets SIGPIPE, and pipefail turns the match into a failure: a 2 MB
+producer failed 20 of 20 runs, and one false failure evicted an unrelated PR
+from the merge queue. Source `claude/hooks/lib/test-stub.sh` and write
+`<producer> | qgrep [-E|-F|-x|-v ...] PAT` instead. `qgrep` reads all of its
+input before it greps. Where the shell function cannot run, inside a heredoc
+stub or a `bash -c` string, keep the plain `grep -q` and mark the line
+`qgrep-exempt`. The static phase ratchets the remaining lines against
+`scripts/pipefail-grep-q-baseline.txt`: a new file or a higher count fails. A
+lower count also fails until you run
+`bash scripts/pipefail-grep-q-scan.sh --update-baseline` and commit the
+baseline.
+
 The following actions remain separate approval gates and must not be bundled
 into ordinary contribution PRs: visibility changes, release/tag/package publish,
 production deploy/restart/reload, database mutation, provider/Telegram live

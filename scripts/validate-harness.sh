@@ -555,6 +555,16 @@ else
   tail -20 "$TMP/canon-scan-repo.out" 2>/dev/null
   printf '  fix: NEW/GREW -> generalize or read from topology config; SHRANK -> bash scripts/canon-node-name-scan.sh --repo-wide --update-baseline\n'
 fi
+# #3020: under pipefail a piped `grep -q` can fail a match on SIGPIPE (#3018).
+# Ratcheted like the node-name scan: new files / higher counts fail; lower
+# counts fail until the baseline is regenerated (never hand-edit it).
+if bash scripts/pipefail-grep-q-scan.sh >"$TMP/pipefail-grep-q.out" 2>&1; then
+  say "  ok Piped grep -q ratchet (#3020) — $(sed -n 's/.*matches baseline (\(.*\)).*/\1/p' "$TMP/pipefail-grep-q.out")"
+else
+  err "piped grep -q ratchet failed — pipefail test suites differ from scripts/pipefail-grep-q-baseline.txt"
+  tail -20 "$TMP/pipefail-grep-q.out" 2>/dev/null
+  printf '  fix: NEW/GREW -> use `| qgrep` (claude/hooks/lib/test-stub.sh) or mark qgrep-exempt; SHRANK -> bash scripts/pipefail-grep-q-scan.sh --update-baseline\n'
+fi
 if python3 scripts/ccc_memory_timeparse_test.py >"$TMP/timeparse-test.out" 2>&1; then
   say "  ok NL as_of time-reference estimation tests (#871)"
 else
