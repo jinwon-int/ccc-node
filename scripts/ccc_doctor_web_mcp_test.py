@@ -100,7 +100,7 @@ class ClaudeWebMcpCheck(unittest.TestCase):
     # --- the #3015 incident shapes -------------------------------------------
 
     def test_nothing_registered_and_bridge_mode_off_warns(self) -> None:
-        # bangtong / daegyo shape: only family servers at user scope, mode unset.
+        # Ex-Codex node shape: only family servers at user scope, mode unset.
         self.user_servers("family-ops", "family-skills")
         row = self.run_check()
         self.assertEqual(row.klass, "경고")
@@ -110,7 +110,7 @@ class ClaudeWebMcpCheck(unittest.TestCase):
         self.assertIn("#3015", row.action)
 
     def test_only_searxng_registered_warns_for_the_rest(self) -> None:
-        # sogyo / jingun shape.
+        # Ex-Codex/Piri node shape with a hand-registered SearXNG only.
         self.user_servers("family-ops", "searxng")
         row = self.run_check()
         self.assertEqual(row.klass, "경고")
@@ -118,7 +118,7 @@ class ClaudeWebMcpCheck(unittest.TestCase):
         self.assertIn("searxng(user)", row.status)
 
     def test_bridge_mode_covers_firecrawl_and_searxng_but_not_context7(self) -> None:
-        # yukson shape: curated bridge mode in the data-dir .env, user scope empty.
+        # Early-Claude node shape: curated bridge mode in the project .env, user scope empty.
         self.user_servers("family-ops")
         self.bridge_file(CCC_BRIDGE_WEB_MCP_MODE="searxng-firecrawl")
         row = self.run_check()
@@ -152,7 +152,7 @@ class ClaudeWebMcpCheck(unittest.TestCase):
         self.assertIn("firecrawl(user+bridge)", row.status)
 
     def test_redirected_bot_data_dir_still_reads_the_project_env(self) -> None:
-        # soonwook shape: the hande bridge runs with BOT_DATA_DIR=~/.ccc-hande,
+        # Hande-bridge node shape: the bridge runs with BOT_DATA_DIR=~/.ccc-hande,
         # but Config.load reads <PROJECT_ROOT>/.telegram_bot/.env regardless.
         self.user_servers("context7")
         self.bridge_file(CCC_BRIDGE_WEB_MCP_MODE="searxng-firecrawl")
