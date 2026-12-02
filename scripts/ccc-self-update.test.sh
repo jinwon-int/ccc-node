@@ -221,7 +221,7 @@ ok "only allowlisted services restarted" 'grep -q "restart hermes-broker" "$TMP/
 ok "system services retain the default system scope in the audit" \
   'grep '"'"'"name":"hermes-broker","ok":true,"scope":"system"'"'"' "$STATE/self-update.log" >/dev/null'
 ok "audit record written" 'grep -q "\"result\":\"ok\"" "$STATE/self-update.log"'
-ok "owner notification queued" 'ls "$TMP/spool"/*SelfUpdate*.json >/dev/null 2>&1 && jq -r .text "$TMP/spool"/*SelfUpdate*.json | grep -q "self-update 완료"'
+ok "owner notification queued" 'ls "$TMP/spool"/*SelfUpdate*.json >/dev/null 2>&1 && jq -r .text "$TMP/spool"/*SelfUpdate*.json | qgrep "self-update 완료"'
 ok "successful update removes private recovery snapshot" \
   '! compgen -G "$STATE/self-update-install-rollback.*" >/dev/null'
 
@@ -281,7 +281,7 @@ ok "deferred hand-off keeps a pending record with outcome external-restart-defer
   'jq -e ".outcome == \"external-restart-deferred\" and .target_sha == \"$(git -C "$TMP/seed" rev-parse HEAD)\"" "$STATE/self-update.pending-activation.json" >/dev/null'
 ok "deferred hand-off is audited as activation-deferred, never as restart-failures" \
   'grep "^{" "$STATE/self-update.log" | tail -1 | jq -e ".result == \"activation-deferred\" and .deferred_frontends == \"hande (want=main-deadbeef max_wait=3600)\"" >/dev/null && ! grep -q "\"result\":\"restart-failures\"" "$STATE/self-update.log"'
-ok "deferred hand-off tells the owner it is a deferral, not a failure" 'cat "$TMP/spool"/*.json 2>/dev/null | jq -r .text | grep -q "분리 follower가 유휴해지면 재시작"'
+ok "deferred hand-off tells the owner it is a deferral, not a failure" 'cat "$TMP/spool"/*.json 2>/dev/null | jq -r .text | qgrep "분리 follower가 유휴해지면 재시작"'
 ok "deferred hand-off retains the recovery snapshot" 'compgen -G "$STATE/self-update-install-rollback.*" >/dev/null'
 ok "the ledger is cleared at the start of each run (only one pending line present)" '[ "$(grep -c "pending hande" "$STATE/self-update.restart-deferred")" = 1 ]'
 # #2742: the hold notice must not swallow a later failure for the same target.
@@ -290,7 +290,7 @@ ok "the ledger is cleared at the start of each run (only one pending line presen
 hold_target="$(git -C "$TMP/seed" rev-parse HEAD)"
 spool_count() { compgen -G "$TMP/spool/*SelfUpdate*.json" | wc -l; }
 ok "hold notice marks the target as told-about-a-hold (#2742)" \
-  '[ "$(sed -n 1p "$STATE/self-update.activation-notified")" = "$hold_target" ] && [ "$(sed -n 2p "$STATE/self-update.activation-notified")" = hold ] && jq -r .dedup "$TMP/spool"/*SelfUpdate*.json | grep -q "SelfUpdate:deferred-"'
+  '[ "$(sed -n 1p "$STATE/self-update.activation-notified")" = "$hold_target" ] && [ "$(sed -n 2p "$STATE/self-update.activation-notified")" = hold ] && jq -r .dedup "$TMP/spool"/*SelfUpdate*.json | qgrep "SelfUpdate:deferred-"'
 rm -f "$CLAUDE/self-update.health-cmd" "$TMP/spool"/*.json; : > "$STATE/self-update.log"
 out="$(run_selfup run 2>&1)"; rc=$?
 ok "tick while the follower is still inside its wait stays quiet (#2742)" \
@@ -300,7 +300,7 @@ printf '%s pending hande want=main-deadbeef max_wait=3600\n' "$(( $(date +%s) - 
 : > "$STATE/self-update.log"
 out="$(run_selfup run 2>&1)"; rc=$?
 ok "an overdue follower turns the hold into a notified failure (#2742)" \
-  '[ "$rc" = 14 ] && [ "$(spool_count)" = 1 ] && jq -r .text "$TMP/spool"/*SelfUpdate*.json | grep -q "활성화(재시작) 완료 증거가 없습니다" && [ "$(sed -n 2p "$STATE/self-update.activation-notified")" = failure ]'
+  '[ "$rc" = 14 ] && [ "$(spool_count)" = 1 ] && jq -r .text "$TMP/spool"/*SelfUpdate*.json | qgrep "활성화(재시작) 완료 증거가 없습니다" && [ "$(sed -n 2p "$STATE/self-update.activation-notified")" = failure ]'
 : > "$STATE/self-update.log"
 out="$(run_selfup run 2>&1)"; rc=$?
 ok "the failure is notified once, later ticks stay quiet (#2148 kept)" \
@@ -351,7 +351,7 @@ ok "serving mismatch keeps a pending record, not activated" \
   'jq -e ".outcome == \"external-restart-serving-mismatch\" and .target_sha == \"$(git -C "$TMP/seed" rev-parse HEAD)\"" "$PENDING_JSON" >/dev/null'
 ok "serving mismatch logged and audited as activation-incomplete" \
   'grep -q "reason=serving-mismatch target=$(git -C "$TMP/seed" rev-parse HEAD) serving=dbf34652" "$STATE/self-update.log" && grep "^{" "$STATE/self-update.log" | tail -1 | jq -e ".result == \"activation-incomplete\"" >/dev/null'
-ok "serving mismatch notifies the owner" 'cat "$TMP/spool"/*.json 2>/dev/null | jq -r .text | grep -q "이전 세대(dbf3465)를 서빙"'
+ok "serving mismatch notifies the owner" 'cat "$TMP/spool"/*.json 2>/dev/null | jq -r .text | qgrep "이전 세대(dbf3465)를 서빙"'
 ok "serving mismatch retains the recovery snapshot" 'compgen -G "$STATE/self-update-install-rollback.*" >/dev/null'
 out="$(run_selfup run 2>&1)"; rc=$?
 ok "next unchanged tick still refuses to report up-to-date" '[ "$rc" = 14 ] && ! grep -q "already up to date" <<<"$out" && grep -q "reason=serving-mismatch" "$STATE/self-update.log"'
@@ -441,7 +441,7 @@ selfup_bump hostile-outcome
 out="$(run_selfup run 2>&1)"; rc=$?
 ok "hostile outcome values are dropped" \
   '[ "$rc" = 7 ] && last_audit | jq -e ".failure_kind == \"command-failed\" and .restart_outcome.candidate == null and .restart_outcome.candidate_exit == null and .restart_outcome.serving == null and .restart_outcome.serving_pid == null and .restart_outcome.previous_alive == null" >/dev/null'
-ok "hostile outcome text never reaches the notification" '! new_notification | grep -q "pwned"'
+ok "hostile outcome text never reaches the notification" '! new_notification | qgrep "pwned"'
 rm -rf "$STATE"/self-update-install-rollback.*
 unset CCC_TEST_DEADLINE_OUT
 
@@ -486,7 +486,7 @@ out="$(run_selfup run 2>&1)"; rc=$?
 ok "C: same sha + same pointer does not relaunch (rc 7, no restart)" '[ "$rc" = 7 ] && [ ! -e "$TMP/c-restart-ran" ]'
 ok "C: suppression is logged" 'grep -q "recovery restart suppressed reason=same-generation-failed" "$STATE/self-update.log"'
 ok "C: suppression is audited as runtime-down with the skip reason" 'last_audit | jq -e ".result == \"runtime-down\" and (.services | map(select(.skipped == \"same-generation-failed\")) | length) == 1" >/dev/null'
-ok "C: suppression notifies the operator" 'new_notification | grep -q "같은 판(gen-a)의 복구 재시작이 이전 틱에 이미 실패"'
+ok "C: suppression notifies the operator" 'new_notification | qgrep "같은 판(gen-a)의 복구 재시작이 이전 틱에 이미 실패"'
 ln -sfn preparations/gen-b "$TMP/cn/bridge-current"
 out="$(run_selfup run 2>&1)"; rc=$?
 ok "C: a different pointer target is retried once" '[ "$rc" = 7 ] && [ -f "$TMP/c-restart-ran" ] && grep -q "pointer=preparations/gen-b" "$STATE/self-update.recovery-failed"'
@@ -514,7 +514,7 @@ git -C "$TMP/seed" add -A && git -C "$TMP/seed" commit -qm healthmask && git -C 
 out="$(run_selfup run 2>&1)"; rc=$?
 ok "successful probe cannot mask failed external restart" '[ "$rc" = 7 ]'
 ok "masked restart retains recovery snapshot" 'compgen -G "$STATE/self-update-install-rollback.*" >/dev/null'
-ok "masked restart audited as failure" 'grep "^{" "$STATE/self-update.log" | tail -1 | grep -q "restart-failures"'
+ok "masked restart audited as failure" 'grep "^{" "$STATE/self-update.log" | tail -1 | qgrep "restart-failures"'
 
 rm -rf "$STATE"/self-update-install-rollback.*
 
@@ -616,7 +616,7 @@ out="$(CCC_SELF_UPDATE_RESTART_COMMAND_TIMEOUT_SECONDS=1 run_selfup run --force 
 snapshots_after="$(find "$STATE" -maxdepth 1 -type d -name 'self-update-install-rollback.*' | wc -l)"
 ok "TERM-resistant restart times out using configured budget" '[ "$rc" = 7 ] && [ "$(cat "$CCC_TEST_TIMEOUT_CALLS")" = 1 ]'
 ok "restart timeout retains its new snapshot and releases lock" '[ ! -d "$STATE/self-update.lock" ] && [ "$snapshots_after" -eq "$((snapshots_before + 1))" ]'
-ok "restart timeout does not get masked by healthy probe" 'grep "^{" "$STATE/self-update.log" | tail -1 | grep -q "restart-failures"'
+ok "restart timeout does not get masked by healthy probe" 'grep "^{" "$STATE/self-update.log" | tail -1 | qgrep "restart-failures"'
 ok "watchdog-killed restart is classified command-timeout (#1868)" 'grep "^{" "$STATE/self-update.log" | tail -1 | jq -e ".failure_kind == \"command-timeout\" and (.restart_outcome.restart_exit == 124 or .restart_outcome.restart_exit == 137)" >/dev/null'
 # shellcheck disable=SC2034  # child_state is read via eval inside ok()
 child_state="$(ps -o stat= -p "$(cat "$TMP/restart-child.pid")" 2>/dev/null || true)"
@@ -633,7 +633,7 @@ out="$(CCC_SELF_UPDATE_RESTART_COMMAND_TIMEOUT_SECONDS=300 run_selfup run 2>&1)"
 # the #971 recovery block re-probes, so assert the configured budget by value
 # instead of a fixed call position.
 ok "up-to-date recovery gets configured command budget" '[ "$rc" = 0 ] && [ "$(grep -cx 300 "$CCC_TEST_TIMEOUT_CALLS")" = 1 ] && [ -f "$TMP/budget-recovered" ]'
-ok "recovery budget preserves runtime-recovered audit" 'grep "^{" "$STATE/self-update.log" | tail -1 | grep -q "runtime-recovered"'
+ok "recovery budget preserves runtime-recovered audit" 'grep "^{" "$STATE/self-update.log" | tail -1 | qgrep "runtime-recovered"'
 rm -f "$FAKEBIN/timeout"
 unset CCC_TEST_TIMEOUT_CALLS CCC_TEST_REAL_TIMEOUT
 
@@ -645,7 +645,7 @@ probe_started=$SECONDS
 out="$(run_selfup run --force 2>&1)"; rc=$?
 ok "post-restart health has a real deadline" '[ "$rc" = 7 ] && [ "$((SECONDS - probe_started))" -lt 12 ]'
 ok "timeout keeps recovery artifacts and releases the lock" '[ ! -d "$STATE/self-update.lock" ] && compgen -G "$STATE/self-update-install-rollback.*" >/dev/null'
-ok "timed-out health cannot report success" 'grep "^{" "$STATE/self-update.log" | tail -1 | grep -q "restart-failures"'
+ok "timed-out health cannot report success" 'grep "^{" "$STATE/self-update.log" | tail -1 | qgrep "restart-failures"'
 ok "post-restart health timeout is its own failure_kind (#1868)" 'grep "^{" "$STATE/self-update.log" | tail -1 | jq -e ".failure_kind == \"health-timeout\" and .restart_outcome.restart_exit == 0" >/dev/null'
 # With unchanged code the initial health probe is bounded too; its failure
 # takes the existing one-recovery-attempt path, with a bounded second probe.
@@ -654,7 +654,7 @@ printf '%s\n' 'sleep 20' > "$CLAUDE/self-update.health-cmd"
 probe_started=$SECONDS
 out="$(run_selfup run 2>&1)"; rc=$?
 ok "up-to-date precheck and recovery health both have deadlines" '[ "$rc" = 7 ] && [ "$((SECONDS - probe_started))" -lt 12 ]'
-ok "unhealthy current runtime is audited honestly" 'grep "^{" "$STATE/self-update.log" | tail -1 | grep -q "runtime-down"'
+ok "unhealthy current runtime is audited honestly" 'grep "^{" "$STATE/self-update.log" | tail -1 | qgrep "runtime-down"'
 ok "TERM-resistant probe descendants were stopped" '[ ! -e "$TMP/late-health" ]'
 
 # An unavailable/unsupported timeout implementation must never lead to an
@@ -804,7 +804,7 @@ ok "crash loop keeps the pending-activation record (#2742)" \
 ok "crash loop keeps the recovery snapshot (#2742)" \
   'compgen -G "$STATE/self-update-install-rollback.*" >/dev/null'
 ok "crash loop notice names the unit and how it fell over (#2742)" \
-  'stable_notice | grep -qF "loopy.service (재시작 후 1초 안에 systemd가 다시 띄움 (NRestarts 0→1); Main process exited" && ! stable_notice | grep -q "self-update 완료"'
+  'stable_notice | qgrep -F "loopy.service (재시작 후 1초 안에 systemd가 다시 띄움 (NRestarts 0→1); Main process exited" && ! stable_notice | qgrep "self-update 완료"'
 
 # (b) the unit is simply gone a second later.
 printf '%s\n' 'wobbly.service' > "$CLAUDE/self-update.services"
@@ -867,7 +867,7 @@ ok "snapshot cleanup failure exits fail-closed" \
 ok "snapshot cleanup failure is audited without a false success" \
   'grep -q "\"result\":\"snapshot-cleanup-failed\"" "$STATE/self-update.log" && [ "$(grep "\"result\":" "$STATE/self-update.log" | tail -1 | jq -r .result)" = "snapshot-cleanup-failed" ]'
 ok "snapshot cleanup failure retains and reports the recovery path" \
-  'compgen -G "$STATE/self-update-install-rollback.*" >/dev/null && grep -q "retained path" <<<"$out" && jq -r .text "$TMP/spool"/*SelfUpdate*.json | grep -q "잔존 경로"'
+  'compgen -G "$STATE/self-update-install-rollback.*" >/dev/null && grep -q "retained path" <<<"$out" && jq -r .text "$TMP/spool"/*SelfUpdate*.json | qgrep "잔존 경로"'
 rm -f "$FAKEBIN/rm"
 rm -rf "$STATE"/self-update-install-rollback.*
 
@@ -937,19 +937,19 @@ ok "restart failure keeps the deployed installed SHA" \
   '[ "$(cat "$STATE/self-update.installed-sha")" = "$(git -C "$REPO" rev-parse HEAD)" ]'
 ok "restart failure audit is explicit and names the degraded service" \
   'grep -q "\"result\":\"restart-failures\"" "$STATE/self-update.log" && grep -q "\"name\":\"bad-unit\",\"ok\":false" "$STATE/self-update.log"'
-ok "failure notification queued" 'jq -r .text "$TMP/spool"/*SelfUpdate*.json 2>/dev/null | grep -q "재시작 실패"'
+ok "failure notification queued" 'jq -r .text "$TMP/spool"/*SelfUpdate*.json 2>/dev/null | qgrep "재시작 실패"'
 ok "failure notice counts failed and restarted services (#2570)" \
-  'fail_notice | grep -qF "서비스 4개 재시작 실패 — " && fail_notice | grep -qF "(1개 성공, 재시도 후)"'
+  'fail_notice | qgrep -F "서비스 4개 재시작 실패 — " && fail_notice | qgrep -F "(1개 성공, 재시도 후)"'
 ok "failure notice names the unit with systemd's root-cause line (#2570)" \
-  'fail_notice | grep -qF "bad-hande.service (Failed to load environment files: No such file or directory)"'
+  'fail_notice | qgrep -F "bad-hande.service (Failed to load environment files: No such file or directory)"'
 ok "failure reason never comes from a non-manager PID (#2570)" \
-  '! fail_notice | grep -q DECOY && ! grep -q DECOY "$STATE/self-update.log"'
+  '! fail_notice | qgrep DECOY && ! grep -q DECOY "$STATE/self-update.log"'
 ok "journal lookups pin the manager PID and unit field (#2570)" \
   'grep -q -- "_PID=1 UNIT=bad-hande.service" "$TMP/journalctl.calls" && grep -q -- "--since @[0-9]" "$TMP/journalctl.calls" && grep -q -- "_PID=4242 USER_UNIT=bad-user.service" "$TMP/journalctl.calls"'
 ok "user-scope failure reason is read via the user manager (#2570)" \
-  'fail_notice | grep -qF "bad-user.service (Failed at step EXEC spawning /nope: No such file or directory)"'
+  'fail_notice | qgrep -F "bad-user.service (Failed at step EXEC spawning /nope: No such file or directory)"'
 ok "no journal entry falls back to systemctl show result/status (#2570)" \
-  'fail_notice | grep -qF "bad-unit (result=exit-code status=3)"'
+  'fail_notice | qgrep -F "bad-unit (result=exit-code status=3)"'
 ok "hostile reason is sanitized and capped at 160 chars (#2570)" \
   'r="$(fail_audit | jq -r ".services[] | select(.name == \"bad-hostile.service\") | .reason")" && n="$(jq -rn --arg r "$r" "\$r | length")" && [ "$n" -le 160 ] && [ "$n" -ge 100 ] && [[ "$r" == "Failed to x "*EVIL*"…" ]] && ! LC_ALL=C grep -q "[[:cntrl:]]" <<<"$r" && ! grep -q $'"'"'\xe2\x80\xae'"'"' <<<"$r" && ! fail_notice | LC_ALL=C grep -q $'"'"'\x1b'"'"''
 ok "audit keeps its shape and adds reason only to failed services (#2570)" \
@@ -1010,7 +1010,7 @@ ok "setup failure restores Hermes honcho artifact" 'grep -q "oldHoncho" "$HERMES
 ok "setup failure restores Codex GitHub policy config byte-for-byte (#1131)" \
   '[ "$(sha256sum "$TMP/codex/config.toml")" = "$CODEX_CFG_BEFORE" ]'
 ok "rollback notification names the restored scope honestly (#1131)" \
-  'jq -r .text "$TMP/spool"/*SelfUpdate*.json | grep -q "Codex GitHub 정책 설정"'
+  'jq -r .text "$TMP/spool"/*SelfUpdate*.json | qgrep "Codex GitHub 정책 설정"'
 ok "setup failure keeps managed absent artifact absent" '[ ! -e "$CLAUDE/headless.sh" ]'
 ok "setup failure restores the skill manifest of the restored trees (#2742)" \
   '[ "$(cat "$STATE/repo-skills.manifest")" = "alpha recorded-v1" ]'
@@ -1281,8 +1281,8 @@ rm -f "$TMP/spool"/*.json
 git -C "$REPO" checkout -q -b sidetrack
 out="$(CCC_SELF_UPDATE_AUTO_RECOVER=0 run_selfup run 2>&1)"; rc=$?
 ok "wrong-branch exits 4 (auto-recover off)" '[ "$rc" = 4 ]'
-ok "wrong-branch notifies" 'spool_text | grep -q "self-update 정지" && spool_text | grep -q "sidetrack"'
-ok "wrong-branch dedup keys on reason, not SHA" 'spool_dedup | grep -qx "SelfUpdate:stalled-wrong-branch"'
+ok "wrong-branch notifies" 'spool_text | qgrep "self-update 정지" && spool_text | qgrep "sidetrack"'
+ok "wrong-branch dedup keys on reason, not SHA" 'spool_dedup | qgrep -x "SelfUpdate:stalled-wrong-branch"'
 # The abort line used to record only reason= and repo=, so a later reader could
 # not tell a stray feature branch from a misconfigured branch setting (#1328).
 ok "wrong-branch abort logs the offending branch and the expected one" \
@@ -1294,13 +1294,13 @@ rm -f "$TMP/spool"/*.json
 echo dirt > "$REPO/dirt.txt"
 out="$(run_selfup run 2>&1)"; rc=$?
 ok "dirty-tree exits 4" '[ "$rc" = 4 ]'
-ok "dirty-tree notifies" 'spool_dedup | grep -qx "SelfUpdate:stalled-dirty-tree"'
+ok "dirty-tree notifies" 'spool_dedup | qgrep -x "SelfUpdate:stalled-dirty-tree"'
 rm -f "$REPO/dirt.txt"
 
 rm -f "$TMP/spool"/*.json
 out="$(REPO_OVERRIDE="$TMP/not-a-repo" run_selfup run 2>&1)"; rc=$?
 ok "no-repo exits 4" '[ "$rc" = 4 ]'
-ok "no-repo notifies" 'spool_dedup | grep -qx "SelfUpdate:stalled-no-repo"'
+ok "no-repo notifies" 'spool_dedup | qgrep -x "SelfUpdate:stalled-no-repo"'
 
 # fetch failure is transient: it must stay quiet until it has burned consecutive
 # scheduled ticks, then alert.
@@ -1311,7 +1311,7 @@ ok "fetch-failed exits 5" '[ "$rc" = 5 ]'
 ok "first fetch failure stays quiet" '[ -z "$(spool_text)" ]'
 ok "first fetch failure counted" '[ "$(cat "$STATE/self-update.fetch-failures")" = 1 ]'
 out="$(run_selfup run 2>&1)"; rc=$?
-ok "second consecutive fetch failure notifies" 'spool_dedup | grep -qx "SelfUpdate:stalled-fetch-failed"'
+ok "second consecutive fetch failure notifies" 'spool_dedup | qgrep -x "SelfUpdate:stalled-fetch-failed"'
 git -C "$REPO" remote set-url origin "$ORIGIN"
 rm -f "$TMP/spool"/*.json
 out="$(run_selfup run 2>&1)"; rc=$?
@@ -1355,7 +1355,7 @@ wt_untouched() { # HEAD, setup marker and service restarts all unchanged
     && [ ! -s "$TMP/systemctl.calls" ]
 }
 wt_reset() { : > "$TMP/systemctl.calls"; rm -f "$TMP/spool"/*.json; : > "$STATE/self-update.log"; }
-wt_notified() { jq -r .dedup "$TMP/spool"/*SelfUpdate*.json 2>/dev/null | grep -qx "SelfUpdate:deferred-worktrees"; }
+wt_notified() { jq -r .dedup "$TMP/spool"/*SelfUpdate*.json 2>/dev/null | qgrep -x "SelfUpdate:deferred-worktrees"; }
 
 # (1) a linked worktree INSIDE the checkout (not under .claude/worktrees).
 git -C "$REPO" worktree add -q -b wt-gate-in "$REPO/wt-inside" HEAD
@@ -1366,9 +1366,9 @@ ok "#1961 in-checkout linked worktree defers (rc 8)" '[ "$rc" = 8 ] && grep -q "
 ok "#1961 defer message names the in-checkout path" 'grep -qF "$REPO/wt-inside" <<<"$out"'
 ok "#1961 in-checkout defer touches nothing" 'wt_untouched && [ -f "$REPO/wt-inside/wip.txt" ]'
 ok "#1961 defer is logged with reason and path" \
-  'grep "deferred reason=in-checkout-worktrees" "$STATE/self-update.log" | grep -qF "$REPO/wt-inside"'
+  'grep "deferred reason=in-checkout-worktrees" "$STATE/self-update.log" | qgrep -F "$REPO/wt-inside"'
 ok "#1961 defer notifies the owner with the path" \
-  'wt_notified && jq -r .text "$TMP/spool"/*SelfUpdate*.json | grep -qF "$REPO/wt-inside"'
+  'wt_notified && jq -r .text "$TMP/spool"/*SelfUpdate*.json | qgrep -F "$REPO/wt-inside"'
 out="$(run_selfup run --force 2>&1)"; rc=$?
 ok "#1961 --force does not bypass the worktree defer" '[ "$rc" = 8 ] && wt_untouched && [ -f "$REPO/wt-inside/wip.txt" ]'
 git -C "$REPO" worktree remove --force "$REPO/wt-inside"
@@ -1527,7 +1527,7 @@ git -C "$REPO" checkout -q -b switch-off
 git -C "$REPO" push -q origin switch-off
 out="$(CCC_SELF_UPDATE_AUTO_RECOVER=0 run_selfup run 2>&1)"; rc=$?
 ok "CCC_SELF_UPDATE_AUTO_RECOVER=0 keeps fail-closed abort (rc 4)" '[ "$rc" = 4 ]'
-ok "kill-switch abort notifies as stalled" 'spool_dedup | grep -qx "SelfUpdate:stalled-wrong-branch"'
+ok "kill-switch abort notifies as stalled" 'spool_dedup | qgrep -x "SelfUpdate:stalled-wrong-branch"'
 git -C "$REPO" checkout -q main
 git -C "$REPO" branch -qD switch-off
 
@@ -2143,7 +2143,7 @@ printf 'exit 3\n' > "$CLAUDE/self-update.prepare-cmd"
 nm_bump none-prepare
 nm_run run >/dev/null 2>&1; rc=$?
 ok "notify=none: prepare failure still exits 15" '[ "$rc" = 15 ]'
-ok "notify=none: prepare failure is still pushed to the owner" 'nm_spool_dedup | grep -q "^SelfUpdate:prepare-fail-"'
+ok "notify=none: prepare failure is still pushed to the owner" 'nm_spool_dedup | qgrep "^SelfUpdate:prepare-fail-"'
 ok "notify=none: the pushed alert is logged as overriding the mode" \
   'grep -q "notify=pushed mode=none class=alert dedup=SelfUpdate:prepare-fail-" "$STATE/self-update.log"'
 ok "notify=none: the failure is not logged as suppressed" '! grep -q "notify=suppressed reason=operator-notify-none dedup=SelfUpdate:prepare-fail" "$STATE/self-update.log"'
@@ -2152,7 +2152,7 @@ ok "notify=none: the failure is not logged as suppressed" '! grep -q "notify=sup
 nm_fresh none-stall none
 echo dirt > "$REPO/dirt-2589.txt"
 nm_run run >/dev/null 2>&1; rc=$?
-ok "notify=none: a stall (dirty tree) is still pushed" '[ "$rc" = 4 ] && nm_spool_dedup | grep -qx "SelfUpdate:stalled-dirty-tree"'
+ok "notify=none: a stall (dirty tree) is still pushed" '[ "$rc" = 4 ] && nm_spool_dedup | qgrep -x "SelfUpdate:stalled-dirty-tree"'
 rm -f "$REPO/dirt-2589.txt"
 
 # failures: explicit name for the same policy — success muted, failure pushed.
@@ -2164,7 +2164,7 @@ ok "notify=failures: the suppressed success is logged" \
   'grep -q "notify=suppressed reason=operator-notify-failures dedup=SelfUpdate:ok-.* class=info" "$STATE/self-update.log"'
 echo dirt > "$REPO/dirt-2589.txt"
 nm_run run >/dev/null 2>&1; rc=$?
-ok "notify=failures: a stall is pushed" '[ "$rc" = 4 ] && nm_spool_dedup | grep -qx "SelfUpdate:stalled-dirty-tree"'
+ok "notify=failures: a stall is pushed" '[ "$rc" = 4 ] && nm_spool_dedup | qgrep -x "SelfUpdate:stalled-dirty-tree"'
 rm -f "$REPO/dirt-2589.txt"
 ok "notify=failures via env overrides an operator file" \
   'rm -f "$TMP/spool"/*.json; printf "%s\n" all > "$CLAUDE/self-update.notify"; nm_bump failures-env; CCC_SELF_UPDATE_NOTIFY=failures nm_run run >/dev/null 2>&1; ! ls "$TMP/spool"/*SelfUpdate*.json >/dev/null 2>&1'
@@ -2361,7 +2361,7 @@ ok "#2667 idle resumed tick restarts the deferred generation" \
 ok "#2667 activation verified and every rollback snapshot removed" \
   '[ "$(jq -r .outcome "$PENDING_2667")" = activated ] && ! compgen -G "$STATE/self-update-install-rollback.*" >/dev/null'
 ok "#2667 completion notice says the deferred restart finished" \
-  'jq -r .text "$TMP/spool"/*SelfUpdate*.json 2>/dev/null | grep -q "보류됐던 재시작 완료"'
+  'jq -r .text "$TMP/spool"/*SelfUpdate*.json 2>/dev/null | qgrep "보류됐던 재시작 완료"'
 ok "#2667 the tick after that is a plain up-to-date" \
   ': > "$TMP/systemctl.calls"; o="$(run_selfup run 2>&1)"; [ "$?" = 0 ] && grep -q "already up to date" <<<"$o" && [ "$(hande_restarts_2667)" = 0 ]'
 
@@ -2482,7 +2482,7 @@ seed_old_copies() { # <dest>: the 09-10 shape — all files present, one stale
   for n in "${A2A_NAMES[@]}"; do cp "$TMP/seed/scripts/$n" "$1/$n"; done
   printf '#!/bin/sh\n# 09-10\n' > "$1/skills-intake-revise-handler.sh"
 }
-ok "installer --list names the four handler files" '[ "${#A2A_NAMES[@]}" = 4 ] && printf "%s\n" "${A2A_NAMES[@]}" | grep -qx a2a-intent-dispatcher.sh'
+ok "installer --list names the four handler files" '[ "${#A2A_NAMES[@]}" = 4 ] && printf "%s\n" "${A2A_NAMES[@]}" | qgrep -x a2a-intent-dispatcher.sh'
 
 bump2357 not-installed
 : > "$STATE/self-update.log"; : > "$TMP/systemctl.calls"
@@ -2501,7 +2501,7 @@ ok "drifted copies are reinstalled from the checkout on a changed tick" \
 ok "reinstall keeps the installer backup of the stale copy" 'grep -lq "09-10" "$SBIN"/skills-intake-revise-handler.sh.bak-*'
 ok "reinstall restarts nothing beyond the allowlisted services" '! grep -qv "hermes-broker" "$TMP/systemctl.calls"'
 ok "completion notice and stdout mention the handler refresh" \
-  'grep -q "A2A 핸들러 갱신 1곳" <<<"$out" && jq -r .text "$TMP/spool"/*SelfUpdate*.json | grep -q "A2A 핸들러 갱신 1곳"'
+  'grep -q "A2A 핸들러 갱신 1곳" <<<"$out" && jq -r .text "$TMP/spool"/*SelfUpdate*.json | qgrep "A2A 핸들러 갱신 1곳"'
 ok "drift refresh is not a doctor-visible abort" '! grep -q " abort reason=" "$STATE/self-update.log" && grep "^{" "$STATE/self-update.log" | tail -1 | jq -e ".result == \"ok\"" >/dev/null'
 
 # shellcheck disable=SC2034  # baks_before is read via eval inside ok()
@@ -2535,7 +2535,7 @@ out="$(run2357 2>&1)"; rc=$?
 ok "installer failure does not fail or roll back the update" \
   '[ "$rc" = 0 ] && [ "$(git -C "$REPO" rev-parse HEAD)" = "$(git -C "$TMP/seed" rev-parse HEAD)" ] && grep "^{" "$STATE/self-update.log" | tail -1 | jq -e ".result == \"ok\"" >/dev/null'
 ok "installer failure is logged, warned and notified" \
-  'grep -q "a2a-handlers reinstall failed dest=$SBIN rc=1" "$STATE/self-update.log" && grep -q "installed A2A handler refresh failed" <<<"$out" && jq -r .text "$TMP/spool"/*SelfUpdate*.json | grep -q "A2A 핸들러 갱신 실패"'
+  'grep -q "a2a-handlers reinstall failed dest=$SBIN rc=1" "$STATE/self-update.log" && grep -q "installed A2A handler refresh failed" <<<"$out" && jq -r .text "$TMP/spool"/*SelfUpdate*.json | qgrep "A2A 핸들러 갱신 실패"'
 ok "installer failure leaves the installed copy untouched" 'grep -q "# stale" "$SBIN/a2a-intent-dispatcher.sh"'
 
 # A zero exit that did not actually converge the files is still a failure.
@@ -2565,7 +2565,7 @@ chmod 0755 "$SBIN"
 ok "unwritable dest is skipped with one log line and the update stays ok" \
   '[ "$rc" = 0 ] && [ "$(grep -c "a2a-handlers skip dest=$SBIN reason=not-writable" "$STATE/self-update.log")" = 1 ] && ! grep -q "a2a-handlers reinstall" "$STATE/self-update.log" && grep -q "# stale" "$SBIN/a2a-intent-dispatcher.sh"'
 ok "unwritable dest raises no warning or notification" \
-  '! grep -q "handler refresh failed" <<<"$out" && ! jq -r .text "$TMP/spool"/*SelfUpdate*.json 2>/dev/null | grep -q "A2A 핸들러 갱신 실패"'
+  '! grep -q "handler refresh failed" <<<"$out" && ! jq -r .text "$TMP/spool"/*SelfUpdate*.json 2>/dev/null | qgrep "A2A 핸들러 갱신 실패"'
 
 # Termux / non-root destination: ~/a2a-broker-worker follows HOME.
 rm -f "$SBIN"/*
@@ -2679,7 +2679,7 @@ a2a_sha="$(git -C "$REPO" rev-parse HEAD)"
 : > "$STATE/self-update.log"; rm -f "$TMP/spool"/*.json
 out="$(run2357 2>&1)"; rc=$?
 ok "up-to-date installer failure: exit 0, logged, warned, notified once" \
-  '[ "$rc" = 0 ] && grep -q "a2a-handlers reinstall failed dest=$SBIN rc=1 tick=up-to-date" "$STATE/self-update.log" && grep -q "installed A2A handler refresh failed" <<<"$out" && [ "$(a2a_fail_notices "$a2a_sha")" = 1 ] && jq -r .text "$TMP/spool"/*SelfUpdate*.json | grep -q "A2A 핸들러 갱신 실패"'
+  '[ "$rc" = 0 ] && grep -q "a2a-handlers reinstall failed dest=$SBIN rc=1 tick=up-to-date" "$STATE/self-update.log" && grep -q "installed A2A handler refresh failed" <<<"$out" && [ "$(a2a_fail_notices "$a2a_sha")" = 1 ] && jq -r .text "$TMP/spool"/*SelfUpdate*.json | qgrep "A2A 핸들러 갱신 실패"'
 : > "$STATE/self-update.log"
 # shellcheck disable=SC2034  # out is read via eval inside ok()
 out="$(run2357 2>&1)"; rc=$?
@@ -2794,7 +2794,7 @@ python3 -c 'import os, sys, time; t = time.time() + 120; os.utime(sys.argv[1], (
 : > "$STATE/self-update.log"; rm -f "$TMP/nw-harness.calls"
 CCC_SELF_UPDATE_NATIVE_WORKER_STALE_CHECK=1 run2357 >/dev/null 2>&1; rc=$?
 ok "identity lib changed after start: logged with changed=<lib> and restarted under the opt-in file" \
-  '[ "$rc" = 0 ] && grep -F "native-worker-stale kind=supervise pids=$NWSUP_PID " "$STATE/self-update.log" | grep -qF "changed=$(realpath "$NWLIB") file=$(realpath "$NWSUP") tick=up-to-date action=restart-supervisor (#2791)" && [ "$(cat "$TMP/nw-harness.calls")" = "restart-supervisor --if-idle" ]'
+  '[ "$rc" = 0 ] && grep -F "native-worker-stale kind=supervise pids=$NWSUP_PID " "$STATE/self-update.log" | qgrep -F "changed=$(realpath "$NWLIB") file=$(realpath "$NWSUP") tick=up-to-date action=restart-supervisor (#2791)" && [ "$(cat "$TMP/nw-harness.calls")" = "restart-supervisor --if-idle" ]'
 rm -f "$NWSUP_OPTIN"
 kill -KILL "$NWSUP_PID" 2>/dev/null || true; wait "$NWSUP_PID" 2>/dev/null || true
 # A stale supervise loop of another checkout is not ours to restart.
@@ -2806,7 +2806,7 @@ python3 -c 'import os, sys, time; t = time.time() + 120; os.utime(sys.argv[1], (
 : > "$STATE/self-update.log"; rm -f "$TMP/nw-harness.calls" "$TMP/nw-harness.rc"
 CCC_SELF_UPDATE_NATIVE_WORKER_STALE_CHECK=1 CCC_SELF_UPDATE_NATIVE_SUPERVISOR_RESTART=1 run2357 >/dev/null 2>&1; rc=$?
 ok "opt-in: another checkout's stale supervise loop is only warned about" \
-  '[ "$rc" = 0 ] && grep -F "kind=supervise pids=$NWOTHER_PID " "$STATE/self-update.log" | grep -q "action=none" && [ ! -e "$TMP/nw-harness.calls" ]'
+  '[ "$rc" = 0 ] && grep -F "kind=supervise pids=$NWOTHER_PID " "$STATE/self-update.log" | qgrep "action=none" && [ ! -e "$TMP/nw-harness.calls" ]'
 kill -KILL "$NWOTHER_PID" 2>/dev/null || true; wait "$NWOTHER_PID" 2>/dev/null || true
 kill -KILL "$NW2791_PID" 2>/dev/null || true; wait "$NW2791_PID" 2>/dev/null || true
 rm -f "$CLAUDE/self-update.services"

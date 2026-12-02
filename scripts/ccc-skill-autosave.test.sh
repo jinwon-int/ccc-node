@@ -31,12 +31,7 @@ mkdir -p "$CCC_CLAUDE_DIR/state" "$CCC_CLAUDE_DIR/skills"
 chmod 700 "$CCC_CLAUDE_DIR/state" "$CCC_CLAUDE_DIR/skills"
 
 ok() { if eval "$2"; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: $1"; fi; }
-# `<producer> | grep -q PAT` is racy under `set -o pipefail`: grep -q exits on
-# the first match, a producer still writing gets SIGPIPE, and pipefail turns a
-# match into a failure (#3018: "status reflects autonomy=kill" failed with
-# "printf: write error: Broken pipe" in a merge-queue run). qgrep reads the
-# whole input first, then greps a here-string, so the producer always finishes.
-qgrep() { local _in; _in=$(cat); grep -q "$@" <<<"$_in"; }
+# qgrep (SIGPIPE-safe piped grep -q, #3018) comes from claude/hooks/lib/test-stub.sh.
 
 make_transcript() {
   local path="$1" turns="${2:-6}"
