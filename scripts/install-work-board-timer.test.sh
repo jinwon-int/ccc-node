@@ -36,7 +36,7 @@ ok "service runs the board from this checkout with org, page, state and result f
 ok "service is a capped oneshot with HOME and PATH pinned" \
   'grep -qx "Type=oneshot" <<<"$out" && grep -qx "TimeoutStartSec=1500" <<<"$out" && grep -qx "Environment=HOME=$TMP/home" <<<"$out" && grep -q "^Environment=PATH=$TMP/home/.local/bin:" <<<"$out"'
 ok "no notify line when the notifier is absent, and no blank line left behind" \
-  '! grep -q "ExecStopPost" <<<"$out" && ! sed -n "/^\[Service\]/,/^PrivateTmp/p" <<<"$out" | grep -q "^$"'
+  '! grep -q "ExecStopPost" <<<"$out" && ! sed -n "/^\[Service\]/,/^PrivateTmp/p" <<<"$out" | qgrep "^$"'
 : > "$TMP/home/.claude/hooks/lib/detached_jobs.py"
 out="$(inst --org example-org)"
 ok "with the notifier present, one line per run: info on success, notice on failure" \

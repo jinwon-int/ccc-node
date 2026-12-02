@@ -192,7 +192,7 @@ for i in $(seq 1 12); do
 done
 out="$(python3 "$MOD" sweep "$REG" --max-bytes 400)"
 ok "sweep honours --max-bytes" '[ "$(printf %s "$out" | wc -c)" -le 420 ]'
-ok "overflow rows are summarised, not dropped silently" 'grep -q "외 " <<<"$out" || grep -q "truncated" <<<"$out"'
+ok "overflow rows are summarised, not dropped silently" 'grep -q "외 " <<<"$out" || qgrep "truncated" <<<"$out"'
 
 # ---- CLI contract -----------------------------------------------------------
 out="$(python3 "$MOD" register --unit x 2>&1; echo "rc=$?")"
@@ -341,12 +341,12 @@ out="$(python3 "$MOD" notify 2>&1)"
 ok "#2710: notify usage says the default info tier waits for the 09:00 digest" 'grep -q "09:00" <<<"$out" && grep -q -- "--tier notice" <<<"$out"'
 printf 'progress 1\n\n  7일 중   6일   통과  \n\n' > "$TMP/r.result"
 python3 "$MOD" notify --unit t5 --exit 0 --result-file "$TMP/r.result" >/dev/null
-ok "#2710: --result-file injects the last non-empty line, whitespace-collapsed" 'spool_rec t5 | grep -q "· 결과: 7일 중 6일 통과$"'
+ok "#2710: --result-file injects the last non-empty line, whitespace-collapsed" 'spool_rec t5 | qgrep "· 결과: 7일 중 6일 통과$"'
 python3 -c 'print("z"*5000)' > "$TMP/big.result"
 python3 "$MOD" notify --unit t6 --exit 0 --result-file "$TMP/big.result" >/dev/null
 ok "#2710: the result is capped at 280 chars" '[ "$(spool_rec t6 | grep -o "z*" | awk "{ if (length > m) m = length } END { print m }")" = 280 ]'
 python3 "$MOD" notify --unit t7 --exit 0 --result-file "$TMP/missing.result" >/dev/null
-ok "#2710: a missing result file still queues the notice, without a result" 'spool_rec t7 | grep -q "EXIT=0" && ! spool_rec t7 | grep -q "결과:"'
+ok "#2710: a missing result file still queues the notice, without a result" 'spool_rec t7 | qgrep "EXIT=0" && ! spool_rec t7 | qgrep "결과:"'
 
 out="$(python3 "$MOD" schedule --unit s10 --at 05:00 --log "$TMP/s10.log" --print -- true)"
 ok "#2710: schedule defaults the notice to tier notice" 'grep -q -- "--tier notice" <<<"$out" && ! grep -q -- "--user" <<<"$out"'
@@ -904,7 +904,7 @@ HOME=/home/sched bash -c "$(cat "$TMP/dur-a.exec")"
 # shellcheck disable=SC2034  # read via eval inside ok()
 rc=$?
 ok "#2827A: the unescaped wrapper runs the job, keeps its exit code, writes EXIT= and a notice" \
-  '[ "$rc" = 4 ] && grep -q "^ran /home/sched$" "$TMP/dur-a.log" && tail -1 "$TMP/dur-a.log" | grep -qx "EXIT=4" \
+  '[ "$rc" = 4 ] && grep -q "^ran /home/sched$" "$TMP/dur-a.log" && tail -1 "$TMP/dur-a.log" | qgrep -x "EXIT=4" \
    && ls "$CCC_PUSH_SPOOL"/*DetachedJob-dur-a-*.json >/dev/null 2>&1'
 ok "#2827A: after the run the wrapper disables the timer and deletes both unit files" \
   '[ ! -e "$UD/dur-a.service" ] && [ ! -e "$UD/dur-a.timer" ] && grep -qx "disable dur-a.timer " "$DLOG"'

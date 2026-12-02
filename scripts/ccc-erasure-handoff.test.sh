@@ -68,7 +68,7 @@ out="$(run node-decommission --queue "$QUEUE" --json)"; rc=$?
 ok "writer exits 0 and writes the manifest" '[ "$rc" = 0 ] && grep -q "manifest written" <<<"$out"'
 MANIFEST="$(grep -oE '/[^ ]+\.json' <<<"$out" | head -1)"
 ok "manifest filename follows the versioned pattern" \
-  'basename "$MANIFEST" | grep -qE "^erasure-handoff-node-decommission-[0-9TZ]+\.json$"'
+  'basename "$MANIFEST" | qgrep -E "^erasure-handoff-node-decommission-[0-9TZ]+\.json$"'
 ok "md twin written next to the json manifest" '[ -f "${MANIFEST%.json}.md" ]'
 ok "manifest carries the versioned schema id" 'grep -qF "\"schema\": \"ccc.erasure-handoff-manifest.v1\"" "$MANIFEST"'
 ok "manifest validates against the shipped schema (structure)" \

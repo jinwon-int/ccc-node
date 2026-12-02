@@ -63,7 +63,7 @@ ok "state dir is owner-only and holds one file per session" \
 ok "no raw session id, command or tool input is persisted — hashes and counters only" \
   '! grep -rq "ABC123\|pytest\|ls -la" "$STATE" && grep -Eq "^[0-9a-f]{32} [0-9]+ [01]$" "$STATE"/*'
 ok "state file name is a session hash, not the session id" \
-  '! ls "$STATE" | grep -q "ABC123"'
+  '! ls "$STATE" | qgrep "ABC123"'
 
 # --- isolation, exclusions, switches ----------------------------------------------
 out="$(run_hook "$(bash_call "other-session" "$CMD")")"

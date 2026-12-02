@@ -630,7 +630,7 @@ ok "#2718 refresh rewrites the marker commit in place, owner-only" \
 ok "#2718 refresh keeps the marker mtime (usage report install time)" \
   '[ "$(stat -c %Y "$CHURN_MARKER")" = "$churn_mtime_before" ]'
 ok "#2718 refresh leaves the skill files untouched" \
-  '[ "$(stat -c %i "$CHURN_CLAUDE/release-checklist/SKILL.md")" = "$churn_inode_before" ] && ! ls -A "$CHURN_CLAUDE/release-checklist" | grep -q "^\.ccc-fleet-marker-"'
+  '[ "$(stat -c %i "$CHURN_CLAUDE/release-checklist/SKILL.md")" = "$churn_inode_before" ] && ! ls -A "$CHURN_CLAUDE/release-checklist" | qgrep "^\.ccc-fleet-marker-"'
 ok "#2718 receipt follows the new ref after a refresh-only apply" \
   'jq -e --arg ref "$REF_MOVED" --arg l "installed@$REF_MOVED" ".commit == \$ref and (.skills | length) == 2 and ([.skills[].lifecycle] | all(. == \$l))" "$CHURN_STATE/installed.json" >/dev/null'
 out="$(env "${churn_env[@]}" python3 "$SYNC" plan --ref "$REF_MOVED")"; rc=$?

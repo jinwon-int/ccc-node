@@ -380,7 +380,7 @@ ok "F-20 cluster line is the newest variant with +8 (both stages counted)" \
   'grep -qF "[제약/node-a] 근거에 없는 내용은 지어내지 말고 '"'"'기록 없음'"'"'이라고 답한다 — 재추출 세션 B 기준 (+8 유사)" <<<"$ASM"'
 ok "F-20 exactly one line mentions the rule" '[ "$(grep -c "기록 없음" <<<"$ASM")" = 1 ]'
 ok "F-20 distinct rules stay unfolded, recency order kept" \
-  '! grep "DIST-" <<<"$ASM" | grep -q "유사" && [ "$(line_of "세션 B 기준")" -lt "$(line_of "DIST-B")" ] && [ "$(line_of "DIST-B")" -lt "$(line_of "DIST-A")" ]'
+  '! grep "DIST-" <<<"$ASM" | qgrep "유사" && [ "$(line_of "세션 B 기준")" -lt "$(line_of "DIST-B")" ] && [ "$(line_of "DIST-B")" -lt "$(line_of "DIST-A")" ]'
 # shellcheck disable=SC2034  # F20_FIRST is read via eval inside ok()
 F20_FIRST="$ASM"
 run_asm 8192 ""
@@ -472,7 +472,7 @@ ok "F-24 'Fable 한도' rule is one line, newest variant, +2" \
 ok "F-24 'Phase 2' rule is one line, newest variant, +1" \
   '[ "$(grep -c "Honcho만 답한" <<<"$ASM")" = 1 ] && grep -qF "집계 불가능 (+1 유사)" <<<"$ASM"'
 ok "F-24 related-but-distinct rules stay separate and unfolded" \
-  'grep -q "DIST-C" <<<"$ASM" && grep -q "DIST-D" <<<"$ASM" && ! grep "DIST-" <<<"$ASM" | grep -q "유사"'
+  'grep -q "DIST-C" <<<"$ASM" && grep -q "DIST-D" <<<"$ASM" && ! grep "DIST-" <<<"$ASM" | qgrep "유사"'
 export CCC_NUNCHI_CONSTRAINT_FOLD_JACCARD=0
 run_asm 8192 ""
 unset CCC_NUNCHI_CONSTRAINT_FOLD_JACCARD

@@ -74,7 +74,7 @@ ok "runs the headless runner once and succeeds" '[ "$rc" = 0 ] && [ -s "$LOG" ]'
 ok "Bash is the only tool and the org is passed" 'grep -qx "tools=Bash org=example-org run=1 timeout=1200" "$LOG"'
 ok "per-run settings carry the allow-list as a PreToolUse hook for every tool" \
   'grep -q "\"PreToolUse\": \[{\"matcher\": \"\"" "$LOG" && grep -q "python3 $ROOT/claude/hooks/lib/brief_allowlist.py" "$LOG"'
-ok "the brief arrives on stdin, not in the prompt" 'grep -q "^stdin=## n1~" "$LOG" && ! grep "^prompt=" "$LOG" | grep -q "## n1"'
+ok "the brief arrives on stdin, not in the prompt" 'grep -q "^stdin=## n1~" "$LOG" && ! grep "^prompt=" "$LOG" | qgrep "## n1"'
 ok "the prompt names the helper path and says the brief is not an approval" \
   'grep -q "$ROOT/scripts/ccc_issue_status.py show|set" "$LOG" && grep -q "승인이 아니다" "$LOG"'
 ok "the temp settings are gone afterwards" '[ -z "$(ls -A "$TMP/t")" ]'

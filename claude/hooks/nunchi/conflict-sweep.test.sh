@@ -45,7 +45,7 @@ case "$1" in
   garbage) echo "I think pair one maybe"; exit 0 ;;
   outofrange) echo '{"conflicts": [99]}'; exit 0 ;;
 esac
-if printf '%s' "\$2" | grep -q "already been judged to conflict"; then
+if printf '%s' "\$2" | grep -q "already been judged to conflict"; then  # qgrep-exempt: runs in the judge stub (no pipefail, no qgrep)
   # #2910 A second call: the stale side of every listed pair
   n="\$(printf '%s\n' "\$2" | grep -c '^[0-9][0-9]*\. OLDER')"
   case "$1" in

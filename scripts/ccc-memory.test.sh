@@ -1470,7 +1470,7 @@ ok "time-less query carries no nl_as_of marker" '[ "$rc" = 0 ] && jq -e '\''.tem
 
 # restore the structured-fact index for the secret-redaction test below
 CCC_STATE_DIR="$state" CCC_MEMORY_CACHE_DIR="$cache" CCC_MEMORY_DIR="$mem" CCC_MEMORY_FACTS_FILE="$facts" bash "$ROOT/scripts/ccc-memory-index.sh" rebuild >/dev/null 2>&1
-ok "structured fact indexing redacts secrets" '! python3 - <<PY | grep -q VALUE_SHOULD_NOT_INDEX_FACT
+ok "structured fact indexing redacts secrets" '! python3 - <<PY | qgrep VALUE_SHOULD_NOT_INDEX_FACT
 import sqlite3
 con=sqlite3.connect("$state/memory-index.sqlite")
 print("\n".join(r[0] for r in con.execute("select content from memory_docs")))

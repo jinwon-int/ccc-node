@@ -127,7 +127,7 @@ run_hook_path "$BIN_PYFAIL" '{"tool_name":"Skill","tool_input":{"skill":"alpha"}
 ok "curator_nonzero exits 0" '[ "$rc" -eq 0 ]'
 ok "curator_nonzero line carries the skill name as a fourth field" \
   '[ "$(nlines)" = 3 ] && [ "$(last_nf)" = 4 ] &&
-   tail -n 1 "$LOG" | grep -q " wrapper:curator_nonzero alpha$"'
+   tail -n 1 "$LOG" | qgrep " wrapper:curator_nonzero alpha$"'
 
 # curator.py missing: run a copy of the hook from a directory that lacks it.
 mkdir -m 700 "$TMP/nohost"
@@ -158,7 +158,7 @@ run_hook '{"tool_name":"Skill","tool_input":{"skill":"ghost-skill"}}' || rc=$?
 ok "curator fail-open bump exits 0" '[ "$rc" -eq 0 ]'
 ok "curator:<reason> line carries the skill name" \
   '[ "$(nlines)" = 7 ] && [ "$(last_nf)" = 4 ] &&
-   tail -n 1 "$LOG" | grep -q " curator:contract:[a-z_]* ghost-skill$"'
+   tail -n 1 "$LOG" | qgrep " curator:contract:[a-z_]* ghost-skill$"'
 
 # --- happy path: a recording bump must not degrade the log --------------------
 SKILL="$CCC_CLAUDE_DIR/skills/alpha"
@@ -178,7 +178,7 @@ run_hook '{"tool_name":"Skill","tool_input":{"skill":"bad\nskill name"}}' || rc=
 ok "multiline skill name exits 0" '[ "$rc" -eq 0 ]'
 ok "multiline skill name is folded to one three-field line" \
   '[ "$(nlines)" = "$((before + 1))" ] &&
-   tail -n 1 "$LOG" | grep -qE " curator:contract:[a-z_]* bad skill name$"'
+   tail -n 1 "$LOG" | qgrep -E " curator:contract:[a-z_]* bad skill name$"'
 
 long_name="$(printf 'a%.0s' $(seq 1 80))"
 rc=0
@@ -214,7 +214,7 @@ ok "slow bump: no degraded line before the job finishes" '[ "$(nlines)" = "$befo
 settle "$HOOK"
 ok "slow bump: the detached job still writes curator_nonzero with the name" \
   '[ "$(nlines)" = "$((before + 1))" ] &&
-   tail -n 1 "$LOG" | grep -q " wrapper:curator_nonzero slowpoke$"'
+   tail -n 1 "$LOG" | qgrep " wrapper:curator_nonzero slowpoke$"'
 
 # --- #2960: back-to-back skill calls overlap their bumps, none is lost --------
 # The foreground no longer waits, so ten calls in a row start ten bumps that
@@ -240,7 +240,7 @@ rc=0
 # shellcheck disable=SC2034  # launcher_out is read via eval inside ok()
 launcher_out="$(python3 "$HERE/curator_run.py" bump --event use --name alpha 2>/dev/null)" || rc=$?
 ok "launcher passes curator.py arguments and output through" \
-  '[ "$rc" -eq 0 ] && printf "%s" "$launcher_out" | grep -q "\"recorded\": true"'
+  '[ "$rc" -eq 0 ] && printf "%s" "$launcher_out" | qgrep "\"recorded\": true"'
 
 # --- log hygiene: owner-only, hard size cap -----------------------------------
 ok "degraded.log is owner-only" '[ "$(stat -c %a "$LOG")" = 600 ]'

@@ -724,7 +724,7 @@ STUB
 chmod +x "$TMP/neutralize"
 out="$(env "PATH=$BIN:$PATH" python3 "$TMP/llm-driver.py" "$PROMOTER" "$TMP" "$TMP/neutralize")"
 ok "custom review LLM command repairs the candidate" \
-  'jq -e ".repaired == true" >/dev/null <<<"$out" && jq -r ".cmd[0]" <<<"$out" | grep -q neutralize'
+  'jq -e ".repaired == true" >/dev/null <<<"$out" && jq -r ".cmd[0]" <<<"$out" | qgrep neutralize'
 
 # ─── R2 end-to-end: dispatch → verdict → revise → republish (hermetic) ──────
 
@@ -1049,7 +1049,7 @@ out="$(env "${r2_env[@]}" python3 "$PROMOTER" collect)"; rc=$?
 ok "malformed verdict consumed as a handler failure"   '[ "$rc" = 0 ] && jq -e ".revise.verdicts[0].outcome == \"verdict-malformed\"" >/dev/null <<<"$out" && jq -e "select(.kind==\"a2a-verdict\" and .status==\"malformed\")" >/dev/null "$ledger"'
 ok "malformed verdict triggers no revision dispatch"   '[ "$(jq -s "[.[] | select(.name==\"r2-mal\" and .kind==\"a2a-revise-dispatch\")] | length" "$ledger")" = 0 ]'
 ok "malformed verdict records a specific reason (#1629)"   'jq -e "select(.kind==\"a2a-verdict\" and .status==\"malformed\") | .reason == \"verdict_value_invalid\"" >/dev/null "$ledger" && jq -e ".revise.verdicts[0].reason == \"verdict_value_invalid\"" >/dev/null <<<"$out"'
-ok "malformed verdict leaves exactly one diagnostic comment (#1629)"   'grep -c "Collect verdict gate" "$R2_GH_STATE/comments" | grep -qx 1 && grep -q "verdict_value_invalid" "$R2_GH_STATE/comments"'
+ok "malformed verdict leaves exactly one diagnostic comment (#1629)"   'grep -c "Collect verdict gate" "$R2_GH_STATE/comments" | qgrep -x 1 && grep -q "verdict_value_invalid" "$R2_GH_STATE/comments"'
 out="$(env "${r2_env[@]}" python3 "$PROMOTER" collect)"
 ok "malformed diagnostic comment is not repeated on later runs (#1629)"   '[ "$(grep -c "Collect verdict gate" "$R2_GH_STATE/comments")" = 1 ]'
 

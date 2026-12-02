@@ -30,7 +30,7 @@ cleanup() {
     while IFS= read -r p; do
         [ -n "$p" ] || continue
         [ -r "/proc/$p/cmdline" ] || continue
-        if tr '\0' ' ' < "/proc/$p/cmdline" | grep -q '^sleep '; then
+        if tr '\0' ' ' < "/proc/$p/cmdline" | qgrep '^sleep '; then
             kill "$p" 2>/dev/null || true
         fi
     done < "$SPAWNED_PIDS"

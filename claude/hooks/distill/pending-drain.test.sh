@@ -352,7 +352,7 @@ gate_job="$(grep -l '"session_id":"sess-gate"' "$STATE"/distill-pending/*.json 2
 # The inline SessionEnd worker still holds the claim while it extracts; a
 # drain that fires during that window sees job-lock-held, not a healthy gate.
 wait_for '[ -n "$gate_job" ] && [ -e "$gate_job.lock" ] && flock -n "$gate_job.lock" true 2>/dev/null'
-wait_for 'grep -q "pending retained reason=pipeline-failed" "$STATE/distill.log" || grep -q "pending completed" "$STATE/distill.log"'
+wait_for 'grep -q "pending retained reason=pipeline-failed" "$STATE/distill.log" || qgrep "pending completed" "$STATE/distill.log"'
 : > "$STATE/distill.log"
 HOME="$TMP/home" CCC_STATE_DIR="$STATE" CCC_DISTILL_PENDING_NPROC=3 \
   CCC_DISTILL_FAIL_BACKOFF_SEC=0 \
@@ -361,7 +361,7 @@ HOME="$TMP/home" CCC_STATE_DIR="$STATE" CCC_DISTILL_PENDING_NPROC=3 \
   bash "$DRAIN" >/dev/null 2>&1
 ok "load-gate: healthy node drains normally" \
   'wait_for '\''grep -q "\[pending-drain\] spawned job=" "$STATE/distill.log"'\'''
-wait_for 'grep -q "pending retained reason=pipeline-failed" "$STATE/distill.log" || grep -q "pending dead-lettered" "$STATE/distill.log"'
+wait_for 'grep -q "pending retained reason=pipeline-failed" "$STATE/distill.log" || qgrep "pending dead-lettered" "$STATE/distill.log"'
 ok "load-gate: healthy drain retains the failing job" \
   '[ "$(find "$STATE/distill-pending" -maxdepth 1 -type f -name "*.json" | wc -l | tr -d " ")" -ge 1 ]'
 

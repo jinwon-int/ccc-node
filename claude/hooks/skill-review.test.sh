@@ -97,11 +97,11 @@ payload sess-1 "$TRANS" "/root/work" | CCC_SKILL_REVIEW_STATE_DIR="$STATE" CLAUD
 ok "skill-review hook exits 0" '[ "$rc" = 0 ]'
 ok "skill-review uses the shared setsid spawn mode" 'grep -q "spawned bg pid=.* mode=setsid" "$STATE/skill-review.log"'
 for _ in $(seq 1 30); do
-  find "$STATE/pending-skills" -name SKILL.md 2>/dev/null | grep -q . && [ -f "$STATE/approval-needed.log" ] && grep -q "PENDING_SKILL_REVIEW" "$STATE/approval-needed.log" && break
+  find "$STATE/pending-skills" -name SKILL.md 2>/dev/null | qgrep . && [ -f "$STATE/approval-needed.log" ] && grep -q "PENDING_SKILL_REVIEW" "$STATE/approval-needed.log" && break
   sleep 0.1
 done
-ok "skill-review stages SKILL.md" 'find "$STATE/pending-skills" -name SKILL.md 2>/dev/null | grep -q .'
-ok "skill-review writes meta" 'find "$STATE/pending-skills" -name meta.json 2>/dev/null | grep -q .'
+ok "skill-review stages SKILL.md" 'find "$STATE/pending-skills" -name SKILL.md 2>/dev/null | qgrep .'
+ok "skill-review writes meta" 'find "$STATE/pending-skills" -name meta.json 2>/dev/null | qgrep .'
 # #2032: the model wrote the description unquoted with ": "; the staged draft
 # carries it as one YAML-safe double-quoted line.
 ok "skill-review stages a YAML-safe description line" \
@@ -240,7 +240,7 @@ mkdir -p "$STATE_PIRI"; chmod 700 "$STATE_PIRI"
 payload sess-piri "$TRANS" "/root/work" | CCC_SKILL_REVIEW_STATE_DIR="$STATE_PIRI" CLAUDE_SKILLS_DIR="$SKILLS" \
   CCC_SKILL_PROVIDER=piri CCC_SKILL_REVIEW_COOLDOWN_SECONDS=0 bash "$REVIEW" sessionend >/dev/null 2>&1
 for _ in $(seq 1 30); do
-  find "$STATE_PIRI/pending-skills" -name meta.json 2>/dev/null | grep -q . && break
+  find "$STATE_PIRI/pending-skills" -name meta.json 2>/dev/null | qgrep . && break
   sleep 0.1
 done
 # shellcheck disable=SC2034  # read via eval inside ok()

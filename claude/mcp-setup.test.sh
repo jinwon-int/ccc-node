@@ -270,7 +270,7 @@ borun() { # borun <env assignments...> -- <mcp-setup args...>; sets bo_rc, bo_ou
   # shellcheck disable=SC2034
   bo_rc=$?
 }
-only_browser_calls() { ! grep -Ev "^mcp (add|remove) fleet-browser( |$)" "$TMP/claude.log" | grep -q .; }
+only_browser_calls() { ! grep -Ev "^mcp (add|remove) fleet-browser( |$)" "$TMP/claude.log" | qgrep .; }
 
 borun CCC_BROWSER_MCP_HOST=browser-pilot -- --browser-only
 ok "browser-only: exit 0" '[ "$bo_rc" = 0 ]'

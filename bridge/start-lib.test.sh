@@ -412,7 +412,7 @@ unset CCC_FLOCK_CLI
 # Call-site pins: both run paths claim atomically BEFORE prepare_runtime, and
 # nothing else writes the pid into the lock file any more.
 ok "daemon supervisor claims the lock atomically before prepare_runtime" \
-  'grep -A1 "acquire_token_lock \"\$\$\" || exit 1" "$ROOT/bridge/start.sh" | grep -q prepare_runtime'
+  'grep -A1 "acquire_token_lock \"\$\$\" || exit 1" "$ROOT/bridge/start.sh" | qgrep prepare_runtime'
 ok "no bare write_token_lock claim remains outside acquire_token_lock" \
   '[ "$(grep -c "^ *write_token_lock \"\\$\\$\"" "$ROOT/bridge/start.sh")" = 0 ]'
 

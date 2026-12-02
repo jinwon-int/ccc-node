@@ -188,7 +188,7 @@ check "stale bot branches deleted with git push --delete" \
   '! git -C "$TMP/bump.git" show-ref --verify -q refs/heads/deps/lock-pair-20260829 && ! git -C "$TMP/bump.git" show-ref --verify -q refs/heads/deps/lock-pair-20260822'
 check "current bot branch survives the stale sweep" 'git -C "$TMP/bump.git" show-ref --verify -q refs/heads/deps/lock-pair-20260905'
 check "without a PR-writer token every gh call keeps GH_TOKEN" '! grep -vq "tok=job-tok$" "$TMP/gh.tok"'
-check "rerun records upgrade-all mode" 'git -C "$W" log -1 --format=%B | grep -q "Mode: upgrade-all"'
+check "rerun records upgrade-all mode" 'git -C "$W" log -1 --format=%B | qgrep "Mode: upgrade-all"'
 
 # --- 3b. PR-writer token (#2276): PR calls use it, the rest keeps GH_TOKEN --
 W="$(fresh_repo apptoken)"
@@ -248,7 +248,7 @@ check "approve: exits 0" '[ "$rc" -eq 0 ]'
 check "approve: lists pull_request runs on the bot branch" \
   'grep -q "^api repos/{owner}/{repo}/actions/runs?branch=deps/lock-pair-20260905&event=pull_request&per_page=50 --jq " "$TMP/gh.log"'
 check "approve: list filters on the pushed head SHA and action_required" \
-  'grep "^api repos/{owner}/{repo}/actions/runs?" "$TMP/gh.log" | grep -q "head_sha == \"$HEAD_SHA\" and .conclusion == \"action_required\""'
+  'grep "^api repos/{owner}/{repo}/actions/runs?" "$TMP/gh.log" | qgrep "head_sha == \"$HEAD_SHA\" and .conclusion == \"action_required\""'
 check "approve: POSTs /approve for each run id" \
   'grep -qx "api -X POST repos/{owner}/{repo}/actions/runs/900/approve" "$TMP/gh.log" && grep -qx "api -X POST repos/{owner}/{repo}/actions/runs/901/approve" "$TMP/gh.log"'
 check "approve: exactly two approve calls" '[ "$(grep -c "/approve$" "$TMP/gh.log")" -eq 2 ]'

@@ -309,7 +309,7 @@ expected="$(echo $cids | cut -d' ' -f1-2)"
 ok "CAP keeps the OLDEST facts (created_at ASC — no starvation)" \
   '[ "$first_two" = "$expected" ]'
 ok "overflow rows are recorded as cap-overflow skips" \
-  'grep -c "| skip | cap-overflow |" "$REPORT" | grep -q "^5$"'
+  'grep -c "| skip | cap-overflow |" "$REPORT" | qgrep "^5$"'
 
 # ---- 10. backpressure --------------------------------------------------------
 reset_db

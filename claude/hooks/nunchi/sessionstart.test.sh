@@ -241,7 +241,7 @@ ok "char cap: a constraint larger than the ceiling is left out whole and counted
   '[ "$(printf "%s\n" "$cc_giant_out" | units)" -le 9500 ] && ! grep -q "GIANT-RULE" <<<"$cc_giant_out" && grep -qE "^- \[제약\] 1건 생략\(예산 [0-9]+자, 열린 제약 1건\)" <<<"$cc_giant_out" && grep -q "FACT-039" <<<"$cc_giant_out"'
 cc_leak=0
 for cc_n in 9500 9493 9486 9479 6000 5993; do
-  run_cc "$cc_giant" CCC_NUNCHI_INJECT_MAX_CHARS="$cc_n" | grep -q "Zq9" && cc_leak=$((cc_leak+1))
+  run_cc "$cc_giant" CCC_NUNCHI_INJECT_MAX_CHARS="$cc_n" | qgrep "Zq9" && cc_leak=$((cc_leak+1))
 done
 ok "char cap: no part of a credential in an oversized line reaches the output" '[ "$cc_leak" = 0 ]'
 # shellcheck disable=SC2034  # read via eval inside ok()

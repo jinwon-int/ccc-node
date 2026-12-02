@@ -203,7 +203,7 @@ c.commit()
 PY
 out="$(python3 "$NP" review 2>&1)"
 ok "queued fact is listed" 'grep -q "queued fact for authority test" <<<"$out"'
-ok "pending summary keeps its shape, one line above the authority line" '[ "$(tail -2 <<<"$out" | head -1 | cut -d" " -f1-2)" = "1 pending" ] && tail -1 <<<"$out" | grep -q "^authority: "'
+ok "pending summary keeps its shape, one line above the authority line" '[ "$(tail -2 <<<"$out" | head -1 | cut -d" " -f1-2)" = "1 pending" ] && tail -1 <<<"$out" | qgrep "^authority: "'
 fid="$(python3 -c "import sqlite3,sys;print(sqlite3.connect(sys.argv[1]).execute('SELECT id FROM peer_facts WHERE review=1').fetchone()[0])" "$NUNCHI_DB")"
 clr="$(python3 "$NP" review "$fid" --clear 2>&1)"
 ok "per-fact clear output is unchanged (no authority line)" '[ "$clr" = "#$fid review flag cleared" ]'

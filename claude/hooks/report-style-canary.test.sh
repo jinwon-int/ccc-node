@@ -47,16 +47,16 @@ out="$(run_hook SessionStart)"; rc=$?
 ok "with the flag the hook exits 0 and emits hookSpecificOutput" \
   '[ "$rc" = 0 ] && printf "%s" "$out" | jq -e ".hookSpecificOutput.hookEventName == \"SessionStart\"" >/dev/null'
 ok "the injected context is the STE rule block" \
-  'printf "%s" "$out" | jq -r ".hookSpecificOutput.additionalContext" | grep -q "STE 80% 규칙"'
+  'printf "%s" "$out" | jq -r ".hookSpecificOutput.additionalContext" | qgrep "STE 80% 규칙"'
 ok "no operator note line is appended for an empty flag" \
-  '! printf "%s" "$out" | jq -r ".hookSpecificOutput.additionalContext" | grep -q "카나리 메모"'
+  '! printf "%s" "$out" | jq -r ".hookSpecificOutput.additionalContext" | qgrep "카나리 메모"'
 
 # 3. operator note inside the flag is echoed, bounded to 160 chars
 { printf '\n'; printf 'end: 2026-10-09 18:00 KST %s\n' "$(printf 'x%.0s' $(seq 1 400))"; } > "$FLAG"
 out="$(run_hook SessionStart)"
 # shellcheck disable=SC2034  # read inside the eval'd ok() conditions below
 note="$(printf "%s" "$out" | jq -r ".hookSpecificOutput.additionalContext" | grep "카나리 메모")"
-ok "the first non-empty flag line is echoed as the canary note" 'printf "%s" "$note" | grep -q "end: 2026-10-09 18:00 KST"'
+ok "the first non-empty flag line is echoed as the canary note" 'printf "%s" "$note" | qgrep "end: 2026-10-09 18:00 KST"'
 ok "the note is bounded (≤ 160 chars of flag text)" '[ "${#note}" -lt 200 ]'
 
 # 4. PostCompact also re-injects; other events are ignored
