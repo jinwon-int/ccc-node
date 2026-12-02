@@ -103,6 +103,42 @@ Rollback is the reverse: stop Codex, restore `CCC_AGENT_PROVIDER=claude`, start
 the prior Claude bridge, and again verify a single poller. Readiness checks and
 source validation do not authorize a live provider/Telegram canary or restart.
 
+### Switching to Claude: carry the web tools over (#3015)
+
+Web tools are configured per runtime. Codex reads its web MCP servers from
+`~/.codex/config.toml` (`mcp_servers.*`). Claude sessions get them in only two
+ways:
+
+- **(A) user scope**: `claude/mcp-setup.sh` registers servers in `.claude.json`.
+  This step is manual. `setup.sh` and self-update never add a web server; they
+  only refresh the launch command of one that is already registered
+  (`--web-launch-only`).
+- **(B) bridge curated mode**: `CCC_BRIDGE_WEB_MCP_MODE=searxng-firecrawl` plus
+  `CCC_BRIDGE_SEARXNG_URL` and `CCC_BRIDGE_FIRECRAWL_API_KEY` in the bridge's
+  project `.telegram_bot/.env`. `bridge/core/web_mcp.py` then injects SearXNG and
+  Firecrawl into each bridge session. It does not inject Context7, and it does
+  not reach CLI or cron sessions.
+
+So a node whose main session moves from Codex, Piri or Danso to Claude starts
+with **no** web tools on the Claude side, unless (A) or (B) was already in place.
+The `web-reader` agent then stops without tools, and nothing else reports it.
+This went unnoticed on five nodes for up to ten weeks (#3015). Every switch to
+Claude, including the rollback above, therefore adds these steps:
+
+1. Before the switch, read the Claude side and record the result:
+   `claude mcp list` (user scope), `CCC_BRIDGE_WEB_MCP_MODE` in the project
+   `.telegram_bot/.env` (key name and mode only), and the `claude web MCP` row
+   of `scripts/ccc-doctor.sh`.
+2. If the row is `경고`, include the fix in the switch plan the owner approves.
+   - (A): register only the missing web servers at user scope. The full
+     `mcp-setup.sh` run also re-registers family servers, and its
+     `claude mcp add` output can echo the Firecrawl key, so discard that output.
+   - (B): set the bridge mode. It takes effect at the bridge restart that the
+     switch already needs.
+   Read keys from the node's env file. Never print or copy them.
+3. After the switch, the `claude web MCP` row must be `정상`. User-scope
+   registration applies to new sessions only.
+
 ## Provider environment contract
 
 Some keys are read only from the provider CLI's own process environment: the

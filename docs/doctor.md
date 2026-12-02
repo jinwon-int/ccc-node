@@ -40,6 +40,18 @@
   older than 36 h (`rollup-tick-stale`; `CCC_DOCTOR_SPANS_ROLLUP_MAX_AGE_HOURS`, `0`
   disables) or a symlinked / oversized / malformed receipt is `경고`; an unreadable one is
   `수동필요`. Only fixed tokens and numbers from the file are printed.
+- **Claude web MCP** (`#3015`): on a `claude` provider node, the `claude web MCP` row checks
+  that every MCP server the installed `web-reader` agent names in `tools:` (by default
+  `firecrawl`, `searxng`, `context7`) reaches Claude sessions. A server counts if it is
+  registered at user scope in `.claude.json` (`claude/mcp-setup.sh`) or injected by the
+  bridge's curated web mode (`CCC_BRIDGE_WEB_MCP_MODE`, read in `Config.load` order:
+  bridge process env, then `<PROJECT_ROOT>/.telegram_bot/.env`, then `bridge/.env`). If a
+  server is missing, the row is `경고` and names each present server's source
+  (`user`/`bridge`). Without these servers `web-reader` stops with no tools. A node whose
+  main session moved from Codex/Piri to Claude can be in this state, because its web tools
+  stayed in `~/.codex/config.toml`. Read-only: only server names and the mode name are read.
+  Launch args, `env` and the Firecrawl key are never kept or shown, and doctor never
+  repairs this row.
 
 The report is Markdown and classifies rows as:
 
@@ -114,7 +126,11 @@ and require a ready doctor result. Codex approval requests are owner-only and
 turn-scoped: Allow or Deny each request; there is no **Allow All**. Stop the old
 bridge before starting the new one because two services must never poll the same
 Telegram bot token concurrently. Roll back by stopping Codex, restoring
-`CCC_AGENT_PROVIDER=claude`, and starting Claude as the sole poller.
+`CCC_AGENT_PROVIDER=claude`, and starting Claude as the sole poller. A switch to
+Claude, whether a rollback or a first move off Codex/Piri, must also leave the
+`claude web MCP` row `정상`. Codex keeps its web servers in
+`~/.codex/config.toml`, which Claude never reads (see *Provider rollout* in
+`docs/bridge-ops.md`).
 
 ## Cron generation drift
 
