@@ -31,6 +31,12 @@ mkdir -p "$CCC_CLAUDE_DIR/state" "$CCC_CLAUDE_DIR/skills"
 chmod 700 "$CCC_CLAUDE_DIR/state" "$CCC_CLAUDE_DIR/skills"
 
 ok() { if eval "$2"; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: $1"; fi; }
+# `<producer> | grep -q PAT` is racy under `set -o pipefail`: grep -q exits on
+# the first match, a producer still writing gets SIGPIPE, and pipefail turns a
+# match into a failure (#3018: "status reflects autonomy=kill" failed with
+# "printf: write error: Broken pipe" in a merge-queue run). qgrep reads the
+# whole input first, then greps a here-string, so the producer always finishes.
+qgrep() { local _in; _in=$(cat); grep -q "$@" <<<"$_in"; }
 
 make_transcript() {
   local path="$1" turns="${2:-6}"
@@ -117,7 +123,7 @@ run_autosave() {
 # flake: 0 index rows read). Wait for the post-append log line instead.
 wait_staged() { # <state-dir>
   for _ in $(seq 1 80); do
-    find "$1/pending-skills" -name SKILL.md 2>/dev/null | grep -q . \
+    find "$1/pending-skills" -name SKILL.md 2>/dev/null | qgrep . \
       && grep -q "staged id=" "$1/skill-review.log" 2>/dev/null && return 0
     sleep 0.25
   done
@@ -128,12 +134,12 @@ ok "autosave exits 0" '[ "$rc" = 0 ]'
 ok "scanner invoked" '[ -f "$TMP/scan.touched" ]'
 ok "active sweep invokes central promoter in live mode" 'grep -qx "run --lock-wait 120" "$TMP/promotion.touched"'
 ok "#2283: sweep staging finished (staged id= logged after the index append)" 'wait_staged "$STATE"'
-ok "draft staged from bridge transcript" 'find "$STATE/pending-skills" -name SKILL.md 2>/dev/null | grep -q .'
+ok "draft staged from bridge transcript" 'find "$STATE/pending-skills" -name SKILL.md 2>/dev/null | qgrep .'
 ok "draft not installed as live skill" '[ ! -e "$TMP/skills/release-checklist/SKILL.md" ]'
 ok "ledger records session" 'grep -q "^bridge-sess-1	" "$STATE/skill-autosave.seen"'
 ok "owner notification queued in spool" 'ls "$SPOOL"/*SkillAutosave*.json >/dev/null 2>&1'
-ok "notification counts pending drafts" 'jq -r ".text" "$SPOOL"/*SkillAutosave*.json 2>/dev/null | grep -q "1건"'
-ok "notification has dedup key" 'jq -r ".dedup" "$SPOOL"/*SkillAutosave*.json 2>/dev/null | grep -q "SkillAutosave:1"'
+ok "notification counts pending drafts" 'jq -r ".text" "$SPOOL"/*SkillAutosave*.json 2>/dev/null | qgrep "1건"'
+ok "notification has dedup key" 'jq -r ".dedup" "$SPOOL"/*SkillAutosave*.json 2>/dev/null | qgrep "SkillAutosave:1"'
 
 # --- 1a) #2283: the index is written (jq -n) and rebuilt by the sweep ---------
 # Before #2283 the per-draft append emitted nothing (jq read a drained stdin),
@@ -154,7 +160,7 @@ idx_direct_dir="$(find "$STATE_IDX/pending-skills" -mindepth 1 -maxdepth 1 -type
 ok "#2283: direct staging appends exactly one index row" \
   '[ -n "$idx_direct_dir" ] && [ "$(wc -l < "$STATE_IDX/pending-skills/index.jsonl" 2>/dev/null | tr -d "[:space:]")" = 1 ]'
 ok "#2283: direct index row id equals the draft directory name" \
-  'jq -r ".id" "$STATE_IDX/pending-skills/index.jsonl" 2>/dev/null | grep -qx "$(basename "$idx_direct_dir")"'
+  'jq -r ".id" "$STATE_IDX/pending-skills/index.jsonl" 2>/dev/null | qgrep -x "$(basename "$idx_direct_dir")"'
 ok "#2283: direct index row came from the staging site (status=pending, provider set, not a rebuild)" \
   'jq -e "select(.status == \"pending\" and (.provider // \"\") != \"\" and (has(\"reindexed_at\") | not))" "$STATE_IDX/pending-skills/index.jsonl" >/dev/null 2>&1'
 ok "#2283 lifecycle: staging writes lifecycle=drafted to the index row and meta.json" \
@@ -166,7 +172,7 @@ ok "#2283 lifecycle: staging writes lifecycle=drafted to the index row and meta.
 staged_dir="$(find "$STATE/pending-skills" -mindepth 1 -maxdepth 1 -type d ! -name '.*' 2>/dev/null | head -1)"
 ok "#2283: index.jsonl is non-empty after staging" '[ -s "$STATE/pending-skills/index.jsonl" ]'
 ok "#2283: index row id equals the draft directory name" \
-  'jq -r ".id" "$STATE/pending-skills/index.jsonl" 2>/dev/null | grep -qx "$(basename "$staged_dir")"'
+  'jq -r ".id" "$STATE/pending-skills/index.jsonl" 2>/dev/null | qgrep -x "$(basename "$staged_dir")"'
 ok "#2283: index row carries status=pending and a provider" \
   'jq -e "select(.status == \"pending\" and (.provider // \"\") != \"\")" "$STATE/pending-skills/index.jsonl" >/dev/null 2>&1'
 ok "#2283: sweep logged the index rebuild" 'grep -q "^[0-9T:Z-]* reindex {\"status\":\"reindexed\"" "$STATE/skill-autosave.log"'
@@ -243,7 +249,7 @@ ok "#2184: sweep logs the expiry step" 'grep -q "pending-expire {" "$STATE/skill
 ok "#2184: ancient draft left the queue" '[ ! -e "$STATE/pending-skills/$OLD_DRAFT" ]'
 ok "#2184: ancient draft sits in the dated archive with a manifest row" \
   'ls -d "$STATE/skill-autosave-archive/pending-90d-"*/"$OLD_DRAFT"/SKILL.md >/dev/null 2>&1 && grep -q "\"name\": \"$OLD_DRAFT\"" "$STATE/skill-autosave-archive/pending-90d-"*/manifest.jsonl'
-ok "#2184: fresh draft still pending" 'find "$STATE/pending-skills" -name SKILL.md 2>/dev/null | grep -q .'
+ok "#2184: fresh draft still pending" 'find "$STATE/pending-skills" -name SKILL.md 2>/dev/null | qgrep .'
 ok "#2184: status shows the age profile" 'CCC_STATE_DIR="$STATE" CCC_SKILL_PENDING_EXPIRE_CMD="$HERE/../claude/hooks/skill-review/pending_expire.py" bash "$AUTOSAVE" status 2>&1 | grep "^pending expiry: days=90 undecided=1 " >/dev/null'
 ok "#2184: dry-run entry point moves nothing and exits 0" \
   'CCC_STATE_DIR="$STATE" CCC_SKILL_PENDING_EXPIRE_CMD="$HERE/../claude/hooks/skill-review/pending_expire.py" bash "$AUTOSAVE" pending-expire --dry-run | jq -e ".status == \"clean\"" >/dev/null'
@@ -297,7 +303,7 @@ rm -f "$STATE/skill-autosave.disabled"
 
 # --- 4) status mode is read-only ----------------------------------------------
 out="$(CCC_STATE_DIR="$STATE" bash "$AUTOSAVE" status 2>&1)"
-ok "status reports pending count" 'printf "%s" "$out" | grep -q "pending skill drafts:"'
+ok "status reports pending count" 'printf "%s" "$out" | qgrep "pending skill drafts:"'
 
 # --- 5) auto mode (#355): sweep drives machine gate + unattended install -------
 STATE2="$TMP/state2"; SPOOL2="$TMP/spool2"
@@ -320,9 +326,9 @@ ok "auto mode queues post-hoc install notice" 'ls "$SPOOL2"/*SkillAutoInstall*.j
 ok "auto mode suppresses the approval reminder" '! ls "$SPOOL2"/*SkillAutosave-*.json >/dev/null 2>&1'
 ok "installed draft archived out of pending queue" 'ls -d "$STATE2/pending-skills/"*.installed-* >/dev/null 2>&1'
 out="$(CCC_STATE_DIR="$STATE2" bash "$AUTOSAVE" status 2>&1)"
-ok "status reports mode" 'printf "%s" "$out" | grep -q "^mode: approve"'
+ok "status reports mode" 'printf "%s" "$out" | qgrep "^mode: approve"'
 out="$(CCC_STATE_DIR="$STATE2" CCC_SKILL_AUTOSAVE_MODE=auto bash "$AUTOSAVE" status 2>&1)"
-ok "status reflects auto mode from env" 'printf "%s" "$out" | grep -q "^mode: auto"'
+ok "status reflects auto mode from env" 'printf "%s" "$out" | qgrep "^mode: auto"'
 
 # --- 6) cron installer: dry-run default, idempotent marker line ---------------
 CRONFILE="$TMP/crontab.txt"
@@ -338,7 +344,7 @@ chmod +x "$TMP/bin/fakecrontab"
 out="$(CCC_CRONTAB_CMD="$TMP/bin/fakecrontab" CCC_CLAUDE_DIR="$TMP/claude" bash "$INSTALLER" 2>&1)"; rc=$?
 ok "installer dry-run exits 0" '[ "$rc" = 0 ]'
 ok "installer dry-run does not write crontab" '! grep -q skill-autosave "$CRONFILE"'
-ok "installer dry-run previews entry" 'printf "%s" "$out" | grep -q "ccc-node:skill-autosave"'
+ok "installer dry-run previews entry" 'printf "%s" "$out" | qgrep "ccc-node:skill-autosave"'
 
 CCC_CRONTAB_CMD="$TMP/bin/fakecrontab" CCC_CLAUDE_DIR="$TMP/claude" bash "$INSTALLER" --apply >/dev/null 2>&1
 ok "installer --apply writes marker line" 'grep -q "ccc-node:skill-autosave" "$CRONFILE"'
@@ -371,7 +377,7 @@ rc=$?
 ok "autonomy=kill exits 0" '[ "$rc" = 0 ]'
 ok "autonomy=kill skips scan" '[ ! -f "$TMP/scan3.touched" ]'
 ok "autonomy=kill skips central promoter" '[ ! -f "$TMP/promotion3.touched" ]'
-ok "autonomy=kill stages no draft" '! find "$STATE3/pending-skills" -name SKILL.md 2>/dev/null | grep -q .'
+ok "autonomy=kill stages no draft" '! find "$STATE3/pending-skills" -name SKILL.md 2>/dev/null | qgrep .'
 ok "autonomy=kill logs reason" 'grep -q "reason=autonomy-kill" "$STATE3/skill-autosave.log"'
 ok "autonomy=kill records to shared fleet ledger" 'grep -q "\"layer\":\"skill-autosave\"" "$STATE3/autonomy-ledger.jsonl" && grep -q "\"state\":\"kill\"" "$STATE3/autonomy-ledger.jsonl"'
 
@@ -392,7 +398,7 @@ ok "autonomy=dry-run previews central promotion" 'grep -qx "run --dry-run" "$TMP
 # 7d) status surfaces the autonomy state
 # shellcheck disable=SC2034  # out is read via eval inside ok()
 out="$(CCC_STATE_DIR="$STATE3" CCC_AUTONOMY=kill bash "$AUTOSAVE" status 2>&1)"
-ok "status reflects autonomy=kill" 'printf "%s" "$out" | grep -q "^autonomy: kill"'
+ok "status reflects autonomy=kill" 'printf "%s" "$out" | qgrep "^autonomy: kill"'
 
 # --- 8) codex drafting branch (#1353, opt-in, default off) -------------------
 # Rollouts are projected by the REAL codex-rollout-normalize.py (no stub — the
@@ -702,11 +708,11 @@ ok "#1766: the secret value never reaches the notification spool" \
 # shellcheck disable=SC2034  # read via eval inside ok()
 status11="$(CCC_STATE_DIR="$STATE11" CCC_A2A_EDGE_ENV="$EDGE_ENV_FILE" bash "$AUTOSAVE" status 2>&1)"
 ok "#1766: status reports the edge env as present, never its value" \
-  'printf "%s" "$status11" | grep -q "^a2a edge env: present" && ! printf "%s" "$status11" | grep -q "edge-secret-fixture-1766"'
+  'printf "%s" "$status11" | qgrep "^a2a edge env: present" && ! printf "%s" "$status11" | qgrep "edge-secret-fixture-1766"'
 # shellcheck disable=SC2034  # read via eval inside ok()
 status11b="$(CCC_STATE_DIR="$STATE11" CCC_A2A_EDGE_ENV="$TMP/no-such-edge.env" bash "$AUTOSAVE" status 2>&1)"
 ok "#1766: status reports a missing edge env as absent" \
-  'printf "%s" "$status11b" | grep -q "^a2a edge env: absent"'
+  'printf "%s" "$status11b" | qgrep "^a2a edge env: absent"'
 
 # 11b) autonomy dry-run keeps the preview lane and still loads the env.
 : > "$TMP/promotion11.secret"
@@ -764,31 +770,31 @@ ok "#2011: auto sweep logs the review advisory" \
 STATE12="$TMP/state12"; mkdir -p "$STATE12"; chmod 700 "$STATE12"
 out="$(CCC_STATE_DIR="$STATE12" bash "$AUTOSAVE" status 2>&1)"
 ok "#2011: unset mode resolves to the human gate (default source)" \
-  'printf "%s" "$out" | grep -q "^mode: approve (source: default"'
-ok "#2011: default mode prints no auto advisory" '! printf "%s" "$out" | grep -q "^advisory:"'
+  'printf "%s" "$out" | qgrep "^mode: approve (source: default"'
+ok "#2011: default mode prints no auto advisory" '! printf "%s" "$out" | qgrep "^advisory:"'
 printf 'review\n' > "$STATE12/skill-autosave.mode"
 out="$(CCC_STATE_DIR="$STATE12" bash "$AUTOSAVE" status 2>&1)"
 ok "#2011: 'review' in the state file is the human gate" \
-  'printf "%s" "$out" | grep -q "^mode: approve (source: state-file"'
+  'printf "%s" "$out" | qgrep "^mode: approve (source: state-file"'
 printf 'auto\n' > "$STATE12/skill-autosave.mode"
 out="$(CCC_STATE_DIR="$STATE12" bash "$AUTOSAVE" status 2>&1)"
 ok "#2011: an auto node keeps auto until migrated (no silent flip)" \
-  'printf "%s" "$out" | grep -q "^mode: auto (source: state-file"'
+  'printf "%s" "$out" | qgrep "^mode: auto (source: state-file"'
 ok "#2011: status shows the actionable migration advisory" \
-  'printf "%s" "$out" | grep -q "^advisory: .*set-mode review"'
+  'printf "%s" "$out" | qgrep "^advisory: .*set-mode review"'
 out="$(CCC_STATE_DIR="$STATE12" bash "$AUTOSAVE" set-mode review 2>&1)"; rc=$?
 ok "#2011: set-mode review migrates an auto node" \
-  '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "auto -> approve" && [ "$(cat "$STATE12/skill-autosave.mode")" = approve ]'
+  '[ "$rc" = 0 ] && printf "%s" "$out" | qgrep "auto -> approve" && [ "$(cat "$STATE12/skill-autosave.mode")" = approve ]'
 ok "#2011: set-mode writes the mode file owner-only" \
   '[ "$(stat -c %a "$STATE12/skill-autosave.mode")" = 600 ]'
 ok "#2011: set-mode logs the transition" \
   'grep -q "set-mode from=auto to=approve" "$STATE12/skill-autosave.log"'
 out="$(CCC_STATE_DIR="$STATE12" bash "$AUTOSAVE" status 2>&1)"
 ok "#2011: migrated node reports the human gate without advisory" \
-  'printf "%s" "$out" | grep -q "^mode: approve" && ! printf "%s" "$out" | grep -q "^advisory:"'
+  'printf "%s" "$out" | qgrep "^mode: approve" && ! printf "%s" "$out" | qgrep "^advisory:"'
 out="$(CCC_STATE_DIR="$STATE12" bash "$AUTOSAVE" set-mode review 2>&1)"; rc=$?
 ok "#2011: set-mode is idempotent" \
-  '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "unchanged" && [ "$(grep -c "set-mode from=" "$STATE12/skill-autosave.log")" = 1 ]'
+  '[ "$rc" = 0 ] && printf "%s" "$out" | qgrep "unchanged" && [ "$(grep -c "set-mode from=" "$STATE12/skill-autosave.log")" = 1 ]'
 out="$(CCC_STATE_DIR="$STATE12" bash "$AUTOSAVE" set-mode yolo 2>&1)"
 # shellcheck disable=SC2034  # rc is read via eval inside ok()
 rc=$?
@@ -796,7 +802,7 @@ ok "#2011: set-mode rejects an unknown mode and leaves the file alone" \
   '[ "$rc" = 2 ] && [ "$(cat "$STATE12/skill-autosave.mode")" = approve ]'
 out="$(CCC_STATE_DIR="$STATE12" CCC_SKILL_AUTOSAVE_MODE=auto bash "$AUTOSAVE" set-mode review 2>&1)"
 ok "#2011: set-mode warns when an env override would mask the change" \
-  'printf "%s" "$out" | grep -q "WARNING env CCC_SKILL_AUTOSAVE_MODE=auto overrides"'
+  'printf "%s" "$out" | qgrep "WARNING env CCC_SKILL_AUTOSAVE_MODE=auto overrides"'
 touch "$STATE12/skill-autosave.disabled"
 rm -f "$STATE12/skill-autosave.mode"
 CCC_STATE_DIR="$STATE12" bash "$AUTOSAVE" set-mode review >/dev/null 2>&1
@@ -847,13 +853,13 @@ ok "curator refusal is logged with its exit code and reason" \
 ok "curator refusal does not fail the sweep" 'run13 CURATOR_FAIL=1'
 out="$(CCC_STATE_DIR="$STATE13" bash "$AUTOSAVE" status 2>&1)"
 ok "#2011: status reports curator enabled with archive moves off" \
-  'printf "%s" "$out" | grep -q "^curator: enabled, archive moves off"'
+  'printf "%s" "$out" | qgrep "^curator: enabled, archive moves off"'
 out="$(CCC_STATE_DIR="$STATE13" CCC_SKILL_CURATOR_ARCHIVE_ENABLED=true bash "$AUTOSAVE" status 2>&1)"
 ok "#2011: status makes an archive opt-in visible" \
-  'printf "%s" "$out" | grep -q "^curator: enabled, archive moves ENABLED"'
+  'printf "%s" "$out" | qgrep "^curator: enabled, archive moves ENABLED"'
 # shellcheck disable=SC2034  # read via eval inside ok()
 out="$(CCC_STATE_DIR="$STATE13" CCC_SKILL_CURATOR_ENABLED=off bash "$AUTOSAVE" status 2>&1)"
-ok "#2011: status reports a disabled curator" 'printf "%s" "$out" | grep -q "^curator: disabled"'
+ok "#2011: status reports a disabled curator" 'printf "%s" "$out" | qgrep "^curator: disabled"'
 
 # --- 14) #1932: unreviewable one-turn transcripts do not consume the budget ---
 # Four one-turn `claude -p` batch transcripts are the newest files; the real
@@ -875,7 +881,7 @@ run14() {
     CCC_SKILL_AUTOSAVE_MAX_SESSIONS=3 CCC_NODE=testnode bash "$AUTOSAVE" run
 }
 out="$(CCC_STATE_DIR="$STATE14" bash "$AUTOSAVE" status 2>&1)"
-ok "#1932: status shows no drafting review yet" 'printf "%s" "$out" | grep -q "^last drafting review: never"'
+ok "#1932: status shows no drafting review yet" 'printf "%s" "$out" | qgrep "^last drafting review: never"'
 run14
 ok "#1932: the older real session is drafted past the batch transcripts" \
   'grep -q "review ok session=real-work " "$STATE14/skill-autosave.log"'
@@ -947,11 +953,11 @@ ok "#1647: a malformed total cap falls back to the default cap, never to no cap"
 # shellcheck disable=SC2034  # out is read via eval inside ok()
 out="$(CCC_STATE_DIR="$TMP/state15d" bash "$AUTOSAVE" status 2>&1)"
 ok "#1647: status shows the effective drafting budget and its source" \
-  'printf "%s" "$out" | grep -q "^drafting budget: per-branch max=3, total max=3 (source: default;"'
+  'printf "%s" "$out" | qgrep "^drafting budget: per-branch max=3, total max=3 (source: default;"'
 # shellcheck disable=SC2034  # out is read via eval inside ok()
 out="$(CCC_STATE_DIR="$TMP/state15d" CCC_SKILL_AUTOSAVE_TOTAL_MAX_SESSIONS=0 bash "$AUTOSAVE" status 2>&1)"
 ok "#1647: status names the explicit opt-out" \
-  'printf "%s" "$out" | grep -q "^drafting budget: per-branch max=3, total max=0 (no cap) (source: env;"'
+  'printf "%s" "$out" | qgrep "^drafting budget: per-branch max=3, total max=0 (no cap) (source: env;"'
 
 # --- 16) #2203: a failed collect keeps its summary and logs why -------------
 # The bare "promotion-collect failed (non-fatal)" line made the 2026-10-08
@@ -995,7 +1001,7 @@ ok "#2285: an ok collect with blocked envelopes is not logged as failed" \
 ok "#2285: blocked envelopes get their own shape-checked digest line" \
   'grep -q "promotion-collect-blocked count=2 \[peer-lane:legacy-skill:description_trigger_missing,-:-:x\]$" "$STATE16C/skill-autosave.log"'
 ok "#2285: off-charset blocked values never reach the blocked line" \
-  'grep "promotion-collect-blocked" "$STATE16C/skill-autosave.log" | grep -q . && ! grep "promotion-collect-blocked" "$STATE16C/skill-autosave.log" | grep -q "rm -rf\|Weird\|(id)"'
+  'grep "promotion-collect-blocked" "$STATE16C/skill-autosave.log" | qgrep . && ! grep "promotion-collect-blocked" "$STATE16C/skill-autosave.log" | qgrep "rm -rf\|Weird\|(id)"'
 STATE16D="$TMP/state16d"
 run16 "$STATE16D" PROMOTION_COLLECT_RC=0 PROMOTION_COLLECT_OUT='{"ok":true,"mode":"collect","published":[],"errors":[],"blocked":[]}'
 ok "#2285: no blocked line when nothing is blocked" \
@@ -1119,11 +1125,11 @@ ok "#2239: an absent promotion env file is logged as present=no" \
 # shellcheck disable=SC2034  # read via eval inside ok()
 status18="$(CCC_STATE_DIR="$STATE18A" CCC_SKILL_PROMOTION_ENV_FILE="$PENV18" CCC_A2A_EDGE_ENV="$EDGE18" bash "$AUTOSAVE" status 2>&1)"
 ok "#2239: status reports the promotion env file as present next to the edge env line, never its content" \
-  'printf "%s" "$status18" | grep -q "^promotion env file: present" && printf "%s" "$status18" | grep -q "^a2a edge env: present" && ! printf "%s" "$status18" | grep -q "from-file"'
+  'printf "%s" "$status18" | qgrep "^promotion env file: present" && printf "%s" "$status18" | qgrep "^a2a edge env: present" && ! printf "%s" "$status18" | qgrep "from-file"'
 # shellcheck disable=SC2034  # read via eval inside ok()
 status18c="$(CCC_STATE_DIR="$STATE18C" CCC_SKILL_PROMOTION_ENV_FILE="$PENV18C" bash "$AUTOSAVE" status 2>&1)"
 ok "#2239: status reports a 0644 promotion env file as unsafe" \
-  'printf "%s" "$status18c" | grep -q "^promotion env file: unsafe"'
+  'printf "%s" "$status18c" | qgrep "^promotion env file: unsafe"'
 
 # --- 19) #2239 L1: owner-only curator settings file, parsed not sourced ----
 CURATOR_STUB19="$TMP/curator-stub19.py"
@@ -1174,7 +1180,7 @@ ok "#2239: a value already in the environment wins over the file" \
 # shellcheck disable=SC2034  # read via eval inside ok()
 out19="$(CCC_STATE_DIR="$STATE19" CCC_SKILL_CURATOR_ENV_FILE="$CENV19" bash "$AUTOSAVE" status 2>&1)"
 ok "#2239: status shows the curator env file and the effective floor" \
-  'printf "%s" "$out19" | grep -q "^curator env file: present .*applied=ARCHIVE_ENABLED,ARCHIVE_AFTER_DAYS archive_after_days=60" && printf "%s" "$out19" | grep -q "^curator: enabled, archive moves ENABLED"'
+  'printf "%s" "$out19" | qgrep "^curator env file: present .*applied=ARCHIVE_ENABLED,ARCHIVE_AFTER_DAYS archive_after_days=60" && printf "%s" "$out19" | qgrep "^curator: enabled, archive moves ENABLED"'
 chmod 644 "$CENV19"
 run19
 ok "#2239: a group/other-readable curator env file is ignored" \
@@ -1182,7 +1188,7 @@ ok "#2239: a group/other-readable curator env file is ignored" \
 # shellcheck disable=SC2034  # read via eval inside ok()
 status19b="$(CCC_STATE_DIR="$STATE19" CCC_SKILL_CURATOR_ENV_FILE="$CENV19" bash "$AUTOSAVE" status 2>&1)"
 ok "#2239: status reports a 0644 curator env file as unsafe" \
-  'printf "%s" "$status19b" | grep -q "^curator env file: unsafe"'
+  'printf "%s" "$status19b" | qgrep "^curator env file: unsafe"'
 
 # ---- #2650: skill-autosave.env — per-node sweep throughput knobs -------------
 AENV="$TMP/skill-autosave52.env"
@@ -1219,14 +1225,14 @@ ok "#2650: a value already in the environment wins over the file" \
 # shellcheck disable=SC2034  # read via eval inside ok()
 st52="$(CCC_STATE_DIR="$STATE19" CCC_SKILL_AUTOSAVE_ENV_FILE="$AENV" bash "$AUTOSAVE" status 2>&1)"
 ok "#2650: status shows the autosave env file and the keys it applied (names only)" \
-  'printf "%s" "$st52" | grep -q "^autosave env file: present .*applied=PRESCREEN_MAX_PER_RUN,PENDING_EXPIRE_DAYS$"'
+  'printf "%s" "$st52" | qgrep "^autosave env file: present .*applied=PRESCREEN_MAX_PER_RUN,PENDING_EXPIRE_DAYS$"'
 chmod 644 "$AENV"
 # shellcheck disable=SC2034  # read via eval inside ok()
 out52c="$(ps52 env)"
 # shellcheck disable=SC2034  # read via eval inside ok()
 st52c="$(CCC_STATE_DIR="$STATE19" CCC_SKILL_AUTOSAVE_ENV_FILE="$AENV" bash "$AUTOSAVE" status 2>&1)"
 ok "#2650: a group/other-readable autosave env file is ignored and reported unsafe" \
-  'jq -e ".max_per_run == \"unset\"" <<<"$out52c" >/dev/null && printf "%s" "$st52c" | grep -q "^autosave env file: unsafe .*applied=none"'
+  'jq -e ".max_per_run == \"unset\"" <<<"$out52c" >/dev/null && printf "%s" "$st52c" | qgrep "^autosave env file: unsafe .*applied=none"'
 
 # ---- #2843: untruncatable promotion-stage / autoinstall count lines ----------
 # The raw summary lines are cut at 500 bytes (unparseable on every node); the
@@ -1283,7 +1289,7 @@ ok "#2843: the raw promotion-stage line is kept (cut at 500) alongside the count
 ok "#2843: autoinstall count line — counts plus first-word reason tallies" \
   'grep -q " autoinstall-counts installed=1 blocked=12 blocked_reasons=already-exists:1,dedup:5,lint:4,other:1,proposal:1 newly_blocked=2 would_install=0 deferred=3 failed=0 pending=14 prescreen_archived=1 dry_run=false$" "$LOG53"'
 ok "#2843: count lines never carry skill names or draft ids" \
-  '! grep -E " (promotion-stage|autoinstall)-counts " "$LOG53" | grep -q "private"'
+  '! grep -E " (promotion-stage|autoinstall)-counts " "$LOG53" | qgrep "private"'
 ok "#2843: count lines fit one short line" \
   '[ "$(grep -E " (promotion-stage|autoinstall)-counts " "$LOG53" | awk "length > 400" | wc -l)" = 0 ]'
 # The hook path (skill-review.sh) carries its own copy of the autoinstall filter;
