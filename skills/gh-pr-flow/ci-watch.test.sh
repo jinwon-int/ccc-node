@@ -52,19 +52,19 @@ pr_json OPEN $HEAD null '[{"name":"lint","conclusion":null,"state":"IN_PROGRESS"
 pr_json OPEN $HEAD null '[{"name":"lint","conclusion":"SUCCESS"},{"name":"test","conclusion":null,"state":"PENDING"}]' > "$STUB_DIR/pr.2"
 pr_json OPEN $HEAD null '[{"name":"lint","conclusion":"SUCCESS"},{"name":"test","conclusion":"SUCCESS"},{"name":"codeql","conclusion":"NEUTRAL"}]' > "$STUB_DIR/pr.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 0 --required-context lint --required-context test)"; rc=$?
-ok "all checks concluded without failure → green, exit 0" '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "green pr=7 head=abc123abc123 total=3"'
+ok "all checks concluded without failure → green, exit 0" '[ "$rc" = 0 ] && printf "%s" "$out" | qgrep "green pr=7 head=abc123abc123 total=3"'
 ok "pending/total transitions are reported once each (2/2 then 1/2)" '[ "$(printf "%s\n" "$out" | grep -c "running pr=7")" = 2 ]'
 
 # 2. a failing check → exit 10 naming it, even while others are still pending
 reset
 pr_json OPEN $HEAD null '[{"name":"lint","conclusion":"FAILURE"},{"name":"test","conclusion":null,"state":"PENDING"},{"context":"legacy/ci","state":"ERROR"}]' > "$STUB_DIR/pr.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 0)"; rc=$?
-ok "a FAILURE/ERROR check → exit 10 with the failing names" '[ "$rc" = 10 ] && printf "%s" "$out" | grep -q "failed pr=7 head=abc123abc123 failing=\[lint,legacy/ci\] pending=1 total=3"'
+ok "a FAILURE/ERROR check → exit 10 with the failing names" '[ "$rc" = 10 ] && printf "%s" "$out" | qgrep "failed pr=7 head=abc123abc123 failing=\[lint,legacy/ci\] pending=1 total=3"'
 
 # 3. merged / closed
 reset; pr_json MERGED $HEAD deadbeefdeadbeef '[]' > "$STUB_DIR/pr.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 0)"; rc=$?
-ok "merged → exit 11 with the merge sha" '[ "$rc" = 11 ] && printf "%s" "$out" | grep -q "merged pr=7 head=abc123abc123 merge=deadbeefdead"'
+ok "merged → exit 11 with the merge sha" '[ "$rc" = 11 ] && printf "%s" "$out" | qgrep "merged pr=7 head=abc123abc123 merge=deadbeefdead"'
 reset; pr_json CLOSED $HEAD null '[]' > "$STUB_DIR/pr.last"
 bash "$W" --repo o/r --pr 7 --interval 0 >/dev/null; rc=$?
 ok "closed unmerged → exit 12" '[ "$rc" = 12 ]'
@@ -72,12 +72,12 @@ ok "closed unmerged → exit 12" '[ "$rc" = 12 ]'
 # 4. --head pin: a newer head ends the watch as superseded, not as a verdict on the wrong rollup
 reset; pr_json OPEN fedcba9876543210fedcba9876543210fedcba98 null '[{"name":"lint","conclusion":"SUCCESS"}]' > "$STUB_DIR/pr.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 0 --head abc123abc123)"; rc=$?
-ok "head moved → exit 13 superseded (never green on the new head)" '[ "$rc" = 13 ] && printf "%s" "$out" | grep -q "superseded pr=7 watched=abc123abc123 current=fedcba987654"'
+ok "head moved → exit 13 superseded (never green on the new head)" '[ "$rc" = 13 ] && printf "%s" "$out" | qgrep "superseded pr=7 watched=abc123abc123 current=fedcba987654"'
 
 # 5. no checks yet is RUNNING, not green; timeout → exit 20
 reset; pr_json OPEN $HEAD null '[]' > "$STUB_DIR/pr.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 1 --timeout 1)"; rc=$?
-ok "an empty rollup never counts as green; timeout → exit 20" '[ "$rc" = 20 ] && printf "%s" "$out" | grep -q "timeout pr=7 head=abc123abc123 pending=0 total=0"'
+ok "an empty rollup never counts as green; timeout → exit 20" '[ "$rc" = 20 ] && printf "%s" "$out" | qgrep "timeout pr=7 head=abc123abc123 pending=0 total=0"'
 
 # 6. JSON verdict
 reset; pr_json OPEN $HEAD null '[{"name":"lint","conclusion":"SUCCESS"}]' > "$STUB_DIR/pr.last"
@@ -101,23 +101,23 @@ reset; printf '%s' "$REQ_BRANCH" > "$STUB_DIR/branch.json"
 pr_json OPEN $HEAD null '[{"name":"codeql-python","conclusion":"SUCCESS"},{"name":"CodeQL","conclusion":"SKIPPED"}]' > "$STUB_DIR/pr.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 1 --timeout 1)"; rc=$?
 ok "#2200 only early checks registered (pending 0) → never green; timeout names the missing contexts" \
-  '[ "$rc" = 20 ] && printf "%s" "$out" | grep -q "missing=\[validate-harness,bridge-tests (3.11)\]\|missing=\[bridge-tests (3.11),validate-harness\]"'
-ok "#2200 the required set source is reported" 'printf "%s" "$out" | grep -q "required pr=7 source=protection contexts=3"'
+  '[ "$rc" = 20 ] && printf "%s" "$out" | qgrep "missing=\[validate-harness,bridge-tests (3.11)\]\|missing=\[bridge-tests (3.11),validate-harness\]"'
+ok "#2200 the required set source is reported" 'printf "%s" "$out" | qgrep "required pr=7 source=protection contexts=3"'
 
 reset; printf '%s' "$REQ_BRANCH" > "$STUB_DIR/branch.json"
 pr_json OPEN $HEAD null '[{"name":"codeql-python","conclusion":"SUCCESS"},{"name":"CodeQL","conclusion":"SKIPPED"}]' > "$STUB_DIR/pr.1"
 pr_json OPEN $HEAD null '[{"name":"codeql-python","conclusion":"SUCCESS"},{"name":"validate-harness","conclusion":"SUCCESS"},{"name":"bridge-tests (3.11)","conclusion":"SUCCESS"},{"name":"extra","conclusion":"NEUTRAL"}]' > "$STUB_DIR/pr.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 0)"; rc=$?
 ok "#2200 green once every required context is present and successful (single poll)" \
-  '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "green pr=7 head=abc123abc123 total=4 required=protection" && [ "$(cat "$STUB_DIR/.count")" = 2 ]'
-ok "#2200 the running line counts the missing required contexts" 'printf "%s" "$out" | grep -q "running pr=7 head=abc123abc123 pending=0 total=2 missing=2"'
+  '[ "$rc" = 0 ] && printf "%s" "$out" | qgrep "green pr=7 head=abc123abc123 total=4 required=protection" && [ "$(cat "$STUB_DIR/.count")" = 2 ]'
+ok "#2200 the running line counts the missing required contexts" 'printf "%s" "$out" | qgrep "running pr=7 head=abc123abc123 pending=0 total=2 missing=2"'
 
 # 10. rulesets contribute required contexts too (union with classic protection)
 reset; printf '%s' '{"protection":{"enabled":false}}' > "$STUB_DIR/branch.json"
 printf '%s' '[{"type":"deletion"},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"}]}}]' > "$STUB_DIR/rules.json"
 pr_json OPEN $HEAD null '[{"name":"lint","conclusion":"SUCCESS"}]' > "$STUB_DIR/pr.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 1 --timeout 1)"; rc=$?
-ok "a ruleset-required context that never registers keeps the watch running" '[ "$rc" = 20 ] && printf "%s" "$out" | grep -q "missing=\[test\]"'
+ok "a ruleset-required context that never registers keeps the watch running" '[ "$rc" = 20 ] && printf "%s" "$out" | qgrep "missing=\[test\]"'
 
 # 11. no readable required set → GREEN must hold for --settle (2) consecutive polls
 reset
@@ -126,7 +126,7 @@ pr_json OPEN $HEAD null '[{"name":"codeql","conclusion":"SUCCESS"},{"name":"test
 pr_json OPEN $HEAD null '[{"name":"codeql","conclusion":"SUCCESS"},{"name":"test","conclusion":"SUCCESS"}]' > "$STUB_DIR/pr.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 0)"; rc=$?
 ok "fallback: a lone green poll followed by a new pending check is not green; settles on 2 consecutive" \
-  '[ "$rc" = 0 ] && [ "$(cat "$STUB_DIR/.count")" = 4 ] && printf "%s" "$out" | grep -q "green pr=7 head=abc123abc123 total=2 required=none"'
+  '[ "$rc" = 0 ] && [ "$(cat "$STUB_DIR/.count")" = 4 ] && printf "%s" "$out" | qgrep "green pr=7 head=abc123abc123 total=2 required=none"'
 reset; pr_json OPEN $HEAD null '[{"name":"codeql","conclusion":"SUCCESS"}]' > "$STUB_DIR/pr.last"
 bash "$W" --repo o/r --pr 7 --interval 0 --settle 3 >/dev/null; rc=$?
 ok "--settle 3 needs three consecutive green polls" '[ "$rc" = 0 ] && [ "$(cat "$STUB_DIR/.count")" = 3 ]'
@@ -140,7 +140,7 @@ ok "--min-checks 3 with two concluded checks → not green" '[ "$rc" = 20 ]'
 reset; pr_json OPEN $HEAD null '[{"name":"bridge-tests (3.11)","conclusion":"FAILURE"},{"name":"lint","conclusion":"SUCCESS"}]' > "$STUB_DIR/pr.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 0)"; rc=$?
 ok "a failing name with spaces is reported whole, counts not shifted" \
-  '[ "$rc" = 10 ] && printf "%s" "$out" | grep -q "failing=\[bridge-tests (3.11)\] pending=0 total=2"'
+  '[ "$rc" = 10 ] && printf "%s" "$out" | qgrep "failing=\[bridge-tests (3.11)\] pending=0 total=2"'
 bash "$W" --repo o/r --pr 7 --min-checks x >/dev/null 2>&1; rc=$?; ok "non-integer --min-checks → exit 2" '[ "$rc" = 2 ]'
 
 echo "PASS=$pass FAIL=$fail"

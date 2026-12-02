@@ -40,16 +40,16 @@ printf '668600590:active' > "$TMP/fx/alpha.hooks"
 : > "$STUB_LOG"
 out="$(bash "$SCRIPT" --org o --url-pattern ccc-nudge)"; rc=$?
 ok "a CI repo without the hook → exit 10" '[ "$rc" = 10 ]'
-ok "covered repo lists its hook id" 'printf "%s\n" "$out" | grep -q "^alpha hooks=668600590:active"'
-ok "missing repo is marked MISSING with its workflow count" 'printf "%s\n" "$out" | grep -q "^beta hooks=MISSING .*workflows=3"'
-ok "a repo without CI workflows is skipped, not a gap" 'printf "%s\n" "$out" | grep -q "^gamma hooks=- .*no-ci-workflows"'
-ok "a repo the token cannot list is reported as denied, not missing" 'printf "%s\n" "$out" | grep -q "^delta hooks=? .*hook-list-denied"'
-ok "summary counts match" 'printf "%s\n" "$out" | grep -q "repos=4 covered=1 missing=1 skipped_no_ci=1 list_denied=1"'
+ok "covered repo lists its hook id" 'printf "%s\n" "$out" | qgrep "^alpha hooks=668600590:active"'
+ok "missing repo is marked MISSING with its workflow count" 'printf "%s\n" "$out" | qgrep "^beta hooks=MISSING .*workflows=3"'
+ok "a repo without CI workflows is skipped, not a gap" 'printf "%s\n" "$out" | qgrep "^gamma hooks=- .*no-ci-workflows"'
+ok "a repo the token cannot list is reported as denied, not missing" 'printf "%s\n" "$out" | qgrep "^delta hooks=? .*hook-list-denied"'
+ok "summary counts match" 'printf "%s\n" "$out" | qgrep "repos=4 covered=1 missing=1 skipped_no_ci=1 list_denied=1"'
 ok "read-only: no POST and no issue comment without --comment" '! grep -qE -- "--method POST|issue comment" "$STUB_LOG"'
 
 # 2. --include-no-ci turns the no-CI repo into a gap
 out="$(bash "$SCRIPT" --org o --url-pattern ccc-nudge --include-no-ci)"
-ok "--include-no-ci counts gamma as missing" 'printf "%s\n" "$out" | grep -q "missing=2"'
+ok "--include-no-ci counts gamma as missing" 'printf "%s\n" "$out" | qgrep "missing=2"'
 
 # 3. --comment posts only when gaps exist; body names the gap and stays body-free
 : > "$STUB_LOG"

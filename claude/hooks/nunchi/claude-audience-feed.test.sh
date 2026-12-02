@@ -115,13 +115,13 @@ run_cron
 rc=$?
 ok "scoped tick exits 0" "[ $rc = 0 ]"
 ok "owner DM job lands in the private scope DB only" \
-  "ingests_into '$aud/$PRIV/nunchi/facts.db' | grep -q 'owner-dm-fact'"
+  "ingests_into '$aud/$PRIV/nunchi/facts.db' | qgrep 'owner-dm-fact'"
 ok "family room job lands in the shared scope DB only" \
-  "ingests_into '$aud/shared/nunchi/facts.db' | grep -q 'family-room-fact'"
+  "ingests_into '$aud/shared/nunchi/facts.db' | qgrep 'family-room-fact'"
 ok "routed payload carries the sidecar route" \
-  "ingests_into '$aud/shared/nunchi/facts.db' | grep -q '\"memory_audience\": \"shared\", \"memory_scope\": \"shared\"'"
+  "ingests_into '$aud/shared/nunchi/facts.db' | qgrep '\"memory_audience\": \"shared\", \"memory_scope\": \"shared\"'"
 ok "nothing crosses scopes (room fact not in private, DM fact not in shared)" \
-  "! ingests_into '$aud/$PRIV/nunchi/facts.db' | grep -q family-room-fact && ! ingests_into '$aud/shared/nunchi/facts.db' | grep -q owner-dm-fact"
+  "! ingests_into '$aud/$PRIV/nunchi/facts.db' | qgrep family-room-fact && ! ingests_into '$aud/shared/nunchi/facts.db' | qgrep owner-dm-fact"
 ok "the node-global DB is never written in scoped mode" \
   "[ -z \"\$(ingests_into '$home/.nunchi/facts.db')\" ]"
 for leaked in unmapped-fact ambiguous-fact bad-sidecar-fact declared-route-mismatch-fact routeless-legacy-job-fact; do
@@ -153,7 +153,7 @@ ok "second tick re-ingests nothing already seen" "! grep -q 'owner-dm-fact\\|fam
 sidecar "$PRIV" "$SID_NONE"
 run_cron
 ok "a late sidecar routes the previously unmapped job" \
-  "ingests_into '$aud/$PRIV/nunchi/facts.db' | grep -q 'unmapped-fact'"
+  "ingests_into '$aud/$PRIV/nunchi/facts.db' | qgrep 'unmapped-fact'"
 
 # --- 2b. node-wide distill-history is never an input (privacy review repro) --
 # The owner runs `claude --resume <family-room sid>` in a terminal; that CLI
@@ -180,7 +180,7 @@ hist_item "$aud/$PRIV/state/distill-history" h2.json "$SID_ROOM" "misplaced-hist
 : > "$TMP/calls.log"
 run_cron
 ok "per-scope history whose sidecar agrees is ingested into its own scope" \
-  "ingests_into '$aud/shared/nunchi/facts.db' | grep -q 'scoped-history-room-fact'"
+  "ingests_into '$aud/shared/nunchi/facts.db' | qgrep 'scoped-history-room-fact'"
 ok "per-scope history whose sidecar maps elsewhere is invalid and collected nowhere" \
   "! grep -q 'misplaced-history-fact' '$TMP/calls.log' && [ \"\$(status_field invalid)\" -ge 1 ]"
 
@@ -261,9 +261,9 @@ multi_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).
 : > "$TMP/calls.log"
 multi_cron
 ok "multi-journal scoped: Matrix DM job lands in the private scope" \
-  "ingests_into '$aud/$PRIV/nunchi/facts.db' | grep -q 'multi-matrix-dm-fact'"
+  "ingests_into '$aud/$PRIV/nunchi/facts.db' | qgrep 'multi-matrix-dm-fact'"
 ok "multi-journal scoped: Telegram room job lands in the shared scope" \
-  "ingests_into '$aud/shared/nunchi/facts.db' | grep -q 'multi-telegram-room-fact'"
+  "ingests_into '$aud/shared/nunchi/facts.db' | qgrep 'multi-telegram-room-fact'"
 ok "multi-journal scoped: both jobs are marked seen" \
   "grep -qxF '$mhome/.ccc-matrix/distill-journal/m.json' '$mhome/.nunchi/ingested-files' && grep -qxF '$mhome/.telegram_bot/distill-journal/t.json' '$mhome/.nunchi/ingested-files'"
 ok "multi-journal scoped: scoped history counted once + two journals" \
