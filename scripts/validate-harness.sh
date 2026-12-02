@@ -665,6 +665,12 @@ else
   err "doctor host Claude login verdict tests failed (a wiped or expiring login may go unseen until the owner's next turn)"
   tail -10 "$TMP/doctor-host-credentials-test.out" 2>/dev/null
 fi
+if python3 scripts/ccc_doctor_web_mcp_test.py >"$TMP/doctor-web-mcp-test.out" 2>&1; then
+  say "  ok doctor Claude web MCP verdict tests (#3015)"
+else
+  err "doctor Claude web MCP verdict tests failed (a Claude node without web MCP may leave web-reader silently toolless)"
+  tail -10 "$TMP/doctor-web-mcp-test.out" 2>/dev/null
+fi
 if quick_skips scripts/graceful_timeout_copies_test.py; then
   say "  quick: skipped scripts/graceful_timeout_copies_test.py (slow; the static phase / CI runs it)"
 else

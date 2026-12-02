@@ -442,7 +442,21 @@ BRIDGE_PROCESS_ENV_KEYS: tuple[str, ...] = (
     "CCC_BRIDGE_MEMORY_MODE",
     "CCC_BRIDGE_MEMORY_AUDIENCE_ROOT",
     "BOT_DATA_DIR",
+    # Claude web MCP check (#3015): a mode name and a provider name, never a
+    # credential. CCC_BRIDGE_FIRECRAWL_API_KEY is deliberately NOT listed.
+    "CCC_BRIDGE_WEB_MCP_MODE",
+    "CCC_AGENT_PROVIDER",
 )
+
+# Web MCP servers the bridge's curated mode injects into every Claude session
+# (bridge/core/web_mcp.py build_curated_web_mcp), by CCC_BRIDGE_WEB_MCP_MODE.
+BRIDGE_WEB_MCP_SERVERS: dict[str, frozenset[str]] = {
+    "searxng-firecrawl": frozenset({"searxng", "firecrawl"}),
+    "firecrawl": frozenset({"firecrawl"}),
+}
+# Fallback when the installed web-reader agent cannot be read: the servers
+# claude/agents/web-reader.md names in `tools:` (#2894).
+WEB_READER_DEFAULT_SERVERS: frozenset[str] = frozenset({"firecrawl", "searxng", "context7"})
 
 
 def _environ_subset(entries: list[str]) -> dict[str, str]:
@@ -1278,6 +1292,7 @@ class Doctor:
         self.check_cron_drift()
         self.check_provider_readiness()
         self.check_claude_host_credentials()
+        self.check_claude_web_mcp()
         self.check_distill_readiness()
         self.check_claude_transcripts_privacy()
         self.check_snapshot_refusals()
@@ -1565,6 +1580,120 @@ class Doctor:
             self.add("경고", item, f"refresh login chain ends {end} ({int(days_left)}d left)", relogin)
         else:
             self.add("정상", item, f"refresh login; chain ends {end}", "none")
+
+    def _claude_user_mcp_servers(self) -> tuple[set[str] | None, str]:
+        """User-scope MCP server *names* from the Claude user config (#3015).
+
+        Same file claude/mcp-setup.sh writes: ``$CLAUDE_CONFIG_DIR/.claude.json``
+        when set, else ``.claude.json`` beside this doctor's ``.claude`` dir.
+        Only the keys of ``mcpServers`` are kept — launch args and ``env`` (the
+        Firecrawl key lives there) are never retained or rendered.
+        ``(None, reason)`` when the file exists but cannot be parsed.
+        """
+        base = os.environ.get("CLAUDE_CONFIG_DIR")
+        path = (Path(base).expanduser() if base else self.claude_dir.parent) / ".claude.json"
+        if not path.is_file():
+            return set(), "no .claude.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None, ".claude.json unreadable"
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        if not isinstance(servers, dict):
+            return set(), "no user-scope mcpServers"
+        return {str(name) for name in servers}, "ok"
+
+    def _bridge_config_value(self, key: str) -> str | None:
+        """One bridge setting in ``Config.load`` order (bridge/utils/config.py).
+
+        Running bridge process env, then this doctor's env, then
+        ``<PROJECT_ROOT>/.telegram_bot/.env``, then ``bridge/.env``. Unlike
+        ``_bridge_env_lookup`` this ignores ``BOT_DATA_DIR`` for the env file:
+        ``Config.load`` always reads the project ``.telegram_bot/.env``, and a
+        hande/matrix bridge that redirects ``BOT_DATA_DIR`` (e.g.
+        ``~/.ccc-hande``) still gets its settings from there (#3015). The file
+        is parsed for this one key only, never sourced or shown.
+        """
+        _seen, environs = self._running_bridge_environ()
+        live = next((env[key] for env in environs if env.get(key)), None)
+        if live:
+            return live
+        if os.environ.get(key):
+            return os.environ[key]
+        project = Path(
+            os.environ.get("CCC_DOCTOR_BRIDGE_PROJECT_ROOT")
+            or self.running_bridge_home()
+            or os.path.expanduser("~")
+        ).expanduser()
+        for path in (project / ".telegram_bot" / ".env", self.repo / "bridge" / ".env"):
+            value = _dotenv_value(path, key)
+            if value:
+                return value
+        return None
+
+    def _web_reader_servers(self) -> tuple[frozenset[str], str]:
+        """MCP server names the installed web-reader agent lists in ``tools:``."""
+        try:
+            text = (self.claude_dir / "agents" / "web-reader.md").read_text(encoding="utf-8")
+        except OSError:
+            return WEB_READER_DEFAULT_SERVERS, "default"
+        match = re.search(r"^tools:[ \t]*(.*)$", text, re.MULTILINE)
+        names = set(re.findall(r"mcp__([A-Za-z0-9_-]+?)__", match.group(1))) if match else set()
+        if not names:
+            return WEB_READER_DEFAULT_SERVERS, "default"
+        return frozenset(names), "web-reader"
+
+    def check_claude_web_mcp(self) -> None:
+        """Claude sessions get the web MCP servers web-reader needs (#3015).
+
+        A node whose main session moved from Codex/Piri to Claude kept its web
+        tools in ``~/.codex/config.toml`` only: neither user-scope registration
+        (claude/mcp-setup.sh, manual) nor the bridge's curated web mode
+        (``CCC_BRIDGE_WEB_MCP_MODE``) was set, so web-reader silently stopped
+        without tools on five nodes (2026-12-02). Read-only: server names and the
+        mode name are the only values read; this check never repairs.
+        """
+        item = "claude web MCP"
+        provider = (
+            (self._bridge_config_value("CCC_AGENT_PROVIDER") or self.provider or "claude")
+            .strip()
+            .lower()
+        )
+        if provider != "claude":
+            self.add("정상", item, f"not applicable (agent provider: {_printable(provider, 40)})", "none")
+            return
+        mode = (self._bridge_config_value("CCC_BRIDGE_WEB_MCP_MODE") or "off").strip().lower()
+        bridge = BRIDGE_WEB_MCP_SERVERS.get(mode, frozenset())
+        user, why = self._claude_user_mcp_servers()
+        if user is None:
+            self.add(
+                "경고",
+                item,
+                f"{why}; cannot tell which web MCP servers Claude sessions get",
+                "repair the Claude user config JSON, then check `claude mcp list`",
+            )
+            return
+        needed, needed_src = self._web_reader_servers()
+
+        def source(name: str) -> str:
+            parts = (["user"] if name in user else []) + (["bridge"] if name in bridge else [])
+            return f"{name}({'+'.join(parts)})"
+
+        missing = sorted(needed - user - bridge)
+        present = " ".join(source(name) for name in sorted(needed) if name not in missing)
+        mode_label = _printable(mode, 40)
+        if not missing:
+            self.add("정상", item, f"{present}; bridge web mode: {mode_label}", "none")
+            return
+        self.add(
+            "경고",
+            item,
+            f"missing {', '.join(missing)} (needed by {needed_src}; present: {present or 'none'}; "
+            f"bridge web mode: {mode_label}) — web-reader stops without these tools",
+            "with owner approval, register the missing servers at user scope "
+            "(claude/mcp-setup.sh; applies to new sessions) or set CCC_BRIDGE_WEB_MCP_MODE "
+            "(bridge restart, fresh approval) — see #3015",
+        )
 
     def check_provider_readiness(self) -> None:
         if self.provider == "claude":

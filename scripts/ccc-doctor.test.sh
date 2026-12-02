@@ -483,9 +483,13 @@ ok "missing settings fails closed instead of claiming repairable" '[ "$rc" = 1 ]
 # Keep every human-mode Codex failure probe paired with a JSON non-disclosure assertion.
 claude_default="$(make_fixture claude-default standalone)"
 # shellcheck disable=SC2034  # out_default is read via eval inside ok()
+# Same bridge project root as run_doctor, so the only difference between the
+# two runs is CCC_AGENT_PROVIDER — not a live bridge's project .env on the host
+# running the suite (the #3015 web MCP row reads it).
 out_default="$(env -u CCC_AGENT_PROVIDER \
   CCC_DOCTOR_REPO_DIR="$claude_default/repo" \
   CCC_DOCTOR_CLAUDE_DIR="$claude_default/home/.claude" \
+  CCC_DOCTOR_BRIDGE_PROJECT_ROOT="$claude_default/home" \
   bash "$DOCTOR")"
 # shellcheck disable=SC2034  # rc_default is read via eval inside ok()
 rc_default=$?
