@@ -714,7 +714,7 @@ ok "fleet notes: a missing cheatsheet still reports itself, and the notes follow
 # shellcheck source=scripts/lib/harness-paths.sh
 . "$ROOT/scripts/lib/harness-paths.sh"
 ok "fleet notes: the shipped file is in the deployed hook tree" \
-  'ccc_hook_tree_files "$ROOT" | grep -qx "lib/tools-fleet-notes.txt"'
+  'ccc_hook_tree_files "$ROOT" | qgrep -x "lib/tools-fleet-notes.txt"'
 ok "fleet notes: the shipped file is small and names the span summary path" \
   '[ "$(wc -c < "$ROOT/claude/hooks/lib/tools-fleet-notes.txt")" -le 1500 ] && grep -q "spans-rollup/YYYY-MM-DD.json" "$ROOT/claude/hooks/lib/tools-fleet-notes.txt"'
 

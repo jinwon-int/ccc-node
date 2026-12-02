@@ -73,7 +73,7 @@ ok "state file is owner-only" '[ "$(stat -c %a "$TMP/s1/state.json")" = 600 ] &&
 # ---- 2: DOWN line shape and agent-cron fleet title -------------------------
 run s2 --threshold 0s
 ok "stale node past threshold pages with exit 1" '[ "$rc" = 1 ] && grep -qx "DOWN alpha source=broker:team9 reason=worker-stale age=0m" "$TMP/out"'
-ok "paging lines come before info and summary" '[ "$(head -1 "$TMP/out" | cut -d" " -f1)" = DOWN ] && tail -1 "$TMP/out" | grep -q "^SUMMARY "'
+ok "paging lines come before info and summary" '[ "$(head -1 "$TMP/out" | cut -d" " -f1)" = DOWN ] && tail -1 "$TMP/out" | qgrep "^SUMMARY "'
 # shellcheck disable=SC2034  # title is read via eval inside ok()
 title="$(cd "$ROOT/scripts" && python3 - "$TMP/out" <<'PY'
 import importlib.util, sys

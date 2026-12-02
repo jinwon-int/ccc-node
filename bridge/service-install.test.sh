@@ -90,7 +90,7 @@ ok "install writes the memory-guard drop-in (#1877)" '[ -f "$GUARD" ]'
 ok "memory guard defaults to MemoryHigh=50% MemoryMax=75% OOMPolicy=continue" \
    'grep -Fxq "[Service]" "$GUARD" && grep -Fxq "MemoryHigh=50%" "$GUARD" && grep -Fxq "MemoryMax=75%" "$GUARD" && grep -Fxq "OOMPolicy=continue" "$GUARD"'
 ok "memory guard drop-in carries the generator marker" \
-   'head -n 1 "$GUARD" | grep -q "^# ccc-node bridge memory guard (#1877)"'
+   'head -n 1 "$GUARD" | qgrep "^# ccc-node bridge memory guard (#1877)"'
 ok "memory guard stays out of the canonical main unit" \
    '! grep -Eq "^(MemoryHigh|MemoryMax|OOMPolicy)=" "$UNIT"'
 

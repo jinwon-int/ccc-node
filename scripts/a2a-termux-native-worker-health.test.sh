@@ -482,12 +482,12 @@ sleep 1.1
 python3 -c 'import os, sys; os.utime(sys.argv[1], (946684800, 946684800))' "$WJS"
 report=$(A2A_NATIVE_WORKER_STALE_SLACK_SECONDS=0 a2a_native_worker_stale_report "$STALE_DIR/wroot")
 ok "a redeployed worker.js with its build mtime is caught by its ctime" \
-    'grep -F "file=$WJS" <<<"$report" | grep -q "^kind=worker pids=$W_FAKE "'
+    'grep -F "file=$WJS" <<<"$report" | qgrep "^kind=worker pids=$W_FAKE "'
 
 rm -f "$WJS"
 report=$(a2a_native_worker_stale_report "$STALE_DIR/wroot")
 ok "a deleted worker.js is reported as installed=missing" \
-    'grep -F "file=$WJS" <<<"$report" | grep -q "installed=missing"'
+    'grep -F "file=$WJS" <<<"$report" | qgrep "installed=missing"'
 : > "$WJS"; set_future_mtime "$WJS"
 
 # Owner decision 2026-11-27 (#2791): the supervise loop sourced
@@ -516,12 +516,12 @@ ok "a changed identity lib alone makes the supervise loop stale (changed= names 
 python3 -c 'import os, sys; os.utime(sys.argv[1], (946684800, 946684800))' "$ID_LIB"
 report=$(A2A_NATIVE_WORKER_STALE_SLACK_SECONDS=0 a2a_native_worker_stale_report "$STALE_DIR/wroot")
 ok "a replaced identity lib with an old mtime is caught by its ctime" \
-    'grep -F "pids=$ID_FAKE " <<<"$report" | grep -qF "changed=$ID_LIB file=$ID_SUP"'
+    'grep -F "pids=$ID_FAKE " <<<"$report" | qgrep -F "changed=$ID_LIB file=$ID_SUP"'
 set_future_mtime "$ID_SUP"
 python3 -c 'import os, sys, time; t = time.time() + 60; os.utime(sys.argv[1], (t, t))' "$ID_LIB"
 report=$(a2a_native_worker_stale_report "$STALE_DIR/wroot")
 ok "when the script itself is the newest change, no changed= field is added" \
-    'grep -F "pids=$ID_FAKE " <<<"$report" | grep -q "installed=[0-9TZ:-]* file=$ID_SUP\$"'
+    'grep -F "pids=$ID_FAKE " <<<"$report" | qgrep "installed=[0-9TZ:-]* file=$ID_SUP\$"'
 # A missing lib is ignored: only the script's absence means installed=missing.
 rm -f "$ID_LIB"
 : > "$ID_SUP"

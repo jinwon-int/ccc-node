@@ -22,7 +22,7 @@ SH
 
 ok "stub is executable" '[ -x "$TMP/bin/s" ]'
 # Termux/Android has no /usr/bin/env — the whole point of #472.
-ok "shebang is NOT /usr/bin/env" '! head -1 "$TMP/bin/s" | grep -q "/usr/bin/env"'
+ok "shebang is NOT /usr/bin/env" '! head -1 "$TMP/bin/s" | qgrep "/usr/bin/env"'
 ok "shebang points at a real, executable bash interpreter" \
   '[ -x "$(head -1 "$TMP/bin/s" | sed "s|^#!||")" ]'
 ok "stub execs directly via its own shebang" '[ "$("$TMP/bin/s" hi)" = "ran:hi" ]'

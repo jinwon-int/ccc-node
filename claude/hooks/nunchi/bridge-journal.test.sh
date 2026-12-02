@@ -55,11 +55,11 @@ ok "finished job exits 0" "[ $rc -eq 0 ]"
 ok "payload carries honcho items" \
   "printf '%s' \"\$out\" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if len(d[\"honcho\"])==1 else 1)'"
 ok "session_id is the bridge thread id" \
-  "printf '%s' \"\$out\" | grep -q 'c47e5604-a299-4077-a9b8-e2ebee8e8b3e'"
+  "printf '%s' \"\$out\" | qgrep 'c47e5604-a299-4077-a9b8-e2ebee8e8b3e'"
 ok "distilled_at comes from provenance, not the journal mtime" \
-  "printf '%s' \"\$out\" | grep -q '2026-08-07T05:46:53Z'"
+  "printf '%s' \"\$out\" | qgrep '2026-08-07T05:46:53Z'"
 ok "korean fact text survives without escaping to ascii" \
-  "printf '%s' \"\$out\" | grep -q '미러링된'"
+  "printf '%s' \"\$out\" | qgrep '미러링된'"
 
 # ------------------------------------------------- adapter: exit contract --
 python3 "$ADAPTER" "$TMP/journal/queued.json" >/dev/null 2>&1
@@ -87,7 +87,7 @@ print(m.transcript_for('../escape', '$TMP/projects'))
 print(m.transcript_for('', '$TMP/projects'))
 ")"
 ok "transcript is resolved from the thread id" \
-  "printf '%s' \"\$found\" | head -1 | grep -q 'c47e5604.*\.jsonl'"
+  "printf '%s' \"\$found\" | head -1 | qgrep 'c47e5604.*\.jsonl'"
 ok "path-traversal thread id resolves to nothing" \
   "[ -z \"\$(printf '%s' \"\$found\" | sed -n 2p)\" ]"
 ok "empty thread id resolves to nothing" \

@@ -291,7 +291,7 @@ ok "recall CLI finds the inflected fact by default" 'grep -q "오븐을 예열�
 ok "recall CLI with NUNCHI_QUERY_PREFIX=0 behaves as before (the fact is not found)" '! grep -q "오븐을 예열하는 데" <<<"$out_off"'
 off_bad=0
 for off in false off no; do
-  NUNCHI_QUERY_PREFIX="$off" python3 "$NP" recall "오븐 예열" 2>/dev/null | grep -q "오븐을 예열하는 데" && off_bad=$((off_bad+1))
+  NUNCHI_QUERY_PREFIX="$off" python3 "$NP" recall "오븐 예열" 2>/dev/null | qgrep "오븐을 예열하는 데" && off_bad=$((off_bad+1))
 done
 ok "the switch accepts false/off/no as well as 0" '[ "$off_bad" = 0 ]'
 

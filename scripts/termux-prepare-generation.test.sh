@@ -223,7 +223,7 @@ printf 'TELEGRAM_BOT_TOKEN=secret-token-marker\n' > "$GOOD/source/bridge/.env"; 
 echo f > "$REPO/f.txt"; git -C "$REPO" add -A && git -C "$REPO" commit -qm F
 F="$(git -C "$REPO" rev-parse HEAD)"
 ptr_before="$(readlink "$CN/bridge-current")"
-ok "dry-run says the extra cannot be included by this tool" 'run --dry-run | grep -q "extra=none"'
+ok "dry-run says the extra cannot be included by this tool" 'run --dry-run | qgrep "extra=none"'
 out="$(run)"; rc=$?
 ok "tool without --extra: build runs but the generation is refused (exit 4) and the pointer stays" \
   '[ "$rc" = 4 ] && grep -q "lacks the Matrix extra" <<<"$out" && [ "$(readlink "$CN/bridge-current")" = "$ptr_before" ]'
@@ -239,7 +239,7 @@ G="$(git -C "$REPO" rev-parse HEAD)"
 out="$(FAKE_MATRIX_OK=1 run)"; rc=$?
 ok "tool with --extra: built with --extra matrix and promoted" \
   '[ "$rc" = 0 ] && grep -q -- "--extra matrix" "$FAKE_CALLS" && [ "$(git -C "$(readlink -e "$CN/bridge-current")/source" rev-parse HEAD)" = "$G" ]'
-ok "dry-run reports extra=--extra matrix when supported" 'echo h > "$REPO/h.txt"; git -C "$REPO" add -A; git -C "$REPO" commit -qm H; run --dry-run | grep -q "extra=--extra matrix"'
+ok "dry-run reports extra=--extra matrix when supported" 'echo h > "$REPO/h.txt"; git -C "$REPO" add -A; git -C "$REPO" commit -qm H; run --dry-run | qgrep "extra=--extra matrix"'
 
 # 11) Matrix frontend not configured -> no gate, no --extra
 rm -rf "$HOME/.ccc-matrix"
@@ -259,7 +259,7 @@ opfile 'CCC_TERMUX_PREPARE_TIMEOUT=5400'
 out="$(CCC_TERMUX_PREPARE_PATH="/only/this:$FAKEBIN:/usr/bin:/bin" run)"; rc=$?
 rm -f "$OPF"
 ok "CCC_TERMUX_PREPARE_PATH replaces the build PATH verbatim" '[ "$rc" = 0 ] && grep -q "PATH=/only/this:$FAKEBIN:/usr/bin:/bin$" "$FAKE_CALLS.env"'
-ok "a real build passes the operator file value as --timeout-seconds" 'tail -1 "$FAKE_CALLS" | grep -q -- "--timeout-seconds 5400 " && grep -q "timeout=5400s source=file" <<<"$out"'
+ok "a real build passes the operator file value as --timeout-seconds" 'tail -1 "$FAKE_CALLS" | qgrep -- "--timeout-seconds 5400 " && grep -q "timeout=5400s source=file" <<<"$out"'
 
 # 12) prune (#2362): serving, newest N rollback targets, live, <24h and
 #     hand-made generations survive; only old script-built ones go.
@@ -310,7 +310,7 @@ ok "serving and the newest two rollback targets survive" '[ -d "$GK" ] && [ -d "
 ok "a generation used by a live process survives" '[ -d "$GB" ] && grep -q "keep $(basename "$GB") (referenced by a live process)" <<<"$out"'
 ok "a generation changed in the last 24h survives" '[ -d "$GD" ]'
 ok "hand-made (non main-*) generations are never candidates" '[ -d "$HAND" ]'
-ok "pruned worktrees are gone from git" '! git -C "$REPO" worktree list | grep -qF -e "$GA/source" -e "$GC/source"'
+ok "pruned worktrees are gone from git" '! git -C "$REPO" worktree list | qgrep -F -e "$GA/source" -e "$GC/source"'
 kill "$LIVE_PID" 2>/dev/null; wait "$LIVE_PID" 2>/dev/null
 
 out="$(CCC_TERMUX_GENERATIONS_KEEP=0 run --dry-run)"; rc=$?
@@ -363,7 +363,7 @@ ok "the prefilter never ran the build tool" '! grep -q "$CN2" "$FAKE_CALLS"'
 
 # real build: pure change reuses and is promoted
 out="$(run2 --target "$P_PURE")"; rc=$?
-ok "pure change: one build, with reuse, promoted" '[ "$rc" = 0 ] && [ "$(grep -c "$PREP2/main-${P_PURE:0:7}" "$FAKE_CALLS")" = 1 ] && grep "$PREP2/main-${P_PURE:0:7}" "$FAKE_CALLS" | grep -q -- "--reuse-wheels-from $S2/job" && [ "$(git -C "$(readlink -e "$CN2/bridge-current")/source" rev-parse HEAD)" = "$P_PURE" ]'
+ok "pure change: one build, with reuse, promoted" '[ "$rc" = 0 ] && [ "$(grep -c "$PREP2/main-${P_PURE:0:7}" "$FAKE_CALLS")" = 1 ] && grep "$PREP2/main-${P_PURE:0:7}" "$FAKE_CALLS" | qgrep -- "--reuse-wheels-from $S2/job" && [ "$(git -C "$(readlink -e "$CN2/bridge-current")/source" rev-parse HEAD)" = "$P_PURE" ]'
 SERV2="$(readlink -e "$CN2/bridge-current")"
 
 # mismatch fallback: the tool refuses the reuse -> kept for diagnosis, one full build, promoted

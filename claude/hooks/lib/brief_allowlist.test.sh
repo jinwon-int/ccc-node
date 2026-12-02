@@ -19,7 +19,7 @@ export CCC_BRIEF_ORG=example-org
 
 # verdict TOOL COMMAND -> prints "allow" or "deny"
 verdict() {
-  python3 - "$1" "$2" <<'PY' | python3 "$H" | grep -q '"permissionDecision": "deny"' && echo deny || echo allow
+  python3 - "$1" "$2" <<'PY' | python3 "$H" | qgrep '"permissionDecision": "deny"' && echo deny || echo allow
 import json, sys
 tool, cmd = sys.argv[1], sys.argv[2]
 print(json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool,
@@ -63,8 +63,8 @@ ok "unbalanced quote"               'denied "gh issue comment 12 --repo example-
 
 # 4. every other tool is refused, and bad input fails closed
 ok "Read / Write / Edit / other"    '[ "$(verdict Read /etc/passwd)" = deny ] && [ "$(verdict Write /tmp/x)" = deny ] && [ "$(verdict Edit /tmp/x)" = deny ] && [ "$(verdict WebFetch x)" = deny ] && [ "$(verdict mcp__x__y z)" = deny ]'
-ok "garbage input is denied"        'printf "not json" | python3 "$H" | grep -q "\"deny\"" && printf "[]" | python3 "$H" | grep -q "\"deny\"" && printf "" | python3 "$H" | grep -q "\"deny\""'
-ok "Bash without a command"         'printf "{\"tool_name\":\"Bash\",\"tool_input\":{}}" | python3 "$H" | grep -q "\"deny\""'
+ok "garbage input is denied"        'printf "not json" | python3 "$H" | qgrep "\"deny\"" && printf "[]" | python3 "$H" | qgrep "\"deny\"" && printf "" | python3 "$H" | qgrep "\"deny\""'
+ok "Bash without a command"         'printf "{\"tool_name\":\"Bash\",\"tool_input\":{}}" | python3 "$H" | qgrep "\"deny\""'
 ok "no organisation configured"     '[ "$(CCC_BRIEF_ORG= verdict Bash "gh issue view 12 --repo example-org/alpha")" = deny ]'
 ok "the hook always exits 0"        'printf "not json" | python3 "$H" >/dev/null; [ $? = 0 ]'
 ok "an allowed call prints nothing" '[ -z "$(printf "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr view 7 --repo example-org/alpha\"}}" | python3 "$H")" ]'
@@ -79,7 +79,7 @@ ok "the decision log has one line per call, allow and deny" \
 ok "the decision log never carries the command, its arguments or a file path" \
   '! grep -q "hunter2\|curl\|passwd\|alpha\|/tmp/" "$GL" && [ "$(stat -c %a "$GL")" = 600 ]'
 ok "an environment assignment in front of the command is named, not echoed" \
-  'printf "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"TOKEN=hunter2 gh issue view 1 --repo example-org/a\"}}" | python3 "$H" | grep -q "environment assignment" && ! printf "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"TOKEN=hunter2 gh issue view 1 --repo example-org/a\"}}" | python3 "$H" | grep -q hunter2'
+  'printf "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"TOKEN=hunter2 gh issue view 1 --repo example-org/a\"}}" | python3 "$H" | qgrep "environment assignment" && ! printf "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"TOKEN=hunter2 gh issue view 1 --repo example-org/a\"}}" | python3 "$H" | qgrep hunter2'
 
 echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

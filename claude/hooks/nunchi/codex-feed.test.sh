@@ -140,8 +140,8 @@ ok "feed prompt blocks stay byte-identical across lanes" \
 # dropping one kind from either prompt must fail here, not drift silently.
 feed_declares_kind() {
   local file="$1" kind="$2"
-  prompt_of "$file" | grep -q "[\"|]${kind}[\"|]" || return 1
-  prompt_of "$file" | grep -q "^  $kind="
+  prompt_of "$file" | qgrep "[\"|]${kind}[\"|]" || return 1
+  prompt_of "$file" | qgrep "^  $kind="
 }
 for expected_kind in preference decision observation context constraint \
   task-progress procedure fact correction; do
