@@ -5840,15 +5840,23 @@ class Doctor:
         )
 
     def _bridge_env_files(self) -> tuple[str, list[Path]]:
-        """``(bot data dir, [data-dir .env, bridge/.env])`` in settings precedence."""
+        """``(bot data dir, [project .env, bridge/.env])`` in settings precedence.
+
+        The env file is ``<PROJECT_ROOT>/.telegram_bot/.env`` — what
+        ``Config.load`` (bridge/utils/config.py) reads for ``--path``, whatever
+        ``BOT_DATA_DIR`` says (#3015). ``BOT_DATA_DIR`` only moves the data
+        (sessions, logs, the audience-root default): a hande/matrix unit sets
+        ``BOT_DATA_DIR=~/.ccc-hande`` yet still takes its settings from the
+        project ``.telegram_bot/.env``. #2845 read ``<BOT_DATA_DIR>/.env``
+        instead, a file no fleet node has (12/12 missing, 2026-12-02), so the
+        bridge's real env file was never consulted. The data dir is still
+        returned for callers that need the data location.
+        """
         project = Path(
             os.environ.get("CCC_DOCTOR_BRIDGE_PROJECT_ROOT")
             or self.running_bridge_home()
             or os.path.expanduser("~")
         ).expanduser()
-        # The running bridge's BOT_DATA_DIR decides which data-dir .env it reads
-        # (bridge/utils/config.py ENV_FILE_PATH); a unit that sets it makes the
-        # project's default ``.telegram_bot/.env`` irrelevant (#2845).
         _seen, environs = self._running_bridge_environ()
         live_data_dir = next(
             (env["BOT_DATA_DIR"] for env in environs if env.get("BOT_DATA_DIR")), None
@@ -5858,7 +5866,7 @@ class Doctor:
             or os.environ.get("BOT_DATA_DIR")
             or str(project / ".telegram_bot")
         )
-        return data_dir, [Path(data_dir) / ".env", self.repo / "bridge/.env"]
+        return data_dir, [project / ".telegram_bot" / ".env", self.repo / "bridge/.env"]
 
     def bridge_process_ids(self) -> list[int]:
         """PIDs of live bridge processes (same match as ``bridge_command_lines``)."""
