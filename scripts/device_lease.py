@@ -12,6 +12,13 @@ click) takes one first and releases it when done.
     device_lease.py --target phone-a acquire --purpose "Play 0.1.7 출시" [--ttl 15m] [--wait 300]
     device_lease.py --target phone-a renew   [--ttl 15m]
     device_lease.py --target phone-a release
+    device_lease.py --target phone-a run --purpose "X 글 읽기" [--own-app com.android.chrome] -- <command…>
+
+``run`` is the one-call form: take the lease, note the screen, run the command
+(on this host; the lease is renewed while it runs), then give the screen back —
+the home activity when the run started on the launcher or asleep, the screen
+off again when it was off — and release, even when the command fails. Exit:
+the command's code, or 3/5 when the lease was not taken (the command never ran).
 
 ``--target HOST`` runs this same file on the device (``ssh HOST python3 - …``);
 ``--local`` runs it here (on the device, or in tests with ``--state-file``).
@@ -121,6 +128,82 @@ def apply(op, state_path, *, node, session, purpose="", ttl=DEFAULT_TTL, now=Non
     return EXIT_USAGE, {"ok": False, "error": f"unknown op {op}"}
 
 
+# --------------------------------------------------------------- screen (run)
+# `run` gives the screen back after its command, the way community-scanner's
+# x_adb_fetch.collect() does after a collection (restore_keys): a lease that is
+# released while some app is still in front makes every busy check on the phone
+# ("screen on + non-launcher app in front") read "in use" until a person
+# notices (community-scanner#19, 2026-12-03). These ops run on the device —
+# where the lease file lives — through `adb` there (`CCC_DEVICE_ADB`, default
+# `adb`; `--adb-serial` / `CCC_DEVICE_ADB_SERIAL` picks the device).
+
+IDLE_WINDOWS = ("NotificationShade", "StatusBar", "Keyguard")
+# The home activity, not KEYCODE_HOME: the key also hides Samsung pop-up
+# windows a phone may keep open on purpose (community-scanner#18).
+HOME_INTENT = ("am", "start", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME")
+
+
+def parse_screen(power, window, home):
+    """{awake, focus, home} from `dumpsys power` / `dumpsys window` / the home resolver."""
+    m = re.search(r"mCurrentFocus=Window\{\S+ \S+ ([A-Za-z0-9_.]+)", window)
+    hm = re.search(r"([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+", home)
+    return {"awake": bool(re.search(r"mWakefulness=Awake", power)),
+            "focus": m.group(1) if m else "", "home": hm.group(1) if hm else ""}
+
+
+def restore_steps(start, now, own_apps=()):
+    """Steps (`home`, `sleep`) that put the screen back the way `run` found it.
+
+    Only a run that started on the launcher or with the screen off is undone.
+    With `own_apps` given, a front app outside them (and outside home and the
+    lock/idle windows) means a person took the phone meanwhile: leave it.
+    """
+    front = now.get("focus", "")
+    if own_apps and front and front not in (*own_apps, start.get("home"), *IDLE_WINDOWS):
+        return []
+    asleep = not start.get("awake")
+    steps = []
+    if asleep or (start.get("focus") and start.get("focus") == start.get("home")):
+        steps.append("home")
+    if asleep:
+        steps.append("sleep")
+    return steps
+
+
+def _adb_argv(serial):
+    argv = shlex.split(os.environ.get("CCC_DEVICE_ADB", "adb"))
+    serial = serial or os.environ.get("CCC_DEVICE_ADB_SERIAL", "").strip()
+    return argv + (["-s", serial] if serial else [])
+
+
+def _adb(serial, *args):
+    proc = subprocess.run(_adb_argv(serial) + ["shell", *args], capture_output=True, text=True, timeout=30)
+    if proc.returncode != 0:
+        raise OSError(f"adb shell {args[0]}: exit {proc.returncode}")
+    return proc.stdout
+
+
+def screen_state(serial):
+    return parse_screen(_adb(serial, "dumpsys", "power"), _adb(serial, "dumpsys", "window"),
+                        _adb(serial, "cmd", "package", "resolve-activity", "--brief",
+                             "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"))
+
+
+def screen_op(op, serial, start=None, own_apps=()):
+    """`screen` (snapshot) or `restore` on this host's device. Returns (exit_code, result)."""
+    try:
+        if op == "screen":
+            return EXIT_OK, {"op": op, "ok": True, "screen": screen_state(serial)}
+        now = screen_state(serial)
+        steps = restore_steps(start or {}, now, own_apps)
+        for step in steps:
+            _adb(serial, *(HOME_INTENT if step == "home" else ("input", "keyevent", "KEYCODE_SLEEP")))
+            time.sleep(1)  # a SLEEP right after HOME is dropped on some devices
+        return EXIT_OK, {"op": op, "ok": True, "before": now, "steps": steps}
+    except (OSError, subprocess.SubprocessError) as exc:
+        return EXIT_ERROR, {"op": op, "ok": False, "error": str(exc)}
+
+
 def _default_node():
     return os.environ.get("CCC_NODE", "").strip() or socket.gethostname().split(".")[0]
 
@@ -135,14 +218,19 @@ def build_parser():
     p.add_argument("--session", default=None)
     p.add_argument("--remote-python", default="python3")
     p.add_argument("--ssh-timeout", type=int, default=20)
-    p.add_argument("op", choices=["status", "acquire", "renew", "release"])
+    p.add_argument("op", choices=["status", "acquire", "renew", "release", "run", "screen", "restore"])
     p.add_argument("--purpose", default="")
     p.add_argument("--ttl", default="15m")
-    p.add_argument("--wait", type=int, default=0, help="acquire: poll up to N seconds while busy")
+    p.add_argument("--wait", type=int, default=0, help="acquire/run: poll up to N seconds while busy")
+    p.add_argument("--own-app", action="append", default=[],
+                   help="run: an app the command may bring to the front (repeatable)")
+    p.add_argument("--adb-serial", default="", help="run: adb serial of the device, seen from the device host")
+    p.add_argument("--start-json", default="", help=argparse.SUPPRESS)  # restore: the run's starting screen
     return p
 
 
-def run_remote(args, argv_rest):
+def _remote(args, argv_rest):
+    """Run this file on the device over ssh. Returns (exit_code, stdout, stderr)."""
     with open(os.path.abspath(__file__), encoding="utf-8") as fh:
         src = fh.read()
     # ssh hands the remote shell one string: quote every word, or a --purpose
@@ -153,41 +241,116 @@ def run_remote(args, argv_rest):
         proc = subprocess.run(cmd, input=src, text=True, capture_output=True,
                               timeout=args.ssh_timeout + 30 + max(args.wait, 0))
     except (OSError, subprocess.TimeoutExpired) as exc:
-        print(json.dumps({"ok": False, "error": f"ssh {args.target}: {exc}"}, ensure_ascii=False))
-        return EXIT_ERROR
-    sys.stdout.write(proc.stdout)
+        return EXIT_ERROR, json.dumps({"ok": False, "error": f"ssh {args.target}: {exc}"}, ensure_ascii=False) + "\n", ""
     if proc.returncode not in (EXIT_OK, EXIT_BUSY, EXIT_NOT_HOLDER, EXIT_USAGE):
-        sys.stderr.write(proc.stderr[-2000:])
-        return EXIT_ERROR
-    return proc.returncode
+        return EXIT_ERROR, proc.stdout, proc.stderr[-2000:]
+    return proc.returncode, proc.stdout, ""
+
+
+def run_remote(args, argv_rest):
+    rc, out, err = _remote(args, argv_rest)
+    sys.stdout.write(out)
+    sys.stderr.write(err)
+    return rc
+
+
+def _call(args, node, session, op, ttl, *, wait=0, start=None):
+    """One lease or screen op, here (`--local`) or on the device (`--target`). Returns (rc, result)."""
+    if args.target:
+        rest = ["--state-file", args.state_file, "--node", node, "--session", session, "--purpose", args.purpose,
+                "--ttl", args.ttl, "--wait", str(wait), "--adb-serial", args.adb_serial,
+                "--start-json", json.dumps(start or {}), *[a for app in args.own_app for a in ("--own-app", app)], op]
+        rc, out, err = _remote(args, rest)
+        try:
+            return rc, json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return EXIT_ERROR, {"op": op, "ok": False, "error": (err or out)[-300:]}
+    if op in ("screen", "restore"):
+        return screen_op(op, args.adb_serial, start, tuple(args.own_app))
+    deadline = time.time() + max(wait, 0)
+    while True:
+        rc, out = apply(op, args.state_file, node=node, session=session, purpose=args.purpose.strip()[:200], ttl=ttl)
+        if rc != EXIT_BUSY or time.time() >= deadline:
+            return rc, out
+        time.sleep(min(15, max(1, deadline - time.time())))
+
+
+def _note(result):
+    sys.stderr.write("device_lease: " + json.dumps(result, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def cmd_run(args, node, session, ttl, command):
+    """Lease → note the screen → command (lease renewed while it runs) → give the screen back → release.
+
+    Returns the command's exit code; 3/5 when the lease could not be taken (the
+    command never ran). Lease and screen notes go to stderr; the command's own
+    output is untouched.
+    """
+    rc, out = _call(args, node, session, "acquire", ttl, wait=args.wait)
+    _note(out)
+    if rc != EXIT_OK:
+        return rc
+    try:
+        src, snap = _call(args, node, session, "screen", ttl)
+        _note(snap)
+        start = snap.get("screen") if src == EXIT_OK else None
+        try:
+            proc = subprocess.Popen(command)
+        except OSError as exc:
+            _note({"op": "run", "ok": False, "error": str(exc)})
+            return EXIT_ERROR
+        while True:
+            try:
+                return_code = proc.wait(timeout=max(30, ttl // 3))
+                break
+            except subprocess.TimeoutExpired:
+                _note(_call(args, node, session, "renew", ttl)[1])
+            except KeyboardInterrupt:
+                proc.terminate()
+        if start is None:
+            _note({"op": "restore", "ok": False, "error": "no starting screen recorded; screen left as is"})
+        else:
+            _note(_call(args, node, session, "restore", ttl, start=start)[1])
+        return return_code
+    finally:
+        _note(_call(args, node, session, "release", ttl)[1])
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    command = []
+    if "--" in argv:
+        cut = argv.index("--")
+        argv, command = argv[:cut], argv[cut + 1:]
     args = build_parser().parse_args(argv)
     try:
         ttl = parse_ttl(args.ttl)
     except ValueError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return EXIT_USAGE
-    if args.op == "acquire" and not args.purpose.strip():
-        print(json.dumps({"ok": False, "error": "acquire needs --purpose"}, ensure_ascii=False))
+    if args.op in ("acquire", "run") and not args.purpose.strip():
+        print(json.dumps({"ok": False, "error": f"{args.op} needs --purpose"}, ensure_ascii=False))
+        return EXIT_USAGE
+    if (args.op == "run") != bool(command):
+        print(json.dumps({"ok": False, "error": "run takes a command after --, other ops none"}, ensure_ascii=False))
         return EXIT_USAGE
     node = args.node or _default_node()
     # The session is fixed on the controller, never on the device: a remote run
     # would otherwise invent a new pid-based session per call and never match.
     session = args.session or os.environ.get("CCC_LEASE_SESSION", "").strip() or f"{node}-{os.getppid()}"
-    if args.target:
+    if args.op == "run":
+        return cmd_run(args, node, session, ttl, command)
+    if args.target and args.op in ("status", "acquire", "renew", "release"):
         rest = ["--state-file", args.state_file, "--node", node, "--session", session,
                 "--purpose", args.purpose, "--ttl", args.ttl, "--wait", str(args.wait), args.op]
         return run_remote(args, rest)
-    deadline = time.time() + max(args.wait, 0)
-    while True:
-        rc, out = apply(args.op, args.state_file, node=node, session=session,
-                        purpose=args.purpose.strip()[:200], ttl=ttl)
-        if rc != EXIT_BUSY or time.time() >= deadline:
-            break
-        time.sleep(min(15, max(1, deadline - time.time())))
+    start = None
+    if args.op == "restore":
+        try:
+            start = json.loads(args.start_json or "{}")
+        except ValueError:
+            start = {}
+    rc, out = _call(args, node, session, args.op, ttl, wait=args.wait, start=start)
     print(json.dumps(out, ensure_ascii=False, sort_keys=True))
     return rc
 

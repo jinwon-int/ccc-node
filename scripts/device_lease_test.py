@@ -135,3 +135,113 @@ def test_remote_command_quotes_every_word(tmp_path, monkeypatch):
 def test_remote_unexpected_exit_is_error(monkeypatch):
     monkeypatch.setattr(dl.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 255, "", "ssh: no route"))
     assert dl.main(["--target", "phone-a", "status"]) == dl.EXIT_ERROR
+
+
+# ------------------------------------------------------------------ run / screen
+# community-scanner#19: a lease released with an app still in front makes the
+# phone read "in use"; `run` must give the screen back.
+
+H, C = "com.example.launcher", "com.android.chrome"
+
+
+def scr(awake, focus):
+    return {"awake": awake, "focus": focus, "home": H}
+
+
+def test_parse_screen():
+    got = dl.parse_screen("mWakefulness=Awake\n", "  mCurrentFocus=Window{1a2b u0 com.android.chrome/org.Main}\n",
+                          "priority=0\ncom.example.launcher/.Launcher\n")
+    assert got == {"awake": True, "focus": C, "home": H}
+    assert dl.parse_screen("mWakefulness=Asleep", "", "")["awake"] is False
+
+
+@pytest.mark.parametrize("start,now,own,steps", [
+    (scr(True, H), scr(True, C), (C,), ["home"]),                         # started on home: back home
+    (scr(False, ""), scr(True, "NotificationShade"), (C,), ["home", "sleep"]),  # started asleep
+    (scr(True, H), scr(True, "com.example.mail"), (C,), []),              # a person opened another app
+    (scr(True, H), scr(True, "com.example.mail"), (), ["home"]),          # no own apps declared: ours
+    (scr(True, "com.example.mail"), scr(True, C), (C,), []),              # started elsewhere: not ours to undo
+    (scr(True, H), scr(True, H), (C,), ["home"]),                         # already home: harmless intent
+])
+def test_restore_steps(start, now, own, steps):
+    assert dl.restore_steps(start, now, own) == steps
+
+
+FAKE_ADB = r'''
+import json, sys
+state_path, log_path = sys.argv[1], sys.argv[2]
+args = sys.argv[3:]
+st = json.load(open(state_path))
+open(log_path, "a").write(" ".join(args) + "\n")
+if st.get("broken"):
+    sys.exit(1)
+sh = args[args.index("shell") + 1:]
+if sh[:2] == ["dumpsys", "power"]:
+    print("mWakefulness=" + ("Awake" if st["awake"] else "Asleep"))
+elif sh[:2] == ["dumpsys", "window"]:
+    print("  mCurrentFocus=Window{1a2b u0 %s/x.Main}" % st["focus"] if st["focus"] else "")
+elif sh[:2] == ["cmd", "package"]:
+    print("com.example.launcher/.Launcher")
+elif sh[:2] == ["am", "start"] and "android.intent.category.HOME" in sh:
+    st["focus"] = "com.example.launcher"
+elif sh == ["input", "keyevent", "KEYCODE_SLEEP"]:
+    st["awake"] = False
+json.dump(st, open(state_path, "w"))
+'''
+
+
+@pytest.fixture
+def phone(tmp_path, monkeypatch):
+    fake = tmp_path / "fake_adb.py"
+    fake.write_text(FAKE_ADB)
+    state, log = tmp_path / "phone.json", tmp_path / "adb.log"
+    state.write_text(json.dumps({"awake": True, "focus": H}))
+    monkeypatch.setenv("CCC_DEVICE_ADB", f"{shlex.quote(sys.executable)} {shlex.quote(str(fake))} {state} {log}")
+    monkeypatch.setenv("CCC_DEVICE_ADB_SERIAL", "")
+    return state, log
+
+
+def run_cli(tmp_path, capsys, *extra, command):
+    rc = dl.main(["--local", "--state-file", st(tmp_path), "--node", "node-a", "--session", "s1",
+                  *extra, "run", "--purpose", "X 글 읽기", "--", *command])
+    return rc, capsys.readouterr()
+
+
+def test_run_gives_the_screen_back_and_releases(tmp_path, capsys, phone):
+    state, log = phone
+    to_chrome = f"import json; p={str(state)!r}; s=json.load(open(p)); s['focus']={C!r}; json.dump(s, open(p,'w'))"
+    rc, cap = run_cli(tmp_path, capsys, "--own-app", C, command=[sys.executable, "-c", to_chrome + "; raise SystemExit(7)"])
+    assert rc == 7, "the command's exit code"
+    assert json.loads(state.read_text())["focus"] == H, "back on the launcher"
+    assert "android.intent.category.HOME" in log.read_text()
+    assert '"released": true' in cap.err
+    assert dl.apply("status", st(tmp_path), node="x", session="y")[1]["held"] is False
+
+
+def test_run_leaves_a_person_alone(tmp_path, capsys, phone):
+    state, log = phone
+    to_mail = f"import json; p={str(state)!r}; s=json.load(open(p)); s['focus']='com.example.mail'; json.dump(s, open(p,'w'))"
+    rc, cap = run_cli(tmp_path, capsys, "--own-app", C, command=[sys.executable, "-c", to_mail])
+    assert rc == 0 and json.loads(state.read_text())["focus"] == "com.example.mail"
+    assert '"steps": []' in cap.err
+
+
+def test_run_busy_never_runs_the_command(tmp_path, capsys, phone):
+    marker = tmp_path / "ran"
+    dl.apply("acquire", st(tmp_path), node="node-b", session="g1", purpose="Play 출시")
+    rc, cap = run_cli(tmp_path, capsys, command=[sys.executable, "-c", f"open({str(marker)!r}, 'w')"])
+    assert rc == dl.EXIT_BUSY and not marker.exists()
+    assert dl.apply("status", st(tmp_path), node="x", session="y")[1]["lease"]["node"] == "node-b"
+
+
+def test_run_without_a_screen_snapshot_still_releases(tmp_path, capsys, phone):
+    state, _ = phone
+    state.write_text(json.dumps({"broken": True}))
+    rc, cap = run_cli(tmp_path, capsys, command=[sys.executable, "-c", "pass"])
+    assert rc == 0 and "no starting screen recorded" in cap.err and '"released": true' in cap.err
+
+
+def test_run_needs_a_command_and_other_ops_take_none(tmp_path, capsys):
+    assert dl.main(["--local", "--state-file", st(tmp_path), "run", "--purpose", "p"]) == dl.EXIT_USAGE
+    assert dl.main(["--local", "--state-file", st(tmp_path), "status", "--", "true"]) == dl.EXIT_USAGE
+    assert dl.main(["--local", "--state-file", st(tmp_path), "run", "--", "true"]) == dl.EXIT_USAGE  # no --purpose
