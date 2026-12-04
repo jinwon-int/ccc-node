@@ -303,7 +303,7 @@ class FormatTests(unittest.TestCase):
     def test_format_renders_utc_ts_in_kst(self):
         # #3032: a UTC stamp read like the previous day (01:00 KST looked like "12-03 16:00").
         out = PushNotifier._format(
-            {"event": "DetachedJob", "node": "vps5", "ts": "2026-12-03T16:00:04Z", "text": "done"}
+            {"event": "DetachedJob", "node": "node-a", "ts": "2026-12-03T16:00:04Z", "text": "done"}
         )
         self.assertEqual(out.splitlines()[-1], "2026-12-04 01:00:04+0900")
         self.assertNotIn("16:00:04Z", out)
