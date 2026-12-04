@@ -173,6 +173,11 @@ state_path, log_path = sys.argv[1], sys.argv[2]
 args = sys.argv[3:]
 st = json.load(open(state_path))
 open(log_path, "a").write(" ".join(args) + "\n")
+if args == ["devices"]:
+    print("List of devices attached")
+    for serial in st.get("devices", ["127.0.0.1:5555"]):
+        print(serial + "\tdevice")
+    sys.exit(0)
 if st.get("broken"):
     sys.exit(1)
 sh = args[args.index("shell") + 1:]
@@ -198,6 +203,8 @@ def phone(tmp_path, monkeypatch):
     state.write_text(json.dumps({"awake": True, "focus": H}))
     monkeypatch.setenv("CCC_DEVICE_ADB", f"{shlex.quote(sys.executable)} {shlex.quote(str(fake))} {state} {log}")
     monkeypatch.setenv("CCC_DEVICE_ADB_SERIAL", "")
+    monkeypatch.delenv("CCC_DEVICE_ADB_LOCAL_SERIAL", raising=False)
+    monkeypatch.setattr(dl, "_LISTED", {})
     return state, log
 
 
@@ -245,3 +252,51 @@ def test_run_needs_a_command_and_other_ops_take_none(tmp_path, capsys):
     assert dl.main(["--local", "--state-file", st(tmp_path), "run", "--purpose", "p"]) == dl.EXIT_USAGE
     assert dl.main(["--local", "--state-file", st(tmp_path), "status", "--", "true"]) == dl.EXIT_USAGE
     assert dl.main(["--local", "--state-file", st(tmp_path), "run", "--", "true"]) == dl.EXIT_USAGE  # no --purpose
+
+
+def test_parse_adb_devices_keeps_only_ready_rows():
+    text = ("* daemon started successfully\nList of devices attached\n"
+            "a:5555\tdevice product:p\nb:5555\toffline\nc\tunauthorized\n")
+    assert dl.parse_adb_devices(text) == ["a:5555"]
+
+
+def _two_devices(state, extra=()):
+    st_ = json.loads(state.read_text())
+    st_["devices"] = ["100.94.0.9:5555", *extra]
+    state.write_text(json.dumps(st_))
+
+
+def test_screen_single_device_keeps_bare_adb(phone):
+    state, log = phone
+    rc, out = dl.screen_op("screen", "")
+    assert rc == dl.EXIT_OK and out["ok"]
+    calls = log.read_text().splitlines()
+    assert calls[0] == "devices" and all(not c.startswith("-s") for c in calls)
+
+
+def test_screen_several_devices_use_local_self_loop_listed_once(phone):
+    state, log = phone
+    _two_devices(state, ["127.0.0.1:5555"])
+    rc, out = dl.screen_op("screen", "")
+    assert rc == dl.EXIT_OK and out["ok"]
+    calls = log.read_text().splitlines()
+    assert calls.count("devices") == 1
+    assert [c for c in calls if c != "devices"] and all(
+        c.startswith("-s 127.0.0.1:5555 shell ") for c in calls if c != "devices")
+
+
+def test_screen_several_devices_without_self_loop_fail_named(phone):
+    state, log = phone
+    _two_devices(state, ["emulator-5554"])
+    rc, out = dl.screen_op("screen", "")
+    assert rc == dl.EXIT_ERROR and not out["ok"]
+    assert "100.94.0.9:5555" in out["error"] and "--adb-serial" in out["error"]
+
+
+def test_screen_explicit_serial_skips_listing(phone):
+    state, log = phone
+    _two_devices(state, ["127.0.0.1:5555"])
+    rc, _ = dl.screen_op("screen", "100.94.0.9:5555")
+    assert rc == dl.EXIT_OK
+    calls = log.read_text().splitlines()
+    assert "devices" not in calls and all(c.startswith("-s 100.94.0.9:5555 ") for c in calls)
