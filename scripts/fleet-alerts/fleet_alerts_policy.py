@@ -130,7 +130,7 @@ _HEADER_RE = re.compile(r"^\[(?P<label>[^\]]+)\] #(?P<aid>[0-9a-z]+) 🔔 \S+ \[
 # Bookkeeping lines that carry no meaning in a digest (agent-cron run ids, bare timestamps/URLs, empty stream heads).
 _NOISE_RE = re.compile(
     r"^(?:scheduledAt|runId|exitCode|startedAt|finishedAt|attempt)=\S*$|^(?:stdout|stderr):\s*$"
-    r"|^https?://\S+$|^\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:?\d\d)?$"
+    r"|^https?://\S+$|^\d{4}-\d\d-\d\d[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?$"
 )
 # Explicit problem signals only: status symbols, upper-case verdict words, failure statuses and non-zero failure
 # counts. Plain words like "실패"/"fail" also appear in issue titles and would reorder lists for nothing.

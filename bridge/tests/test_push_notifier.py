@@ -300,6 +300,39 @@ class FormatTests(unittest.TestCase):
         self.assertIn("nosuk", out)
         self.assertIn("hi", out)
 
+    def test_format_renders_utc_ts_in_kst(self):
+        # #3032: a UTC stamp read like the previous day (01:00 KST looked like "12-03 16:00").
+        out = PushNotifier._format(
+            {"event": "DetachedJob", "node": "node-a", "ts": "2026-12-03T16:00:04Z", "text": "done"}
+        )
+        self.assertEqual(out.splitlines()[-1], "2026-12-04 01:00:04+0900")
+        self.assertNotIn("16:00:04Z", out)
+
+    def test_display_ts_cases(self):
+        from telegram_bot.core.push_notifier import display_ts
+
+        cases = {
+            "2026-12-03T16:00:04Z": "2026-12-04 01:00:04+0900",
+            "2026-12-03T16:00:04+00:00": "2026-12-04 01:00:04+0900",
+            "2026-12-03T21:30:00+09:00": "2026-12-03 21:30:00+0900",
+            "2026-12-03 21:30:00+0900": "2026-12-03 21:30:00+0900",
+            "2026-12-03T23:30:00-02:00": "2026-12-04 10:30:00+0900",
+            # naive / unparseable / blank values stay as written
+            "2026-12-03T16:00:04": "2026-12-03T16:00:04",
+            "T": "T",
+            "yesterday": "yesterday",
+            "": "",
+        }
+        for raw, want in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(display_ts(raw), want)
+        self.assertIsNone(display_ts(None))
+
+    def test_format_keeps_raw_ts_in_record(self):
+        data = {"event": "x", "ts": "2026-12-03T16:00:04Z", "text": "t"}
+        PushNotifier._format(data)
+        self.assertEqual(data["ts"], "2026-12-03T16:00:04Z")
+
 
 if __name__ == "__main__":
     unittest.main()

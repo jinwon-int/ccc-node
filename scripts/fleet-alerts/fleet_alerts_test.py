@@ -634,6 +634,16 @@ class PolicyTest(_Base):
         self.assertEqual(text.count("analysis bridge done"), 1)
         self.assertIn("   └ second distinct line", text)
 
+    def test_trailing_timestamp_line_is_noise_in_both_formats(self) -> None:
+        # #3032: nodes on the old bridge append "…Z", updated ones "YYYY-MM-DD HH:MM:SS+0900".
+        for stamp in ("2026-12-03T16:00:04Z", "2026-12-04 01:00:04+0900"):
+            with self.subTest(stamp=stamp):
+                body = ("[노드A] #hp68cl 🔔 ccc-node [DetachedJob] · node-a\n"
+                        "✅ 분리 작업 `job` 종료 EXIT=0\n" + stamp)
+                head, details, _ = policy.digest_item("hp68cl", body)
+                self.assertEqual(head, "#hp68cl 노드A ✅ 분리 작업 `job` 종료 EXIT=0")
+                self.assertEqual(details, [])
+
     def test_digest_stays_under_the_hande_byte_budget_by_degrading(self) -> None:
         rows = []
         for e in range(30):
