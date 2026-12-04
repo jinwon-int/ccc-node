@@ -28,6 +28,7 @@ import logging
 import os
 import re
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -39,6 +40,29 @@ logger = logging.getLogger(__name__)
 
 _DEDUP_WINDOW_SECONDS = 300
 _SENT_RETENTION_SECONDS = 7 * 24 * 60 * 60
+# The owner reads every notice in Asia/Seoul. Korea has no DST, so a fixed offset is exact and
+# needs no tz database (Termux nodes may not ship one).
+_KST = timezone(timedelta(hours=9))
+
+
+def display_ts(ts: Any) -> Any:
+    """Render a spool ``ts`` for the owner as ``YYYY-MM-DD HH:MM:SS+0900`` (KST, #3032).
+
+    Spool writers mix UTC (``2026-12-03T16:00:04Z``) and local (``…+0900``) stamps, and the
+    UTC form reads like the wrong day. Only timezone-aware ISO-8601 values are converted;
+    naive or unparseable values are returned unchanged. The record's ``ts`` itself is never
+    rewritten — dedup, ordering and digests keep the raw value.
+    """
+    raw = ts.strip() if isinstance(ts, str) else ""
+    if not raw:
+        return ts
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return ts
+    if parsed.tzinfo is None:
+        return ts
+    return parsed.astimezone(_KST).strftime("%Y-%m-%d %H:%M:%S%z")
 
 
 def mirror_dirs_from(settings: Any, *own_dirs: Path) -> List[Path]:
@@ -350,4 +374,4 @@ class PushNotifier:
         text = data.get("text", "")
         head = f"🔔 ccc-node [{ev}]" + (f" · {node}" if node else "")
         body = f"{head}\n{text}"
-        return body + (f"\n{ts}" if ts else "")
+        return body + (f"\n{display_ts(ts)}" if ts else "")
