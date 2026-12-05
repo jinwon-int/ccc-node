@@ -135,7 +135,10 @@ def apply(op, state_path, *, node, session, purpose="", ttl=DEFAULT_TTL, now=Non
 # ("screen on + non-launcher app in front") read "in use" until a person
 # notices (community-scanner#19, 2026-12-03). These ops run on the device —
 # where the lease file lives — through `adb` there (`CCC_DEVICE_ADB`, default
-# `adb`; `--adb-serial` / `CCC_DEVICE_ADB_SERIAL` picks the device).
+# `adb`; `--adb-serial` / `CCC_DEVICE_ADB_SERIAL` picks the device). With neither set
+# and several devices attached (the phone also drives a tablet over wireless adb),
+# the phone's own self-loop `CCC_DEVICE_ADB_LOCAL_SERIAL` (default 127.0.0.1:5555) is
+# used: a bare `adb shell` would fail with "more than one device/emulator".
 
 IDLE_WINDOWS = ("NotificationShade", "StatusBar", "Keyguard")
 # The home activity, not KEYCODE_HOME: the key also hides Samsung pop-up
@@ -170,9 +173,33 @@ def restore_steps(start, now, own_apps=()):
     return steps
 
 
+def parse_adb_devices(text):
+    """Serials in the `device` state from `adb devices` output."""
+    return [parts[0] for parts in (line.split() for line in text.splitlines())
+            if len(parts) >= 2 and parts[1] == "device" and not parts[0].startswith("*")]
+
+
+_LISTED = {}  # adb argv -> serials, listed once per process
+
+
 def _adb_argv(serial):
     argv = shlex.split(os.environ.get("CCC_DEVICE_ADB", "adb"))
     serial = serial or os.environ.get("CCC_DEVICE_ADB_SERIAL", "").strip()
+    if not serial:
+        key = tuple(argv)
+        if key not in _LISTED:
+            try:
+                out = subprocess.run(argv + ["devices"], capture_output=True, text=True, timeout=10).stdout
+            except (OSError, subprocess.SubprocessError):
+                out = ""  # the real call reports the adb problem
+            _LISTED[key] = parse_adb_devices(out)
+        serials = _LISTED[key]
+        if len(serials) > 1:
+            local = os.environ.get("CCC_DEVICE_ADB_LOCAL_SERIAL", "127.0.0.1:5555").strip()
+            if local not in serials:
+                raise OSError(f"several adb devices ({', '.join(serials)}) and none is {local}; "
+                              "pass --adb-serial or set CCC_DEVICE_ADB_SERIAL")
+            serial = local
     return argv + (["-s", serial] if serial else [])
 
 
