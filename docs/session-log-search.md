@@ -2,7 +2,7 @@
 
 Status: **design draft (P0).** P1 (index) is implemented in #3041; MCP (P2) and later stages are not. Default for
 every knob below is **off**; the first rollout is a two-week pilot on one
-node (gongyung). Owner approval 2026-12-06: 「ccc-node 이슈 등록 + 1번 설계
+node (a Termux pilot node). Owner approval 2026-12-06: 「ccc-node 이슈 등록 + 1번 설계
 PR(초안): gotgan 확장 — 공구 호출·결과 색인(비밀값 필터), 하위 에이전트
 포함, 읽기 전용 MCP 4종, 공융 한 노드 시범」 and 「2번: nunchi·distill 사실에
 원본 대화 기록 ID·줄 번호 달기 — 1번과 같은 이슈 안 후속 단계」.
@@ -16,7 +16,7 @@ feeds, and the bounded SessionStart injection (`docs/memory.md`). The one
 raw-transcript index, gotgan (#2331), is read only by `nunchi.py dialectic`,
 which agents called 4 times in 28 days across 12 nodes (#2850).
 
-Measured on gongyung, 2026-12-06 (`~/.claude/projects`, read-only scan):
+Measured on the pilot node (Termux), 2026-12-06 (`~/.claude/projects`, read-only scan):
 
 | Quantity | Value |
 |---|---|
@@ -30,7 +30,7 @@ Measured on gongyung, 2026-12-06 (`~/.claude/projects`, read-only scan):
 | Text if each tool result is capped at 1 / 2 / 3 KB | 6.3 / 9.3 / 11.3 M chars |
 
 **The failure that motivated this (2026-12-06).** A fleet board asked which
-node had authored seven draft PRs, all opened by the shared `seoseo-ai`
+node had authored seven draft PRs, all opened by the shared bot
 account. No memory layer could answer. The answer came from hand-run `grep`
 over the JSONL files, and the decisive evidence (`gh pr create …` commands and
 the PR URLs they printed) lived in **tool calls and tool results**, the
@@ -111,7 +111,7 @@ recency tie-breaker, and particle stripping (`gotgan.terms()`, #2896).
 | `tool_result` | **head 1,536 + tail 512 chars** of the text part (`truncated=1` when cut); images and binary dropped | URLs, SHAs and exit lines cluster at the ends. The full text stays readable through `sessions_read` from L2 |
 | `thinking`, `<system-reminder>`, `isMeta`, harness preambles | **never** | unchanged v1 exclusions |
 
-Estimated index text is about 31 M chars on gongyung (11.7 M text + 9.9 M
+Estimated index text is about 31 M chars on the pilot node (11.7 M text + 9.9 M
 tool calls + 9.3 M capped results). **Measured with P1 (#3041, 2026-12-07,
 164 files / 546 MB):** first full build 37.5 s, peak RSS 265 MB, index
 109 MB, 28,405 turns (2,138 capped results), incremental refresh 0.1 s,
@@ -202,7 +202,7 @@ something from a past session.
 
 - **nunchi**: `_source_refs()` (#1264 P1-3) already writes
   `{"type":"session"}` and `{"type":"transcript"}` (5,841 of 6,271 facts on
-  gongyung). P4 adds `{"type":"turn","session":…,"line":…,"uuid":…}` for the
+  the pilot node). P4 adds `{"type":"turn","session":…,"line":…,"uuid":…}` for the
   turn range the extraction read, taken from the same transcript slice the
   extractor was given (no model trust). `_why_refs()` (the existing
   `source_refs` renderer) shows it as `sessions_read <session> <line>`.
@@ -227,9 +227,9 @@ something from a past session.
 `install-nunchi.sh --session-log` records the choice in the install record,
 so a self-update replay keeps it (the #2475 lesson).
 
-## 7. Pilot (P3) — gongyung, two weeks
+## 7. Pilot (P3) — one Termux node, two weeks
 
-Turn on both flags on gongyung only. Status goes to a body-free
+Turn on both flags on the pilot node only. Status goes to a body-free
 `$NUNCHI_HOME/sessions-index.status.json` plus per-call counters (tool,
 latency, hit count; no query text).
 
