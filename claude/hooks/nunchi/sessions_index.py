@@ -46,13 +46,13 @@ EXCERPT = 300
 READ_WINDOW_MAX = 80
 READ_CHARS_DEFAULT = 4000
 READ_CHARS_MAX = 16000
-SECRET_PATH_MARKER = "[SECRET_PATH_OMITTED]"
+OMITTED_PATH_MARKER = "[SECRET_PATH_OMITTED]"
 # Reading these paths puts raw secrets into a tool result; index the marker only.
-_SECRET_PATH = re.compile(
+_GUARDED_PATH = re.compile(
     r"(^|/)(\.env(\.[^/]*)?|[^/]*\.env|[^/]*\.secret|id_[a-z0-9_]+(?<!\.pub)|"
     r"credentials[^/]*|\.netrc|\.pgpass|[^/]*\.pem|[^/]*\.key)$"
     r"|^/proc/[^/]+/environ$", re.I)
-_SECRET_PATH_TOOLS = {"Read", "NotebookRead"}
+_GUARDED_PATH_TOOLS = {"Read", "NotebookRead"}
 _SUBAGENT = re.compile(r"/([^/]+)/subagents/agent-([A-Za-z0-9]+)\.jsonl$")
 
 
@@ -99,7 +99,7 @@ def connect(path=None):
     CREATE TABLE IF NOT EXISTS turns(
         id INTEGER PRIMARY KEY, session TEXT, line INTEGER, byte_offset INTEGER,
         uuid TEXT, ts TEXT, kind TEXT, role TEXT, tool_name TEXT, call_id TEXT,
-        is_error INTEGER, truncated INTEGER, secret_path INTEGER DEFAULT 0,
+        is_error INTEGER, truncated INTEGER, guarded_path INTEGER DEFAULT 0,
         body TEXT, hash TEXT UNIQUE);
     CREATE INDEX IF NOT EXISTS turns_session_line ON turns(session, line);
     CREATE INDEX IF NOT EXISTS turns_call ON turns(call_id);
@@ -176,11 +176,11 @@ def _tool_input(name, inp):
     return f"{name} {s}"
 
 
-def _is_secret_path(name, inp):
-    if name not in _SECRET_PATH_TOOLS or not isinstance(inp, dict):
+def _is_guarded_path(name, inp):
+    if name not in _GUARDED_PATH_TOOLS or not isinstance(inp, dict):
         return False
     p = str(inp.get("file_path") or inp.get("path") or inp.get("notebook_path") or "")
-    return bool(p and _SECRET_PATH.search(p))
+    return bool(p and _GUARDED_PATH.search(p))
 
 
 def claude_blocks(d):
@@ -212,7 +212,7 @@ def claude_blocks(d):
             name = str(b.get("name") or "")
             out.append({"i": i, "kind": "tool_use", "role": "AGENT", "tool": name,
                         "call_id": b.get("id"), "input": b.get("input"),
-                        "secret": _is_secret_path(name, b.get("input"))})
+                        "guarded": _is_guarded_path(name, b.get("input"))})
         elif t == "tool_result":
             out.append({"i": i, "kind": "tool_result", "role": "TOOL",
                         "call_id": b.get("tool_use_id"),
@@ -256,10 +256,10 @@ def _insert(c, row):
         f"{row['session']}\0{row['line']}\0{row['kind']}\0{row['i']}".encode()).hexdigest()
     cur = c.execute(
         "INSERT OR IGNORE INTO turns(session,line,byte_offset,uuid,ts,kind,role,tool_name,"
-        "call_id,is_error,truncated,secret_path,body,hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "call_id,is_error,truncated,guarded_path,body,hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (row["session"], row["line"], row["byte_offset"], row.get("uuid"), row.get("ts"),
          row["kind"], row["role"], row.get("tool"), row.get("call_id"),
-         row.get("is_error"), row.get("truncated", 0), 1 if row.get("secret") else 0,
+         row.get("is_error"), row.get("truncated", 0), 1 if row.get("guarded") else 0,
          row["body"], h))
     if cur.rowcount != 1:
         return 0
@@ -282,22 +282,22 @@ def _drop_path(c, key):
     c.execute("DELETE FROM files WHERE path=?", (key,))
 
 
-def _body_for(c, blk, caps, secret_calls):
+def _body_for(c, blk, caps, guarded_calls):
     kind = blk["kind"]
     if kind == "text":
         body = _strip(blk["text"])[:TEXT_MAX]
         return session_redact.redact(body), 0
     if kind == "tool_use":
-        if blk.get("secret") and blk.get("call_id"):
-            secret_calls.add(blk["call_id"])
+        if blk.get("guarded") and blk.get("call_id"):
+            guarded_calls.add(blk["call_id"])
         body = _strip(_tool_input(blk["tool"], blk.get("input")))[:TOOL_USE_MAX]
         return session_redact.redact(body), 0
     # tool_result
     cid = blk.get("call_id")
-    if cid and (cid in secret_calls or c.execute(
-            "SELECT 1 FROM turns WHERE call_id=? AND kind='tool_use' AND secret_path=1",
+    if cid and (cid in guarded_calls or c.execute(
+            "SELECT 1 FROM turns WHERE call_id=? AND kind='tool_use' AND guarded_path=1",
             (cid,)).fetchone()):
-        return SECRET_PATH_MARKER, 0
+        return OMITTED_PATH_MARKER, 0
     text = session_redact.redact(_strip(blk.get("text") or ""))
     return _cap_head_tail(text, *caps)
 
@@ -332,7 +332,7 @@ def index_file(c, provider, path, root, max_bytes=None):
         return 0, 0, False
     consumed = data[:end + 1]
     caps = result_caps()
-    secret_calls = set()
+    guarded_calls = set()
     added = 0
     pos = offset
     title = _subagent_title(key) if _SUBAGENT.search(key) else None
@@ -362,7 +362,7 @@ def index_file(c, provider, path, root, max_bytes=None):
                    (d.get("cwd") if isinstance(d, dict) else None), ts, ts))
         n_line = 0
         for blk in blocks:
-            body, truncated = _body_for(c, blk, caps, secret_calls)
+            body, truncated = _body_for(c, blk, caps, guarded_calls)
             if not body:
                 continue
             blk.update(session=session, line=lines, byte_offset=line_off, ts=ts,
@@ -531,7 +531,7 @@ def read(session, from_line=None, to_line=None, max_chars=READ_CHARS_DEFAULT, pa
                     text = b.get("text") or ""
                 text = session_redact.redact(_strip(text))
                 if b["kind"] == "tool_result" and b.get("call_id"):
-                    text = _secret_result(tpath, b["call_id"], text, path)
+                    text = _guarded_result(tpath, b["call_id"], text, path)
                 if len(text) > max_chars:
                     text = text[:max_chars] + " …[truncated]"
                 turns.append({"line": line, "uuid": d.get("uuid"), "ts": d.get("timestamp"),
@@ -541,14 +541,14 @@ def read(session, from_line=None, to_line=None, max_chars=READ_CHARS_DEFAULT, pa
     return {"session": session, "lines": [lo, hi], "window": [start, end], "turns": turns}
 
 
-def _secret_result(tpath, call_id, text, path):
+def _guarded_result(tpath, call_id, text, path):
     c = connect_ro(path)
     try:
-        hit = c.execute("SELECT 1 FROM turns WHERE call_id=? AND kind='tool_use' AND secret_path=1",
+        hit = c.execute("SELECT 1 FROM turns WHERE call_id=? AND kind='tool_use' AND guarded_path=1",
                         (call_id,)).fetchone()
     finally:
         c.close()
-    return SECRET_PATH_MARKER if hit else text
+    return OMITTED_PATH_MARKER if hit else text
 
 
 def list_sessions(since=None, until=None, subagents=True, limit=50, path=None):
@@ -591,7 +591,7 @@ def status(path=None):
                 "sessions": q("SELECT COUNT(*) FROM sessions"),
                 "subagent_sessions": q("SELECT COUNT(*) FROM sessions WHERE parent_session IS NOT NULL"),
                 "turns": kinds, "truncated_results": q("SELECT COUNT(*) FROM turns WHERE truncated=1"),
-                "secret_path_results": q("SELECT COUNT(*) FROM turns WHERE secret_path=1")}
+                "guarded_path_results": q("SELECT COUNT(*) FROM turns WHERE guarded_path=1")}
     finally:
         c.close()
 
