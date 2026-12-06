@@ -421,15 +421,20 @@ def _has_unread(c, path, root):
 def _filters(kind, tool, session, since, until):
     sql, args = [], []
     if kind and kind != "any":
-        sql.append("k.kind=?"); args.append(kind)
+        sql.append("k.kind=?")
+        args.append(kind)
     if tool:
-        sql.append("k.tool_name=?"); args.append(tool)
+        sql.append("k.tool_name=?")
+        args.append(tool)
     if session:
-        sql.append("(k.session=? OR k.session LIKE ?)"); args += [session, session + "/agent-%"]
+        sql.append("(k.session=? OR k.session LIKE ?)")
+        args += [session, session + "/agent-%"]
     if since:
-        sql.append("k.ts>=?"); args.append(since)
+        sql.append("k.ts>=?")
+        args.append(since)
     if until:
-        sql.append("k.ts<?"); args.append(until)
+        sql.append("k.ts<?")
+        args.append(until)
     return ("".join(" AND " + s for s in sql)), tuple(args)
 
 
@@ -553,9 +558,11 @@ def list_sessions(since=None, until=None, subagents=True, limit=50, path=None):
     try:
         sql, args = [], []
         if since:
-            sql.append("last_ts>=?"); args.append(since)
+            sql.append("last_ts>=?")
+            args.append(since)
         if until:
-            sql.append("first_ts<?"); args.append(until)
+            sql.append("first_ts<?")
+            args.append(until)
         if not subagents:
             sql.append("parent_session IS NULL")
         where = (" WHERE " + " AND ".join(sql)) if sql else ""
@@ -605,17 +612,30 @@ def _out(obj, as_json):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="sessions_index.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("index"); p.add_argument("provider"); p.add_argument("root")
+    p = sub.add_parser("index")
+    p.add_argument("provider")
+    p.add_argument("root")
     sub.add_parser("refresh")
-    p = sub.add_parser("search"); p.add_argument("query"); p.add_argument("-n", type=int, default=5)
-    p.add_argument("--kind"); p.add_argument("--tool"); p.add_argument("--session")
-    p.add_argument("--since"); p.add_argument("--until"); p.add_argument("--json", action="store_true")
-    p = sub.add_parser("read"); p.add_argument("session")
-    p.add_argument("--from", dest="from_line", type=int); p.add_argument("--to", dest="to_line", type=int)
+    p = sub.add_parser("search")
+    p.add_argument("query")
+    p.add_argument("-n", type=int, default=5)
+    p.add_argument("--kind")
+    p.add_argument("--tool")
+    p.add_argument("--session")
+    p.add_argument("--since")
+    p.add_argument("--until")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("read")
+    p.add_argument("session")
+    p.add_argument("--from", dest="from_line", type=int)
+    p.add_argument("--to", dest="to_line", type=int)
     p.add_argument("--max-chars", type=int, default=READ_CHARS_DEFAULT)
     p.add_argument("--json", action="store_true")
-    p = sub.add_parser("list"); p.add_argument("--since"); p.add_argument("--until")
-    p.add_argument("--no-subagents", action="store_true"); p.add_argument("--limit", type=int, default=50)
+    p = sub.add_parser("list")
+    p.add_argument("--since")
+    p.add_argument("--until")
+    p.add_argument("--no-subagents", action="store_true")
+    p.add_argument("--limit", type=int, default=50)
     p.add_argument("--json", action="store_true")
     sub.add_parser("status")
     a = ap.parse_args(argv)

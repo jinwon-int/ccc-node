@@ -82,7 +82,7 @@ ok "db file is owner-only" '[ "$(stat -c %a "$SESSIONS_DB" 2>/dev/null || stat -
 # ---- 2. what never enters the index (checked on the raw db bytes) -------------
 dbdump() { cat "$SESSIONS_DB" "$SESSIONS_DB-wal" 2>/dev/null; }
 for leak in TypedPw9Secret Otp482913Code THINKING-LEAK REMINDER-LEAK META-LEAK PLAIN_SECRET_VALUE_FROM_DOTENV hunter2hunter2 ZZZZZZZZZZZZZZZZZZZZ MIDDLE-ONLY; do
-  ok "db bytes never contain $leak" '! dbdump | grep -aq "$leak"'
+  ok "db bytes never contain $leak" '[ "$(dbdump | grep -ac "$leak")" = 0 ]'
 done
 
 # ---- 3. search over tool calls/results (the 12-06 authorship case) -------------
@@ -152,7 +152,8 @@ with open(f"{sys.argv[1]}/s1.jsonl", "w", encoding="utf-8") as f:
 PY
 si index claude "$TMP/projects" >/dev/null
 ok "rewrite → old rows of that file dropped" '[ "$(si search "feat/en-legal-reference" --kind tool_use --session s1 --json | grep -c "\"session\": \"s1\"")" = 0 ]'
-ok "rewrite → new content indexed from line 1" 'si search "ROTATED-ONLY" --json | grep -q "\"line\": 1"'
+out="$(si search "ROTATED-ONLY" --json)"
+ok "rewrite → new content indexed from line 1" 'grep -q "\"line\": 1" <<<"$out"'
 
 # ---- 7. refresh gate -----------------------------------------------------------
 out="$(CCC_SESSION_LOG_CLAUDE_ROOT="$TMP/projects" si refresh)"
@@ -169,7 +170,9 @@ with open(f"{sys.argv[1]}/c.jsonl", "w", encoding="utf-8") as f:
         {"type": "tool_result", "tool_use_id": "z", "content": "A" * 300 + "KEEP-TAIL"}]}}) + "\n")
 PY
 out="$(CCC_SESSION_LOG_RESULT_HEAD=64 CCC_SESSION_LOG_RESULT_TAIL=16 SESSIONS_DB="$TMP/nh/c.db" si index claude "$TMP/p2")"
-ok "custom head/tail cap marks the row truncated" 'SESSIONS_DB="$TMP/nh/c.db" si status | grep -q "\"truncated_results\": 1" && SESSIONS_DB="$TMP/nh/c.db" si search "KEEP-TAIL" --json | grep -q "\"truncated\": true"'
+cst="$(SESSIONS_DB="$TMP/nh/c.db" si status)"
+out="$(SESSIONS_DB="$TMP/nh/c.db" si search "KEEP-TAIL" --json)"
+ok "custom head/tail cap marks the row truncated" 'grep -q "\"truncated_results\": 1" <<<"$cst" && grep -q "\"truncated\": true" <<<"$out"'
 
 # ---- 9. redaction parity with the canonical bridge set ------------------------
 ok "CREDENTIAL_PATTERNS match bridge/utils/redaction.py exactly" 'python3 - "$REPO" "$HERE" <<'"'"'PY'"'"'
