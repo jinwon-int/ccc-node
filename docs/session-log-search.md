@@ -1,6 +1,6 @@
 # Session log search — agent-queryable raw transcripts (design, #3039)
 
-Status: **design draft (P0).** Nothing here is implemented yet. Default for
+Status: **design draft (P0).** P1 (index) is implemented in #3041; MCP (P2) and later stages are not. Default for
 every knob below is **off**; the first rollout is a two-week pilot on one
 node (gongyung). Owner approval 2026-12-06: 「ccc-node 이슈 등록 + 1번 설계
 PR(초안): gotgan 확장 — 공구 호출·결과 색인(비밀값 필터), 하위 에이전트
@@ -112,8 +112,11 @@ recency tie-breaker, and particle stripping (`gotgan.terms()`, #2896).
 | `thinking`, `<system-reminder>`, `isMeta`, harness preambles | **never** | unchanged v1 exclusions |
 
 Estimated index text is about 31 M chars on gongyung (11.7 M text + 9.9 M
-tool calls + 9.3 M capped results). The pilot measures the real file size
-(§7).
+tool calls + 9.3 M capped results). **Measured with P1 (#3041, 2026-12-07,
+164 files / 546 MB):** first full build 37.5 s, peak RSS 265 MB, index
+109 MB, 28,405 turns (2,138 capped results), incremental refresh 0.1 s,
+search ~125 ms. A shape audit of every stored body found 0 raw tokens or
+keys.
 
 ### 3.4 Secret handling — redact before anything is stored
 
@@ -127,6 +130,14 @@ tool calls + 9.3 M capped results). The pilot measures the real file size
   matches a new secret-path deny list (`*.env`, `*.secret`, `id_*`,
   `credentials*`, `.netrc`, `/proc/*/environ`) is indexed as the marker
   `[SECRET_PATH_OMITTED]` only.
+- Values typed into a device or browser (adb `input text`, CDP
+  `insertText`) can be passwords or 2FA codes with no recognisable shape.
+  They are replaced by `[TYPED_INPUT]` in both the index and read-backs;
+  the surrounding command stays searchable.
+- Env-style (`MEMO_PASSWORD=…`) and URL-userinfo secrets keep the variable
+  name or user and lose only the value, so "where did I see
+  `MEMO_PASSWORD`" still has an answer. The canonical `password[:=]` rule
+  misses underscore-joined names.
 - `sessions_read` applies the same redaction to L2 text on the way out. The
   raw JSONL is never returned verbatim.
 - Nothing leaves the node: local SQLite, no network, no embedding API.
