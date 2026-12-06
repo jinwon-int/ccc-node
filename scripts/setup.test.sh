@@ -1464,6 +1464,17 @@ for gh_name in post-checkout pre-commit; do
 done
 ok "Termux: tracked guard source keeps its portable shebang" \
   '[ "$(head -1 "$GUARD_SRC_FILE")" = "#!/usr/bin/env bash" ]'
+# #3033: directly executed hook scripts get the same Termux shebang, so the
+# documented `~/.claude/hooks/phone-adb.sh <host> …` call works from a
+# glibc-runner Claude Code session that has no termux-exec LD_PRELOAD.
+for ph in phone-adb.sh phone-browser-mcp.sh; do
+  ok "Termux: $ph gets an absolute \$PREFIX/bin/bash shebang (#3033)" \
+    '[ "$(head -1 "$termux_home/.claude/hooks/'"$ph"'")" = "#!$fake_prefix/bin/bash" ] && [ -x "$termux_home/.claude/hooks/'"$ph"'" ]'
+  ok "Termux: $ph body is unchanged (#3033)" \
+    'cmp -s <(tail -n +2 "$guard_repo/scripts/'"$ph"'") <(tail -n +2 "$termux_home/.claude/hooks/'"$ph"'")'
+done
+ok "Termux: installed phone-adb.sh runs when exec'd directly (#3033)" \
+  '"$termux_home/.claude/hooks/phone-adb.sh" --help >/dev/null 2>&1'
 # The rewritten hook really runs under git: switching to the branch already
 # checked out must exit 0 (it exited 1 before #1950 on a real Termux node).
 ok "Termux: git switch with the installed post-checkout hook exits 0" \
@@ -1482,6 +1493,8 @@ mkdir -p "$plain_prefix/bin"
 out="$(PREFIX="$plain_prefix" TERMUX_VERSION='' run_setup_in "$guard_repo" "$termux_home")"
 ok "non-Termux: guard hooks are installed byte-identical to the source" \
   'cmp -s "$GUARD_SRC_FILE" "$GUARD_HOOK" && cmp -s "$GUARD_SRC_FILE" "$guard_repo/.git/hooks/pre-commit"'
+ok "non-Termux: phone-adb.sh is installed byte-identical to the source (#3033)" \
+  'cmp -s "$guard_repo/scripts/phone-adb.sh" "$termux_home/.claude/hooks/phone-adb.sh"'
 
 # TERMUX_VERSION without PREFIX (the #968 Rust cases' env shape): setup must not
 # die on set -u nor resolve the shebang to /bin/bash; it warns and installs verbatim.

@@ -283,6 +283,45 @@ atomic_install() { # <src> <dest>
   return 1
 }
 
+# Termux (#1950, #3033): Android has no /usr/bin/env. termux-exec rewrites a
+# `#!/usr/bin/env bash` shebang only in processes that carry its LD_PRELOAD;
+# git exec()s hooks directly and a glibc-runner Claude Code drops LD_PRELOAD,
+# so a verbatim copy fails ("cannot exec" / "bad interpreter", exit 126). For
+# the managed-checkout guard that made every git switch exit 1 (#1950); for
+# directly executed hook scripts (phone-adb.sh, phone-browser-mcp.sh) it broke
+# the documented `~/.claude/hooks/phone-adb.sh …` call (#3033). On Termux the
+# installed copy gets an absolute `#!$PREFIX/bin/bash` first line; the tracked
+# source and the rest of the file are unchanged, so in-place re-installs and
+# non-Termux nodes are as before.
+IS_TERMUX=0
+[ -n "${TERMUX_VERSION:-}" ] && IS_TERMUX=1
+case "${PREFIX:-}" in */com.termux/*) IS_TERMUX=1 ;; esac
+
+install_termux_exec() { # <src> <dest>
+  local src="$1" dest="$2" tmp first bash_path
+  IFS= read -r first < "$src" || first=""
+  if [ "$IS_TERMUX" != 1 ] || [ "$first" != "#!/usr/bin/env bash" ]; then
+    atomic_install "$src" "$dest"
+    return
+  fi
+  # TERMUX_VERSION alone (no PREFIX) must not resolve to /bin/bash or trip set -u.
+  bash_path="${PREFIX:+$PREFIX/bin/bash}"
+  if [ -z "$bash_path" ] || [ ! -x "$bash_path" ]; then
+    note "WARNING: ${dest##*/}: Termux detected but \$PREFIX/bin/bash is not executable — installing verbatim; a /usr/bin/env shebang cannot be exec'd here (#1950, #3033)"
+    atomic_install "$src" "$dest"
+    return
+  fi
+  tmp="$(mktemp "${dest%/*}/.${dest##*/}.XXXXXX")" \
+    || { echo "ERROR: mktemp failed for $dest" >&2; return 1; }
+  if { printf '#!%s\n' "$bash_path" && tail -n +2 "$src"; } > "$tmp" \
+    && chmod 755 "$tmp" && mv -f "$tmp" "$dest"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  echo "ERROR: atomic install failed: $src -> $dest" >&2
+  return 1
+}
+
 # setup is transactional even with --no-backup. The operator backup is a
 # durable restore point; this private snapshot exists only long enough to undo
 # a failed install. Exact managed paths are archived so credentials, projects,
@@ -779,9 +818,9 @@ run atomic_install "$SRC/scripts/trusted-keys/github-web-flow.gpg" \
 run atomic_install "$SRC/scripts/ccc-pr-status-poll.sh" "$CLAUDE_DIR/hooks/ccc-pr-status-poll.sh"
 # Fleet ADB to Android/Termux nodes through an SSH tunnel to the phone's own
 # adb server (#2517) — no per-node ADB key authorization on the phone.
-run atomic_install "$SRC/scripts/phone-adb.sh" "$CLAUDE_DIR/hooks/phone-adb.sh"
+run install_termux_exec "$SRC/scripts/phone-adb.sh" "$CLAUDE_DIR/hooks/phone-adb.sh"
 # Android Chrome as a stdio MCP browser (adb forward + SSH tunnel, #2522).
-run atomic_install "$SRC/scripts/phone-browser-mcp.sh" "$CLAUDE_DIR/hooks/phone-browser-mcp.sh"
+run install_termux_exec "$SRC/scripts/phone-browser-mcp.sh" "$CLAUDE_DIR/hooks/phone-browser-mcp.sh"
 # #958: record the install-source repo path so ccc-self-update's resolve_repo()
 # (env > this file > script-location inference > ~/ccc-node) never falls back
 # to a nonexistent ~/ccc-node on /opt installs — 8 nodes aborted no-repo until
@@ -1610,42 +1649,8 @@ fi
 # a marker hook is updated in place. Warn-only: CCC_MANAGED_CHECKOUT_GUARD=0
 # silences the installed hook.
 #
-# Termux (#1950): Android has no /usr/bin/env, and git exec()s hooks directly
-# (no termux-exec shebang rewrite), so a verbatim `#!/usr/bin/env bash` hook
-# fails with "cannot exec ... No such file or directory". post-checkout's exit
-# status becomes git checkout/switch's, so every successful switch exited 1
-# (breaking self-update's recover_stray_branch) and pre-commit refused every
-# commit without ever running the guard. On Termux the installed copy gets an
-# absolute `#!$PREFIX/bin/bash` first line; the tracked source and the marker
-# line are unchanged, so in-place re-installs and non-Termux nodes are as before.
-IS_TERMUX=0
-[ -n "${TERMUX_VERSION:-}" ] && IS_TERMUX=1
-case "${PREFIX:-}" in */com.termux/*) IS_TERMUX=1 ;; esac
-
-install_guard_hook() { # <src> <dest>
-  local src="$1" dest="$2" tmp first bash_path
-  IFS= read -r first < "$src" || first=""
-  if [ "$IS_TERMUX" != 1 ] || [ "$first" != "#!/usr/bin/env bash" ]; then
-    atomic_install "$src" "$dest"
-    return
-  fi
-  # TERMUX_VERSION alone (no PREFIX) must not resolve to /bin/bash or trip set -u.
-  bash_path="${PREFIX:+$PREFIX/bin/bash}"
-  if [ -z "$bash_path" ] || [ ! -x "$bash_path" ]; then
-    note "WARNING: managed-checkout guard: Termux detected but \$PREFIX/bin/bash is not executable — installing verbatim; git cannot exec a /usr/bin/env shebang here (#1950)"
-    atomic_install "$src" "$dest"
-    return
-  fi
-  tmp="$(mktemp "${dest%/*}/.${dest##*/}.XXXXXX")" \
-    || { echo "ERROR: mktemp failed for $dest" >&2; return 1; }
-  if { printf '#!%s\n' "$bash_path" && tail -n +2 "$src"; } > "$tmp" \
-    && chmod 755 "$tmp" && mv -f "$tmp" "$dest"; then
-    return 0
-  fi
-  rm -f "$tmp"
-  echo "ERROR: atomic install failed: $src -> $dest" >&2
-  return 1
-}
+# Termux shebang handling (#1950) lives in install_termux_exec(), defined next
+# to atomic_install() so earlier hook installs (#3033) can use it too.
 
 GUARD_SRC="$SRC/scripts/git-hooks/managed-checkout-guard"
 if [ -n "${CCC_SELF_UPDATE_REPO:-}" ]; then
@@ -1679,7 +1684,7 @@ else
     elif [ "$DRY" = 1 ]; then
       note "would install managed-checkout guard -> $GUARD_HOOK"
     else
-      run install_guard_hook "$GUARD_SRC" "$GUARD_HOOK"
+      run install_termux_exec "$GUARD_SRC" "$GUARD_HOOK"
       run chmod 755 "$GUARD_HOOK"
       note "managed-checkout guard installed -> $GUARD_HOOK ($guard_name; CCC_MANAGED_CHECKOUT_GUARD=0 disables, =warn keeps pre-commit advisory)"
     fi
