@@ -1,0 +1,13 @@
+- **feat(nunchi): `sessions_index.py` — agent-queryable index over raw transcripts, P1 (#3039).** Adds a new derived, disposable index (`$NUNCHI_HOME/sessions.db`, `0600`) beside gotgan v1, following `docs/session-log-search.md` (#3040).
+  - Contents: conversation text, every tool call, and tool results capped at head 1,536 + tail 512 chars (`CCC_SESSION_LOG_RESULT_HEAD`/`_TAIL`).
+  - Turn coordinates per row: session, JSONL line, byte offset, uuid.
+  - Subagent lineage: `<parent>/agent-<id>` keys, with the title taken from `.meta.json`.
+  - Excluded: thinking blocks, `<system-reminder>`, `isMeta`.
+  - Redaction runs before storage and on every read-back.
+    - `session_redact.py` vendors the canonical `bridge/utils/redaction.py` set; the test pins pattern-for-pattern parity.
+    - Name-keeping rules cover env-style and URL-userinfo secrets.
+    - A `Read` of a secret-like path (`.env`, `id_*`, `*.pem`, `/proc/*/environ` …) is stored as `[SECRET_PATH_OMITTED]`.
+    - Values typed through adb `input text` / CDP `insertText` become `[TYPED_INPUT]`.
+  - CLI: `index`, `refresh` (runs only with `CCC_SESSION_LOG_INDEX=1`, default off), `search` (gotgan term rules + RRF, filters by kind/tool/session/time), `read` (re-reads the L2 transcript by byte offset), `list`, `status`.
+  - Termux pilot-node measurement, 2026-12-07 (164 files, 546 MB): first full build 37.5 s, peak RSS 265 MB, index 109 MB, 28,405 turns; incremental refresh 0.1 s; search ~125 ms. A shape audit of every stored body found 0 raw tokens/keys.
+  - No MCP, install-nunchi or cron wiring yet (P2).
