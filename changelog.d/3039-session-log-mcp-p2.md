@@ -1,0 +1,10 @@
+- **feat(memory): `session-log` read-only MCP over the transcript index, P2 (#3039).**
+  - **Server.** New stdlib server `bridge/core/session_log_server.py` with four tools on the shared `mcp_stdio` scaffolding:
+    - `sessions_list`;
+    - `sessions_search`, which by default excludes the caller's own session and its subagents (`CLAUDE_CODE_SESSION_ID`);
+    - `sessions_read`;
+    - `sessions_query`: one read-only SELECT over `sessions`/`turns`, enforced by the database (`mode=ro`, `query_only`, an authorizer that refuses other tables, ATTACH, PRAGMA, writes, recursive CTEs and file functions, and a 2 s progress-handler cap). Results are redacted again.
+  - **Access policy.** `CCC_SESSION_LOG_MCP=1` plus the family policy (external profile and shared audience refused), checked on every call.
+  - **Catch-up on read.** `sessions_search` first indexes unread bytes of transcripts touched in the last two days, bounded by `CCC_SESSION_LOG_CATCHUP_BYTES`/`_SEC` (8 MiB / 3 s by default) and a non-blocking lock, so the current day is searchable without an hourly sweep.
+  - **Usage counters.** Body-free counters (calls, latency, hits) go to `$NUNCHI_HOME/sessions-mcp.status.json` (`0600`) for the pilot's pass lines.
+  - **Bridge injection.** `family_mcp.build_family_mcp` adds the server, its four tools and one routing line only when the bridge's own environment has `CCC_SESSION_LOG_MCP=1` and the files are installed. Default off; external and shared contexts still get nothing.

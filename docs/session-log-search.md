@@ -1,6 +1,6 @@
 # Session log search — agent-queryable raw transcripts (design, #3039)
 
-Status: **design draft (P0).** P1 (index) is implemented in #3041; MCP (P2) and later stages are not. Default for
+Status: P0 design (#3040) and P1 index (#3041) merged; P2 `session-log` MCP in progress (#3039). P3 pilot and P4 provenance are not started. Default for
 every knob below is **off**; the first rollout is a two-week pilot on one
 node (a Termux pilot node). Owner approval 2026-12-06: 「ccc-node 이슈 등록 + 1번 설계
 PR(초안): gotgan 확장 — 공구 호출·결과 색인(비밀값 필터), 하위 에이전트
