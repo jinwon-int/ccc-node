@@ -340,3 +340,47 @@ def test_plain_owner_keeps_host_chain_without_family_injection(
     options = _build(_owner_runtime(tmp_path), tmp_path)
     assert options.setting_sources == ["user", "project", "local"]
     assert not options.mcp_servers
+
+
+def _install_session_log(installation: Path) -> None:
+    (installation / "bridge" / "core" / "session_log_server.py").write_text("# fixture\n", encoding="utf-8")
+    index = installation / "claude" / "hooks" / "nunchi" / "sessions_index.py"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_text("# fixture\n", encoding="utf-8")
+
+
+def test_session_log_server_is_opt_in_by_bridge_env(
+    tmp_path: Path, monkeypatch, installed_servers: Path
+) -> None:
+    """#3039 P2: absent unless CCC_SESSION_LOG_MCP=1 in the bridge env and installed."""
+    monkeypatch.delenv("CCC_SESSION_LOG_MCP", raising=False)
+    _install_session_log(installed_servers.parents[1])
+    bundle = build_family_mcp(_settings(tmp_path))
+    assert "session-log" not in bundle["mcp_servers"]
+    assert not any("session-log" in tool for tool in bundle["allowed_tools"])
+
+    monkeypatch.setenv("CCC_SESSION_LOG_MCP", "1")
+    monkeypatch.setenv("NUNCHI_HOME", "/srv/nh")
+    monkeypatch.setenv("CCC_SESSION_LOG_CATCHUP_SEC", "2")
+    bundle = build_family_mcp(_settings(tmp_path))
+    server = bundle["mcp_servers"]["session-log"]
+    assert server["args"][0].endswith("bridge/core/session_log_server.py")
+    assert server["env"] == {
+        "CCC_NODE_ISOLATION_PROFILE": "fleet",
+        "CCC_SESSION_LOG_MCP": "1",
+        "NUNCHI_HOME": "/srv/nh",
+        "CCC_SESSION_LOG_CATCHUP_SEC": "2",
+    }
+    assert bundle["allowed_tools"][-4:] == family_mcp.SESSION_LOG_TOOLS
+    assert "mcp__session-log__sessions_search" in bundle["system_prompt"]
+
+    assert build_family_mcp(_settings(tmp_path, node_isolation_profile="external")) is None
+    assert build_family_mcp(_settings(tmp_path), audience_kind="shared") is None
+
+
+def test_session_log_server_skipped_when_not_installed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("CCC_SESSION_LOG_MCP", "1")
+    bundle = build_family_mcp(_settings(tmp_path))
+    assert "session-log" not in bundle["mcp_servers"]

@@ -17,6 +17,8 @@ Usage:
   sessions_index.py refresh            # claude ~/.claude/projects; gated
   sessions_index.py search <query> [-n N] [--kind K] [--tool T] [--session S]
                                      [--since ISO] [--until ISO] [--json]
+                                     [--exclude S] [--catch-up ROOT]
+  sessions_index.py query <sql> [--max-rows N]   # read-only SELECT on sessions/turns
   sessions_index.py read <session> [--from L] [--to L] [--max-chars N] [--json]
   sessions_index.py list [--since ISO] [--until ISO] [--no-subagents] [--json]
   sessions_index.py status
@@ -418,7 +420,7 @@ def _has_unread(c, path, root):
 
 
 # ------------------------------------------------------------------- reading
-def _filters(kind, tool, session, since, until):
+def _filters(kind, tool, session, since, until, exclude_session=None):
     sql, args = [], []
     if kind and kind != "any":
         sql.append("k.kind=?")
@@ -435,10 +437,15 @@ def _filters(kind, tool, session, since, until):
     if until:
         sql.append("k.ts<?")
         args.append(until)
+    if exclude_session:
+        # the caller's own conversation (and its subagents) is already in context
+        sql.append("k.session<>? AND k.session NOT LIKE ?")
+        args += [exclude_session, exclude_session + "/agent-%"]
     return ("".join(" AND " + s for s in sql)), tuple(args)
 
 
-def search(query, n=5, kind=None, tool=None, session=None, since=None, until=None, path=None):
+def search(query, n=5, kind=None, tool=None, session=None, since=None, until=None, path=None,
+           exclude_session=None):
     if not os.path.exists(path or db_path()):
         return []
     c = connect_ro(path)
@@ -446,7 +453,7 @@ def search(query, n=5, kind=None, tool=None, session=None, since=None, until=Non
         ts = gotgan.terms(query)
         hangul = [t for t in ts if gotgan._HANGUL_RUN.fullmatch(t)]
         other = [t for t in ts if not gotgan._HANGUL_RUN.fullmatch(t)]
-        fsql, fargs = _filters(kind, tool, session, since, until)
+        fsql, fargs = _filters(kind, tool, session, since, until, exclude_session)
         limit = max(n * 10, 30)
         ranks = []
         if other:
@@ -596,6 +603,148 @@ def status(path=None):
         c.close()
 
 
+# ------------------------------------------------------- catch-up on read (P2)
+CATCHUP_BYTES_DEFAULT = 8 * 1024 * 1024
+CATCHUP_SEC_DEFAULT = 3.0
+CATCHUP_RECENT_SEC = 2 * 86400
+
+
+def catch_up(root, max_bytes=None, max_sec=None, path=None):
+    """Index unread bytes of recently modified transcripts, bounded.
+
+    Runs before a search so the current day is searchable without an
+    hourly sweep. Never blocks: if another indexer holds the lock, it
+    returns ``{"skipped": "locked"}`` and the search uses what exists.
+    """
+    import fcntl
+    max_bytes = _int_env("CCC_SESSION_LOG_CATCHUP_BYTES", CATCHUP_BYTES_DEFAULT, 1) \
+        if max_bytes is None else max(int(max_bytes), 1)
+    try:
+        max_sec = float(os.environ.get("CCC_SESSION_LOG_CATCHUP_SEC", "") or CATCHUP_SEC_DEFAULT) \
+            if max_sec is None else float(max_sec)
+    except ValueError:
+        max_sec = CATCHUP_SEC_DEFAULT
+    root = os.path.abspath(os.path.expanduser(root))
+    if not os.path.isdir(root):
+        return {"skipped": "no_root"}
+    db = path or db_path()
+    os.makedirs(os.path.dirname(db) or ".", exist_ok=True)
+    lock = open(db + ".lock", "a")
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return {"skipped": "locked"}
+        t0 = time.time()
+        now = t0
+        cands = []
+        for p in Path(root).rglob("*.jsonl"):
+            try:
+                mt = p.stat().st_mtime
+            except OSError:
+                continue
+            if now - mt <= CATCHUP_RECENT_SEC:
+                cands.append((mt, p))
+        cands.sort(reverse=True)
+        c = connect(db)
+        try:
+            added = used_total = 0
+            remaining = max_bytes
+            for _mt, p in cands:
+                if remaining <= 0 or time.time() - t0 > max_sec:
+                    break
+                if not _has_unread(c, p, root):
+                    continue
+                n, used, _pending = index_file(c, "claude", p, root, remaining)
+                c.commit()
+                added += n
+                used_total += used
+                remaining -= used
+            return {"turns_added": added, "bytes_read": used_total,
+                    "seconds": round(time.time() - t0, 3)}
+        finally:
+            c.close()
+    finally:
+        lock.close()
+
+
+# ------------------------------------------------------------- read-only SQL
+QUERY_MAX_ROWS = 500
+QUERY_MAX_SEC = 2.0
+QUERY_CELL_MAX = 2000
+_QUERY_TABLES = ("sessions", "turns")
+
+
+class QueryError(ValueError):
+    pass
+
+
+def _query_authorizer(action, arg1, _arg2, _db, _trigger):
+    if action == sqlite3.SQLITE_SELECT:
+        return sqlite3.SQLITE_OK
+    if action == sqlite3.SQLITE_READ:
+        table = arg1 or ""
+        if table in _QUERY_TABLES or table.startswith(("turns_tri", "turns_bi")):
+            return sqlite3.SQLITE_OK
+        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_FUNCTION:
+        name = (_arg2 or "").lower()
+        if name in ("load_extension", "readfile", "writefile", "edit", "fts5_source_id"):
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
+
+
+def query(sql, max_rows=QUERY_MAX_ROWS, max_sec=QUERY_MAX_SEC, path=None):
+    """Run one read-only SELECT over the sessions/turns tables.
+
+    Enforced by the database, not by parsing: ``mode=ro`` + ``query_only``,
+    an authorizer that allows only SELECT/READ on the two tables (and their
+    FTS shadows) and denies ATTACH, PRAGMA, writes and file functions, and a
+    progress handler that stops the statement at ``max_sec``. String cells
+    are redacted again and capped before they are returned.
+    """
+    if not isinstance(sql, str) or not sql.strip():
+        raise QueryError("empty query")
+    if len(sql) > 4000:
+        raise QueryError("query too long")
+    if not os.path.exists(path or db_path()):
+        raise QueryError("no index")
+    c = connect_ro(path)
+    deadline = time.time() + float(max_sec)
+    try:
+        c.execute("PRAGMA query_only=ON")
+        c.set_authorizer(_query_authorizer)
+        c.set_progress_handler(lambda: 1 if time.time() > deadline else 0, 10000)
+        try:
+            cur = c.execute(sql)
+            cols = [d[0] for d in (cur.description or [])]
+            rows = cur.fetchmany(max(1, min(int(max_rows), QUERY_MAX_ROWS)) + 1)
+        except sqlite3.DatabaseError as e:
+            msg = str(e)
+            if "interrupted" in msg:
+                raise QueryError("query timed out") from None
+            if "not authorized" in msg or "prohibited" in msg:
+                raise QueryError("query not allowed: read-only SELECT on sessions/turns only") from None
+            raise QueryError(msg[:200]) from None
+    finally:
+        c.close()
+    limit = max(1, min(int(max_rows), QUERY_MAX_ROWS))
+    out = []
+    for r in rows[:limit]:
+        cells = []
+        for v in r:
+            if isinstance(v, str):
+                v = session_redact.redact(_mask_typed(v))
+                if len(v) > QUERY_CELL_MAX:
+                    v = v[:QUERY_CELL_MAX] + " …[truncated]"
+            elif isinstance(v, bytes):
+                v = f"<{len(v)} bytes>"
+            cells.append(v)
+        out.append(cells)
+    return {"columns": cols, "rows": out, "truncated": len(rows) > limit}
+
+
 # ----------------------------------------------------------------------- main
 def _out(obj, as_json):
     if as_json or not isinstance(obj, list):
@@ -625,6 +774,11 @@ def main(argv=None):
     p.add_argument("--since")
     p.add_argument("--until")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--exclude", help="session to leave out (with its subagents)")
+    p.add_argument("--catch-up", metavar="ROOT", help="index recent unread bytes under ROOT first")
+    p = sub.add_parser("query")
+    p.add_argument("sql")
+    p.add_argument("--max-rows", type=int, default=50)
     p = sub.add_parser("read")
     p.add_argument("session")
     p.add_argument("--from", dest="from_line", type=int)
@@ -651,7 +805,16 @@ def main(argv=None):
         res.update(ok=True, seconds=round(time.time() - t0, 1))
         print(json.dumps(res, ensure_ascii=False))
     elif a.cmd == "search":
-        _out(search(a.query, a.n, a.kind, a.tool, a.session, a.since, a.until), a.json)
+        if a.catch_up:
+            catch_up(a.catch_up)
+        _out(search(a.query, a.n, a.kind, a.tool, a.session, a.since, a.until,
+                    exclude_session=a.exclude), a.json)
+    elif a.cmd == "query":
+        try:
+            _out(query(a.sql, a.max_rows), True)
+        except QueryError as e:
+            _out({"error": str(e)}, True)
+            return 2
     elif a.cmd == "read":
         _out(read(a.session, a.from_line, a.to_line, a.max_chars), True)
     elif a.cmd == "list":

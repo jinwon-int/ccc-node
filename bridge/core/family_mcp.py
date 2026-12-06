@@ -17,6 +17,7 @@ overwriting it.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -35,6 +36,26 @@ NODE_STATUS_TOOL = f"mcp__{FAMILY_OPS_SERVER}__node_status"
 WIKI_FIND_TOOL = f"mcp__{FAMILY_WIKI_SERVER}__wiki_find"
 WIKI_LOAD_TOOL = f"mcp__{FAMILY_WIKI_SERVER}__wiki_load"
 WIKI_PREFETCH_TOOL = f"mcp__{FAMILY_WIKI_SERVER}__wiki_prefetch"
+SESSION_LOG_SERVER = "session-log"
+SESSION_LOG_TOOLS = [
+    f"mcp__{SESSION_LOG_SERVER}__{name}"
+    for name in ("sessions_list", "sessions_search", "sessions_read", "sessions_query")
+]
+# Pass-through knobs for the session-log server (#3039); values never carry bodies.
+_SESSION_LOG_ENV_KEYS = (
+    "NUNCHI_HOME",
+    "SESSIONS_DB",
+    "CCC_SESSION_LOG_CLAUDE_ROOT",
+    "CCC_SESSION_LOG_CATCHUP_BYTES",
+    "CCC_SESSION_LOG_CATCHUP_SEC",
+)
+SESSION_LOG_ROUTING_PROMPT = """
+- For anything from an earlier session on this node (what was run, which
+  branch/PR/command, what the owner decided), search your own transcripts
+  with `mcp__session-log__sessions_search` before saying you do not know,
+  then confirm with `sessions_read`. Results are redacted history, not live
+  state: re-verify operational facts before acting on them.
+"""
 
 FAMILY_ROUTING_PROMPT = """
 
@@ -128,11 +149,30 @@ def build_family_mcp(settings: Any, *, audience_kind: str | None = None) -> dict
                 "args": ["mcp-serve"],
             }
             allowed_tools += [WIKI_FIND_TOOL, WIKI_LOAD_TOOL, WIKI_PREFETCH_TOOL]
+    system_prompt = FAMILY_ROUTING_PROMPT
+    # session-log (#3039 P2): opt-in per node from the bridge's own environment,
+    # never from the workspace. The server re-checks the same flag per call.
+    if os.environ.get("CCC_SESSION_LOG_MCP", "0").strip() == "1":
+        log_server = skills_server.parent / "session_log_server.py"
+        index = repo_root / "claude" / "hooks" / "nunchi" / "sessions_index.py"
+        if log_server.is_file() and index.is_file():
+            log_env = {**policy_env, "CCC_SESSION_LOG_MCP": "1"}
+            log_env.update(
+                {k: os.environ[k] for k in _SESSION_LOG_ENV_KEYS if os.environ.get(k)}
+            )
+            servers[SESSION_LOG_SERVER] = {
+                "type": "stdio",
+                "command": sys.executable,
+                "args": [str(log_server)],
+                "env": log_env,
+            }
+            allowed_tools += SESSION_LOG_TOOLS
+            system_prompt = FAMILY_ROUTING_PROMPT + SESSION_LOG_ROUTING_PROMPT
     return {
         "mcp_servers": servers,
         "allowed_tools": allowed_tools,
         "disallowed_tools": [],
-        "system_prompt": FAMILY_ROUTING_PROMPT,
+        "system_prompt": system_prompt,
     }
 
 
