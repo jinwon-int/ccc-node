@@ -240,7 +240,7 @@ class TurnEventState:
             self.delegated_tasks_oldest_started_at = observed_at
         return DelegatedTaskLifecycleTransition(event)
 
-    def _record_skill(self, tool_name: str, arguments: dict[str, object]) -> None:
+    def _record_skill(self, tool_name: str, arguments: Mapping[str, object]) -> None:
         """Remember a loaded skill's name (#2833): first-seen order, bounded."""
 
         skill = skill_name(tool_name, arguments)

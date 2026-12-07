@@ -236,7 +236,7 @@ class PiriRpcProcessClient:
         payload = {"id": request_id, "type": command, **params}
         try:
             await self._write_json(payload)
-            response = await asyncio.wait_for(future, timeout=self._request_timeout)
+            response: Mapping[str, Any] = await asyncio.wait_for(future, timeout=self._request_timeout)
         except BaseException:
             self._pending.pop(request_id, None)
             raise

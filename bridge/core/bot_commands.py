@@ -688,7 +688,8 @@ class BotCommandMixin:
 
     def _get_real_model(self, session: dict) -> str:
         """Current model: session choice, else env-routed ANTHROPIC_MODEL, else settings.json."""
-        if model := session.get("model"):
+        model: str | None = session.get("model")
+        if model:
             return model
         return claude_default_model(self._config.claude_settings_path, "sonnet") or "sonnet"
 

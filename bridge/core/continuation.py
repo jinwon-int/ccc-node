@@ -383,7 +383,8 @@ class ContinuationQueue:
 
     def get(self, continuation_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
-            return self._read()["records"].get(continuation_id)
+            record: Optional[Dict[str, Any]] = self._read()["records"].get(continuation_id)
+            return record
 
     def counter_for(self, user_id: int, chat_id: int) -> Dict[str, Any]:
         key = conversation_key_of(user_id, chat_id)

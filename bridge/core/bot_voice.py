@@ -498,7 +498,8 @@ class BotVoiceMixin:
 
     async def _get_document_file(self, document: Any) -> File:
         app = self._require_application()
-        return await app.bot.get_file(document.file_id)
+        document_file: File = await app.bot.get_file(document.file_id)
+        return document_file
 
     async def _download_document_file(
         self, telegram_file: Any, destination: media.BoundedDocumentWriter

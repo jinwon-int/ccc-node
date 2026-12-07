@@ -33,7 +33,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, TypeVar
 
 try:
     import fcntl
@@ -225,6 +225,8 @@ def _registry_file_lock(path: Path) -> Iterator[bool]:
                 fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
 
+
+_T = TypeVar("_T")
 
 class ExternalWaitValidationError(ValueError):
     """A registration field failed the bounded, body-free contract."""
@@ -489,7 +491,7 @@ class ExternalWaitRegistry:
             logger.warning("External-wait registry dir-fsync unconfirmed; state written")
         self._last_payload = payload
 
-    def _mutate(self, fn: Callable[[_Records], Any]) -> Any:
+    def _mutate(self, fn: Callable[[_Records], _T]) -> Optional[_T]:
         with self._lock, _registry_file_lock(self._path):
             try:
                 records = self._read()
@@ -535,7 +537,7 @@ class ExternalWaitRegistry:
         log_offset: Any = None,
         unit_scope: Any = None,
         scheduled_at: Any = None,
-    ) -> str:
+    ) -> Optional[str]:  # None when the fail-open registry write failed
         """Register one wait; returns its id (idempotent per natural key).
 
         ``unit_scope`` and ``scheduled_at`` (#2728, detached jobs) tell the

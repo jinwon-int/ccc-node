@@ -204,11 +204,12 @@ class BotFollowupQueueMixin:
         if user is None or chat is None or not callable(probe):
             return None
         try:
-            return probe(
+            busy: float | None = probe(
                 user.id,
                 chat.id,
                 asyncio.get_running_loop().time(),
             )
+            return busy
         except Exception:
             logger.warning("Follow-up busy probe failed", exc_info=True)
             return None

@@ -371,7 +371,7 @@ class DansoRecoveryMixin:
         self, key: Any, user_id: int, chat_id: int, route: Route, offer: dict[str, Any],
     ) -> bool:
         epoch = self._bump_task_resume_generation(key)
-        changed = await self._session_manager.patch_session_if(
+        changed: bool = await self._session_manager.patch_session_if(
             key, expected={'provider': 'danso', 'session_id': offer['session_id']},
             updates={'session_id': None, 'new_session': True}, remove_fields={OFFER, NOTIFIED},
             guard=lambda: self._danso_recovery_guard(key, user_id, chat_id, epoch, route),
@@ -391,7 +391,7 @@ class DansoRecoveryMixin:
             return self._danso_recovery_guard(key, user_id, chat_id, epoch, route)
 
         async def dispatch() -> ChatResponse:
-            return await self._project_chat.process_message(
+            response: ChatResponse = await self._project_chat.process_message(
                 user_message=prompt, user_id=user_id, chat_id=chat_id,
                 session_id=current['session_id'] if safe_resume else None,
                 new_session=not safe_resume, resume_task=safe_resume, dispatch_guard=guard,
@@ -403,6 +403,7 @@ class DansoRecoveryMixin:
                 bot=app.bot, notification_bot=app.bot, sensitive_log_event='danso-recovery',
                 interim_message_callback=self._make_interim_send_callback(chat_id),
             )
+            return response
         response = await dispatch()
         if auto and safe_resume and await self._auto_resume_retry_allowed(
                 key, user_id, chat_id, epoch, route, current, snapshot, response):

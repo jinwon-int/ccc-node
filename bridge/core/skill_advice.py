@@ -404,7 +404,8 @@ async def _infer(payload: dict[str, Any], key: str) -> dict[str, Any]:
                 body.extend(chunk)
                 if len(body) > MAX_RESPONSE_BYTES:
                     raise ValueError("oversized_response")
-    return json.loads(body)
+    decoded: dict[str, Any] = json.loads(body)
+    return decoded
 
 
 def _number(value: Any) -> bool:

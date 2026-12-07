@@ -15,11 +15,11 @@ import asyncio
 import logging
 from pathlib import Path
 import time
-from typing import Any, Mapping
+from typing import Any, Mapping, cast
 
 import secrets
 
-from telegram_bot.contracts.agent_runtime import ApprovalRequestEvent, freeze_json
+from telegram_bot.contracts.agent_runtime import ApprovalRequestEvent, JsonValue, freeze_json
 from telegram_bot.contracts.transport import TurnSink
 from telegram_bot.core.approval_contract import build_approval_snapshot
 from telegram_bot.core.matrix.bot import MatrixBot
@@ -161,7 +161,8 @@ class HandeBot(HandeWaitStatusMixin, MatrixBot):
         event = ApprovalRequestEvent(
             request_id=f"steward-{secrets.token_urlsafe(8)}",
             action=qualified(name),
-            arguments=freeze_json(dict(arguments)),
+            # freeze_json returns a read-only Mapping for a Mapping input.
+            arguments=cast(Mapping[str, JsonValue], freeze_json(dict(arguments))),
             description=f"steward {name}",
         )
         snapshot = build_approval_snapshot(event, reply_hint=None)
@@ -214,7 +215,8 @@ class HandeBot(HandeWaitStatusMixin, MatrixBot):
             if outcome != "allow":
                 logger.info("hande steward %s not approved: %s", name, outcome)
                 return {"ok": False, "error": f"approval_{outcome}"}
-        return await call(name, arguments)
+        result: Mapping[str, Any] = await call(name, arguments)
+        return result
 
     # -- inbound attachments (#2606) -------------------------------------------
 

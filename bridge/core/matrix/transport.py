@@ -1879,10 +1879,11 @@ class MatrixTransport:
             if self._is_media(event):
                 source = getattr(event, "source", {})
                 content = source.get("content") if isinstance(source, dict) else None
-                attachment = media_attachment(content) if isinstance(content, dict) else None
-                if attachment is not None:
-                    description = media_caption(content) or f"Attached {attachment['kind']}: {attachment['name']}"
-                    return ReplyParent(event.sender, description, encode_attachment(attachment))
+                if isinstance(content, dict):
+                    attachment = media_attachment(content)
+                    if attachment is not None:
+                        description = media_caption(content) or f"Attached {attachment['kind']}: {attachment['name']}"
+                        return ReplyParent(event.sender, description, encode_attachment(attachment))
             return None
         except asyncio.CancelledError:
             raise
@@ -2055,7 +2056,7 @@ class MatrixTransport:
             "/_matrix/client/v3/rooms/" + quote(room, safe="") + "/send/m.room.encrypted/" + txn,
             data=encrypted,
         )
-        event_id = result.get("event_id")
+        event_id: str = result.get("event_id")
         bounded_text(event_id, 255)
         if kind == "m.room.message" and not _is_edit(content):
             # Every user-visible bot message (replies, notices, files, the
@@ -2200,8 +2201,8 @@ class MatrixTransport:
             # Work left uncertain by a previous process (store open converts
             # crashed 'running' rows) was interrupted by a stop/restart: tell
             # the room once and move on, like the Telegram bridge does.
-            for job in self.store.uncertain():
-                self.store.resolve_uncertain(job["event_id"], NOTICE_RESTARTED)
+            for stale in self.store.uncertain():
+                self.store.resolve_uncertain(stale["event_id"], NOTICE_RESTARTED)
             job = self.store.claim()
             if not job:
                 await self._idle(self.work_wake)

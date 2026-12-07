@@ -48,20 +48,20 @@ def _text(value: Any, limit: int, code: str) -> str:
 
 
 def identifier(value: Any) -> str:
-    value = _text(value, 256, "invalid_identifier")
-    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+    text = _text(value, 256, "invalid_identifier")
+    if any(ord(c) < 32 or ord(c) == 127 for c in text):
         raise ProtocolError("invalid_identifier")
-    return value
+    return text
 
 
 def _uuid(value: Any) -> str:
-    value = identifier(value)
+    text = identifier(value)
     try:
-        if str(uuid.UUID(value)) != value:
+        if str(uuid.UUID(text)) != text:
             raise ValueError
     except ValueError:
         raise ProtocolError("invalid_uuid") from None
-    return value
+    return text
 
 
 def decode_wire(raw: bytes) -> Any:
@@ -118,10 +118,10 @@ def _check_structure(result: Any) -> None:
 
 def host_id(value: Any) -> str:
     """A host build id as the gateway reports it: 7-40 lowercase hex characters."""
-    value = _text(value, 40, "unqualified_host_version")
-    if len(value) < 7 or any(c not in "0123456789abcdef" for c in value):
+    text = _text(value, 40, "unqualified_host_version")
+    if len(text) < 7 or any(c not in "0123456789abcdef" for c in text):
         raise ProtocolError("unqualified_host_version")
-    return value
+    return text
 
 
 def qualified_hosts(spec: Any) -> frozenset[str] | None:
@@ -186,7 +186,7 @@ def prompt_digest(agent_id: str, nonce: str, prompt: str) -> str:
 def _entries(page: Any) -> list[dict[str, Any]]:
     if not isinstance(page, dict) or not isinstance(page.get("entries"), list):
         raise ProtocolError("invalid_transcript_page")
-    rows = page["entries"]
+    rows: list[dict[str, Any]] = page["entries"]
     if len(rows) > MAX_ENTRIES or any(not isinstance(e, dict) for e in rows):
         raise ProtocolError("invalid_transcript_page")
     ids = [identifier(e.get("id")) for e in rows]

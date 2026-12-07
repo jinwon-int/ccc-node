@@ -11,7 +11,7 @@ this file records the *why* and the measured context.
 | --- | --- | --- |
 | Branch coverage floor | `fail_under = 72` | `bridge/pyproject.toml` `[tool.coverage.report]`, applied to the CI `--cov` run in `bridge-tests` |
 | Cyclomatic complexity | `C901`, `max-complexity = 15` | root `pyproject.toml` ruff config, `python-lint` job |
-| Type checking | all of `bridge/core` (`disallow_untyped_defs` + `check_untyped_defs` + `disallow_incomplete_defs` with no exemptions; `warn_return_any` with a shrinking baseline, #2959; cross-module types checked since #3004, with a per-module error-code baseline) + contract tests + agent-cron schedule/schema/model/repository modules | root `pyproject.toml` `[tool.mypy]`, `python-lint` job |
+| Type checking | all of `bridge/core` (`disallow_untyped_defs` + `check_untyped_defs` + `disallow_incomplete_defs` with no exemptions; `warn_return_any` with no exemptions since #3004 D5b, #2959; cross-module types checked since #3004, with a per-module error-code baseline) + contract tests + agent-cron schedule/schema/model/repository modules | root `pyproject.toml` `[tool.mypy]`, `python-lint` job |
 
 ## Coverage
 
@@ -261,6 +261,35 @@ Batch D5c cleared the four test modules (10 errors), leaving 24 in 11 modules.
   `telegram_bot.*`.
 - The contract test that passes an invalid `role` on purpose marks it with
   `cast(Any, "tool")`.
+Batch D5b settled the Optional values (18 errors in 9 modules), leaving 6 in 2
+modules (`matrix/bot`, `matrix/repin`; batch D5d). It also emptied the
+`warn_return_any` baseline (37 `no-any-return` in 22 modules), so that override
+is gone and `warn_return_any` now holds for every core module.
+- `danso_runtime` read `CCC_DANSO_WORKSPACE` (`Optional[str]`) as `Path(...)` in
+  three places after `_configuration` had validated it. The check is now one
+  `_danso_workspace()` helper that `_configuration` and those three call sites
+  share, with the same error. The memory-context loader binds the narrowed
+  `memory_settings` to a local so the closure keeps it.
+- `external_wait_monitor` looked up its headline tables with the raw
+  `terminal_status` (possibly `None`). It now reads the status once as a string;
+  a missing one still falls through to the default headline.
+- `distill_worker.AutonomousSpendGate.refund_reservation` took `object`, which
+  the real `UsageMeter` (taking `UsageReservation`) could not satisfy because
+  parameters are contravariant. It now takes `Any`: the memory package may not
+  import the meter's handle type.
+- `project_chat._task_ledger` returned `TaskLedger | Literal[True] | None` from
+  its `False` sentinel; it now returns the ledger it built.
+- The rest are local: a closure narrowing in `matrix/transport`, a reused loop
+  variable, an explicit `None` branch for a PR number, a widened `Mapping`
+  parameter, `stdout` checked before reading, and two commented `cast`s (a
+  frozen Mapping stays a Mapping; the lifecycle mixin's config port is the
+  bot's `Settings`).
+- The `no-any-return` sites now bind the `Any` value to an annotated local or
+  wrap a comparison in `bool(...)`; no runtime value changes.
+- `ExternalWaitRegistry._mutate` is generic and honest: it fails open and
+  returns `None` when the registry write fails, so it returns `Optional[T]`.
+  That made `register()` declare `Optional[str]`; its four CLI callers already
+  treat a falsy id as `registry-error`.
 
 ## Test time and flakiness baseline
 

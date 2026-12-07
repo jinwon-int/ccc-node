@@ -101,7 +101,10 @@ async def _run_materializer_command(
             process, cancelled = await _wait_owned(spawn)
             if cancelled:
                 raise asyncio.CancelledError
-            reader = asyncio.create_task(_read(process.stdout))
+            stdout = process.stdout
+            if stdout is None:  # stdout=PIPE always sets it; fail closed like a spawn error
+                raise OSError("danso memory probe has no stdout pipe")
+            reader = asyncio.create_task(_read(stdout))
             output = await reader
             await process.wait()
             return process.returncode == 0 and len(output) <= 16384

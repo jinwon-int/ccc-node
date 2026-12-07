@@ -379,7 +379,8 @@ class MemoryDistillMixin:
                 and cache[0] is journal
                 and now - cache[1] < ttl
             ):
-                return cache[2]
+                cached_jobs: tuple[DistillJob, ...] = cache[2]
+                return cached_jobs
             if recover:
                 await asyncio.to_thread(journal.recover_stale_running)
             prune = getattr(journal, "prune_terminal_jobs", None)
@@ -427,7 +428,7 @@ class MemoryDistillMixin:
                             "Distill journal pruned %d fully-terminal job(s)",
                             len(pruned),
                         )
-            jobs = await asyncio.to_thread(journal.list_jobs)
+            jobs: tuple[DistillJob, ...] = await asyncio.to_thread(journal.list_jobs)
             self._distill_sweep_cache = (journal, now, jobs)
             return jobs
 

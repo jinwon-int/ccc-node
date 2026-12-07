@@ -172,6 +172,17 @@ def _validate_tool_home(settings: Settings) -> Path | None:
     return path
 
 
+def _danso_workspace(settings: Settings) -> Path:
+    """CCC_DANSO_WORKSPACE as an absolute Path, or the configuration error.
+
+    ``_configuration`` runs this first, so later callers on a built runtime
+    always get the validated workspace.
+    """
+    if not settings.danso_workspace or not Path(settings.danso_workspace).is_absolute():
+        raise ValueError("Danso requires an absolute CCC_DANSO_WORKSPACE separate from bridge state")
+    return Path(settings.danso_workspace)
+
+
 def _configuration(settings: Settings) -> tuple[str, Path]:  # noqa: C901 -- provider prerequisites plus opt-in long-task profile
     """Validate locally, without creating state or contacting any provider."""
     _validate_memory(settings)
@@ -190,9 +201,7 @@ def _configuration(settings: Settings) -> tuple[str, Path]:  # noqa: C901 -- pro
     if not settings.danso_state_dir or not Path(settings.danso_state_dir).is_absolute():
         raise ValueError("Danso requires an absolute CCC_DANSO_STATE_DIR outside the project")
     root = Path(settings.danso_state_dir)
-    if not settings.danso_workspace or not Path(settings.danso_workspace).is_absolute():
-        raise ValueError("Danso requires an absolute CCC_DANSO_WORKSPACE separate from bridge state")
-    cwd = Path(settings.danso_workspace)
+    cwd = _danso_workspace(settings)
     if not cwd.is_dir() or cwd.resolve() != cwd:
         raise ValueError("Danso workspace must exist and contain no symlinks")
     protected = (Path(settings.bot_data_dir), Path(settings.session_store_path),
@@ -260,7 +269,8 @@ class _DansoLivenessSession:
 
     @property
     def session_id(self) -> str:
-        return self._inner.session_id
+        session_id: str = self._inner.session_id
+        return session_id
 
     @property
     def last_activity_monotonic(self) -> float | None:
@@ -375,7 +385,7 @@ class DansoRuntime(WorkerRuntime):
         audience_from_danso_environment(self.memory_settings, audience.danso_environment(self.memory_settings))
         # Reserve room for the strict schema and JSON escaping in native context.
         bounds = replace(bounds, max_bytes=min(bounds.max_bytes, 8192), max_message_bytes=min(bounds.max_message_bytes, 4096))
-        return await asyncio.to_thread(read_danso_snapshot, self.root / audience.scope, session_id, bounds=bounds, cwd=Path(self.memory_settings.danso_workspace))
+        return await asyncio.to_thread(read_danso_snapshot, self.root / audience.scope, session_id, bounds=bounds, cwd=_danso_workspace(self.memory_settings))
 
     async def inspect_recovery(self, request: SessionRequest) -> Any:
         from telegram_bot.core.danso_recovery import inspect_session
@@ -404,8 +414,9 @@ class DansoRuntime(WorkerRuntime):
                     # bounded memory; no materializer file, no loader task.
                     native_args = native_memory_command_args(self.memory_settings, audience)
                 else:
+                    memory_settings = self.memory_settings  # keeps the narrowing inside the closure
                     async def load_context() -> Path:
-                        return await prepare_memory_context(self.memory_settings, audience)
+                        return await prepare_memory_context(memory_settings, audience)
                     loader = load_context
                 kwargs = dict(self._worker_kwargs)
                 kwargs.update(state_directory=self.root / audience.scope,
@@ -526,12 +537,12 @@ def build_danso_runtime(settings: Settings) -> DansoRuntime:
                         compact_at_bytes=settings.danso_compact_at_bytes,
                         long_task=settings.danso_long_task_enabled,
                         task_followup=bool(settings.danso_long_task_enabled and _validate_cli_flags(
-                            binary, Path(settings.danso_workspace), ("--task-followup",))),
+                            binary, _danso_workspace(settings), ("--task-followup",))),
                         task_stage_requests=settings.danso_task_stage_requests,
                         task_max_requests=settings.danso_task_max_requests,
                         task_max_tokens=settings.danso_task_max_tokens,
                         task_repeat_limit=settings.danso_task_repeat_limit,
                         task_pause_after_stage=settings.danso_task_pause_after_stage,
                         progress_jsonl=bool(settings.danso_progress_enabled and _validate_cli_flags(
-                            binary, Path(settings.danso_workspace), ("--progress-jsonl",),
+                            binary, _danso_workspace(settings), ("--progress-jsonl",),
                         )))

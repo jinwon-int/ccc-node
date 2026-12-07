@@ -496,7 +496,7 @@ class MatrixSpoolNotifier:
         if self._transport is None:
             return None
         rooms = self._transport.policy.rooms
-        direct = [r for r, mode in rooms.items() if mode == "direct"]
+        direct: list[str] = [r for r, mode in rooms.items() if mode == "direct"]
         if direct:
             return direct[0]
         family = [r for r, mode in rooms.items() if mode == "mention"]
@@ -3080,7 +3080,8 @@ class MatrixBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMixin):
             return {"ok": False, "error": "no_active_turn"}
         deliver = getattr(sink, "send_to_user", None)
         if callable(deliver):
-            return await deliver(message)
+            delivered: Mapping[str, Any] = await deliver(message)
+            return delivered
         await self._make_interim_callback(sink, self._active_room_id)(message)
         return {"ok": True, "bytes": len(message.encode("utf-8")), "confirmed": False}
 
