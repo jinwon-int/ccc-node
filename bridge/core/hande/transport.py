@@ -664,6 +664,10 @@ class HandeTransport:
         self.family_rooms = frozenset(self.c.get("family_rooms") or ())
         self.family_users = frozenset(self.c.get("family_users") or ())
         self.allowed_users = frozenset([self.c["owner"], *self.family_users])
+        # ccc-node#3056: rooms whose moderator bot may call this agent. A turn
+        # there marked ``"via": "moderator"`` is admitted from a non-owner sender
+        # and runs opinion-only (no tools; ``core/hande/opinion.py``). Empty = off.
+        self.moderated_rooms = frozenset(self.c.get("moderated_rooms") or ())
         self.account = str(self.c["account"])
         self.approval_timeout_s = int(self.c.get("approval_timeout_s") or 120)
         self.tool_timeout_s = int(self.c.get("tool_timeout_s") or 90)
@@ -1384,9 +1388,15 @@ class HandeTransport:
         sender = sender_identity(str(frame.get("sender") or ""))
         if sender is None:
             return None, "invalid-turn"
-        if sender not in self.allowed_users:
-            return None, "sender-not-allowed"
+        via = frame.get("via")
+        if via is not None and via != "moderator":
+            return None, "invalid-turn"
         room = frame.get("room")
+        if via == "moderator" and not (isinstance(room, str) and room in self.moderated_rooms):
+            # A moderator turn exists only in a configured moderated room.
+            return None, "room-not-allowed"
+        if sender not in self.allowed_users and via != "moderator":
+            return None, "sender-not-allowed"
         if room is None:
             room = self.rooms[0]
         if not isinstance(room, str) or not ROOM_PATTERN.fullmatch(room) or room not in self.rooms:
@@ -1400,6 +1410,9 @@ class HandeTransport:
             "body": hande_turn_body(prompt),
             "scope": "hande",
         }
+        if via == "moderator":
+            # Runs opinion-only, never on the owner's provider session (#1955).
+            job["via"] = "moderator"
         raw_attachment = frame.get("attachment")
         if raw_attachment is not None:
             if not self.attachment_frames:

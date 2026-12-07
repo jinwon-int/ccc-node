@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 import time
 from typing import Any, Mapping, cast
@@ -20,10 +21,11 @@ from typing import Any, Mapping, cast
 import secrets
 
 from telegram_bot.contracts.agent_runtime import ApprovalRequestEvent, JsonValue, freeze_json
-from telegram_bot.contracts.transport import TurnSink
+from telegram_bot.contracts.transport import TurnResult, TurnSink
 from telegram_bot.core.approval_contract import build_approval_snapshot
 from telegram_bot.core.matrix.bot import MatrixBot
 
+from .opinion import DEFAULT_TIMEOUT_S as OPINION_TIMEOUT_S, run_opinion
 from .state import HandeConfigError, load_config
 from .steward import (
     STEWARD_SERVER,
@@ -134,6 +136,10 @@ class HandeBot(HandeWaitStatusMixin, MatrixBot):
     async def run_turn(
         self, job: Mapping[str, Any], *, sink: TurnSink, session_id: str | None, room_kind: str
     ) -> Any:
+        if job.get("via") == "moderator":
+            # ccc-node#3056: a group-room moderator called this agent. Never the
+            # owner's provider session (#1955) — one isolated, tool-less call.
+            return await self._run_opinion_turn(job)
         try:
             user_id, chat_id, _room_id = self._job_identity(job, room_kind)
             self._steward_identity = (user_id, chat_id)
@@ -145,6 +151,19 @@ class HandeBot(HandeWaitStatusMixin, MatrixBot):
             )
         finally:
             self._steward_identity = None
+
+    async def _run_opinion_turn(self, job: Mapping[str, Any]) -> Any:
+        config = self.load_config()
+        agent = str(config.get("agent_name") or os.environ.get("CCC_PUSH_FLEET_NODE") or "agent")
+        model = config.get("opinion_model")
+        text = await run_opinion(
+            job,
+            agent=agent,
+            model=str(model) if isinstance(model, str) and model else None,
+            timeout_s=int(config.get("opinion_timeout_s") or OPINION_TIMEOUT_S),
+        )
+        logger.info("hande: opinion-only turn served room=%s", job.get("room_id"))
+        return TurnResult(text=text, session_id=None)
 
     def _steward_approve_all(self) -> bool:
         return bool(self.load_config().get("steward_tools_approve_all"))

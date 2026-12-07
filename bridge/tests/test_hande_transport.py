@@ -1958,3 +1958,46 @@ async def test_split_stops_at_the_first_part_the_bot_does_not_take(
         await bot.close()
     finally:
         await _stop(served)
+
+
+async def test_moderator_turn_admitted_only_in_a_moderated_room(tmp_path: Path) -> None:
+    """ccc-node#3056: a group-room moderator bot's turn (non-owner sender) is
+    admitted only with ``via: moderator`` in a configured moderated room, and the
+    job carries ``via`` so the runner serves it opinion-only."""
+    served = await _serve(tmp_path, rooms=["agent", "fleet", "team1"], moderated_rooms=["team1"])
+    try:
+        bot = await FakeBot.connect(served.path)
+        # Moderator bot, moderated room, via marker -> runs, job marked.
+        await bot.send(bot.turn("t-m1", "q", sender="@moderator-bot:hande", room="team1", via="moderator"))
+        await bot.recv_kind("result")
+        assert served.runner.jobs[0]["room_id"] == "team1"
+        assert served.runner.jobs[0]["via"] == "moderator"
+        # Same sender without the marker -> still refused.
+        await bot.send(bot.turn("t-m2", "q", sender="@moderator-bot:hande", room="team1"))
+        assert await bot.recv() == {"type": "rejected", "turn_id": "t-m2", "reason": "sender-not-allowed"}
+        # Marker in a room that is not moderated -> refused.
+        await bot.send(bot.turn("t-m3", "q", sender="@moderator-bot:hande", room="agent", via="moderator"))
+        assert await bot.recv() == {"type": "rejected", "turn_id": "t-m3", "reason": "room-not-allowed"}
+        # Unknown marker value -> invalid.
+        await bot.send(bot.turn("t-m4", "q", room="team1", via="owner"))
+        assert await bot.recv() == {"type": "rejected", "turn_id": "t-m4", "reason": "invalid-turn"}
+        # An owner turn in the moderated room is unchanged (no marker).
+        await bot.send(bot.turn("t-m5", "hi", room="team1"))
+        await bot.recv_kind("result")
+        assert "via" not in served.runner.jobs[1]
+        assert len(served.runner.jobs) == 2
+        await bot.close()
+    finally:
+        await _stop(served)
+
+
+async def test_moderated_rooms_empty_keeps_old_refusal(tmp_path: Path) -> None:
+    served = await _serve(tmp_path)
+    try:
+        bot = await FakeBot.connect(served.path)
+        await bot.send(bot.turn("t-n1", "q", sender="@moderator-bot:hande", room="agent", via="moderator"))
+        assert await bot.recv() == {"type": "rejected", "turn_id": "t-n1", "reason": "room-not-allowed"}
+        assert served.runner.jobs == []
+        await bot.close()
+    finally:
+        await _stop(served)

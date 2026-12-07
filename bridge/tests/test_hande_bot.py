@@ -267,3 +267,27 @@ def test_external_wait_resume_becomes_a_hande_self_job(tmp_path: Path, notice_fr
         assert body["prompt"] == "CI is green; continue" and body["user_id"] == user_id
     else:
         assert transport.health_signals()["self_jobs_pending"] == 0
+
+
+def test_moderator_job_runs_opinion_only_never_the_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ccc-node#3056: a ``via: moderator`` job never reaches MatrixBot.run_turn
+    (the owner's provider session, #1955); it is one isolated opinion call."""
+    import asyncio
+
+    _write(tmp_path, _config(rooms=["agent", "team1"], moderated_rooms=["team1"], agent_name="에이전트A"))
+    bot = HandeBot(_settings(tmp_path), project_chat=object(), session_manager=object())
+    seen: dict[str, Any] = {}
+
+    async def fake_opinion(job: Any, **kwargs: Any) -> str:
+        seen.update(job=dict(job), **kwargs)
+        return "의견"
+
+    async def provider(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("provider session must not run for a moderator turn")
+
+    monkeypatch.setattr(hande_bot, "run_opinion", fake_opinion)
+    monkeypatch.setattr(MatrixBot, "run_turn", provider)
+    job = {"event_id": "t-1", "room_id": "team1", "sender": "@moderator:hande", "body": "q", "via": "moderator"}
+    result = asyncio.run(bot.run_turn(job, sink=object(), session_id=None, room_kind="direct"))
+    assert result.text == "의견" and result.session_id is None
+    assert seen["agent"] == "에이전트A" and seen["job"]["room_id"] == "team1"
