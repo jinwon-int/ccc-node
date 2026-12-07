@@ -40,6 +40,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
@@ -185,6 +186,54 @@ class NodeLabels:
         return self._labels.get(node) or node
 
 
+# ---- report layout (#3064) -------------------------------------------------
+_KST = timezone(timedelta(hours=9))
+# First line of a ccc-node spool notice (``PushNotifier._format``): "🔔 ccc-node [Event]" + optional " · node".
+_NOTICE_HEAD_RE = re.compile(r"^🔔 \S+ \[[^\]\n]+\](?: · \S+)?$")
+# A line that is nothing but an ISO-like timestamp (the notice's trailing ``ts`` line).
+_TS_LINE_RE = re.compile(r"^\d{4}-\d\d-\d\d[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?$")
+
+
+def _instant(value: object) -> Optional[datetime]:
+    """A timezone-aware ISO-8601 string as a datetime, else None (a naive value is not an instant)."""
+    raw = value.strip() if isinstance(value, str) else ""
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def report_layout(text: str, tier: str, ts: object) -> str:
+    """Lay a ccc-node spool notice out as a small report (#3064).
+
+    ``🔔 ccc-node [Event] · node`` / content… / ``<ts>`` becomes header / ``등급: <tier> · 시각: <KST>`` /
+    blank / content…, so an alert the owner forwards to a node's room says how urgent it is and when it
+    happened before the (possibly long) output. The header line is kept byte for byte — alert-refs-v1 and
+    the digest read it. The trailing timestamp line is dropped only when it is the same instant as the
+    record's ``ts`` (that value moves into the item line). A text that does not start with a notice header
+    is returned unchanged, and nothing is added that the record did not carry.
+    """
+    lines = text.split("\n")
+    head = lines[0].rstrip()
+    if not _NOTICE_HEAD_RE.match(head):
+        return text
+    when = _instant(ts)
+    rest = lines[1:]
+    while rest and not rest[-1].strip():
+        rest.pop()
+    if when is not None and rest and _TS_LINE_RE.match(rest[-1].strip()) and _instant(rest[-1]) == when:
+        rest.pop()
+    while rest and not rest[-1].strip():
+        rest.pop()
+    while rest and not rest[0].strip():
+        rest.pop(0)
+    item = f"등급: {tier}" + (f" · 시각: {when.astimezone(_KST):%Y-%m-%d %H:%M:%S} KST" if when is not None else "")
+    return "\n".join([head, item] + ([""] + rest if rest else []))
+
+
 def queue_payload(queue_dir: Path, payload: dict, labels: Optional[NodeLabels] = None) -> tuple[str, bool]:
     node = str(payload.get("node") or "")
     # #2674: `@fleet-alert opens=/resolves=` lines are for the queue, not the owner.
@@ -198,6 +247,18 @@ def queue_payload(queue_dir: Path, payload: dict, labels: Optional[NodeLabels] =
     # #2700: action/critical alerts take an ok/hold reply → end with the choice
     # block so 한데 shows it as a card (info rows take no reply).
     choices = tier in ("action", "critical")
+    # #3064: the stored text is the report layout; the queue row's own ``text`` (dedup, validation) stays the node's.
+    shown = report_layout(text, tier, payload.get("ts"))
+    limit = outbox.MAX_BODY_BYTES + outbox.BODY_WITH_ID_SLACK_BYTES
+
+    def body_with_id(alert_id: str) -> str:
+        def final(body: str) -> str:
+            return f"{prefix}#{alert_id} {body}" + (f"\n\n{outbox.reply_choices(alert_id)}" if choices else "")
+
+        laid_out = final(shown)
+        # The item line must never cost an alert: over the stored-body limit, keep the node's own text.
+        return laid_out if len(laid_out.encode("utf-8")) <= limit else final(text)
+
     txn, dup = outbox.enqueue(
         queue_dir,
         text,
@@ -205,8 +266,7 @@ def queue_payload(queue_dir: Path, payload: dict, labels: Optional[NodeLabels] =
         event=str(payload.get("event") or ""),
         fingerprint=fp,
         tier=tier,
-        body_with_id=lambda alert_id: f"{prefix}#{alert_id} {text}"
-        + (f"\n\n{outbox.reply_choices(alert_id)}" if choices else ""),
+        body_with_id=body_with_id,
     )
     if not dup and (opens or resolves):
         closed = outbox.record_conditions(queue_dir, txn, node, opens, resolves)
