@@ -424,6 +424,29 @@ def test_tool_needs_the_claude_provider_and_the_sdk(
     assert missing_sdk._offer_send_to_user(extra, {}, None) is False and extra == {}
 
 
+def test_unset_knob_follows_interim_frames(tmp_path: Path) -> None:
+    # #2942 way B: an unset key is on exactly where interim bubbles are on.
+    assert _bot(tmp_path, interim_frames=True).load_config()["send_to_user_tool"] is True
+    assert _bot(tmp_path, interim_frames=False).load_config()["send_to_user_tool"] is False
+    assert _bot(tmp_path).load_config()["send_to_user_tool"] is False
+
+
+def test_explicit_knob_wins_over_interim_frames(tmp_path: Path) -> None:
+    off = _bot(tmp_path, interim_frames=True, send_to_user_tool=False)
+    assert off.load_config()["send_to_user_tool"] is False
+    on = _bot(tmp_path, interim_frames=False, send_to_user_tool=True)
+    assert on.load_config()["send_to_user_tool"] is True
+
+
+def test_default_on_offers_the_tool_on_a_fresh_session(
+    tmp_path: Path, fake_server: list[Any]
+) -> None:
+    bot = _bot(tmp_path, interim_frames=True)
+    extra = bot._turn_request_extras()
+    assert bot._offer_send_to_user(extra, {}, None) is True
+    assert "mcp__bridge__send_to_user" in extra["mcp_allowed_tools"]
+
+
 def test_config_rejects_a_non_boolean_knob(tmp_path: Path) -> None:
     from telegram_bot.core.hande.state import HandeConfigError
 
