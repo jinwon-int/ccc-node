@@ -1,4 +1,4 @@
-# eval/ — fleet evaluation gate (observation)
+# eval/ — fleet evaluation gate
 
 The Q-set, runner and gate live in
 [jinwon-int/agent-olympics](https://github.com/jinwon-int/agent-olympics)
@@ -47,14 +47,29 @@ unsigned runs. Full rule: agent-olympics `docs/fleet-eval.md`
 ## Recording a run
 
 Only an operator node calls the model (43 items × 3 attempts, about 15 minutes),
-with a node-local helper that is not part of this repository:
+with the operator helper that lives in agent-olympics (`scripts/operator/`, not
+part of this repository):
 
 ```
-fleet-eval-pr.sh --repo jinwon-int/ccc-node --pr <n> [--push]
+scripts/operator/fleet-eval-pr.sh --repo jinwon-int/ccc-node --pr <n> [--push]
 ```
 
-It renders the overlay from the PR's merge ref, runs the overlay lane
+It checks out the agent-olympics commit named in the lock and runs the lane
+wrapper from that commit, so the lock pins the lane as well as the Q-set and the
+runner. It renders the overlay from the PR's merge ref, runs the overlay lane
 (`claude -p --safe-mode --append-system-prompt-file <overlay>`, tools, hooks and
 MCP off), commits the run file and checks it with the same CI command. `--push`
 pushes only when the PR author is the local account; otherwise hand the run file
 to the author (pushing to another account's PR leaves nobody able to approve it).
+
+## Raising the lock
+
+A new agent-olympics commit can carry items at a new version. The gate compares
+an item only when both runs scored the same version, so such an item stays out
+of the comparison until `main` has a run at the new version. A PR that raises
+`agentOlympics` therefore adds **two** runs of the unchanged overlay (suffixes
+`base` and `aa`): CI compares the newer one with the newest `main` run on the
+items whose version did not change, and the pair is an A/A check of every item
+at the new commit (`fleet-eval.js gate --baseline <base run> --candidate <aa run>`,
+run locally and reported in the PR). After the merge the newer run is the
+baseline for the next overlay PR.
