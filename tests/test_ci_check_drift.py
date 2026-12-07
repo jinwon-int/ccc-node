@@ -83,18 +83,33 @@ def test_unrelated_rules_are_outside_scope(evidence):
     assert drift.compare(*evidence)['scope'] == 'required_status_checks_only'
 
 
-def test_query_pagination_and_read_only_transport():
-    response = subprocess.CompletedProcess([], 0, '[[{"type":"deletion"}],[]]', '')
+@pytest.mark.parametrize('stdout', [
+    '[{"type":"deletion"}][]',           # pages back to back, as gh --paginate prints them
+    '[{"type":"deletion"}]\n[]\n',       # pages separated by newlines
+    '[]\n[{"type":"deletion"}]',
+])
+def test_query_pagination_and_read_only_transport(stdout):
+    response = subprocess.CompletedProcess([], 0, stdout, '')
     with patch.object(drift.subprocess, 'run', return_value=response) as run:
         assert drift.query('repos/example/test/rules/branches/main', pages=True) == [{'type': 'deletion'}]
-    assert run.call_args.args[0] == ['gh', 'api', 'repos/example/test/rules/branches/main', '--paginate', '--slurp']
+    # No --slurp: it does not exist before gh 2.48 (#3050).
+    assert run.call_args.args[0] == ['gh', 'api', 'repos/example/test/rules/branches/main', '--paginate']
     assert run.call_args.kwargs['timeout'] == 30
+
+
+def test_single_object_query_unchanged():
+    response = subprocess.CompletedProcess([], 0, '{"strict": true}', '')
+    with patch.object(drift.subprocess, 'run', return_value=response) as run:
+        assert drift.query('repos/example/test/branches/main/protection/required_status_checks') == {'strict': True}
+    assert run.call_args.args[0] == ['gh', 'api', 'repos/example/test/branches/main/protection/required_status_checks']
 
 
 @pytest.mark.parametrize('response', [
     subprocess.CompletedProcess([], 1, '', 'PRIVATE-ERROR-BODY'),
     subprocess.CompletedProcess([], 0, 'not json', ''),
-    subprocess.CompletedProcess([], 0, '[{}]', ''),
+    subprocess.CompletedProcess([], 0, '', ''),
+    subprocess.CompletedProcess([], 0, '{}', ''),
+    subprocess.CompletedProcess([], 0, '[] trailing', ''),
 ])
 def test_query_failure_is_explicit_and_does_not_echo_body(response):
     with patch.object(drift.subprocess, 'run', return_value=response):

@@ -107,10 +107,29 @@ def compare(manifest, legacy, rules):
             "scope": "required_status_checks_only"}
 
 
+def json_documents(text):
+    """Parse one or more JSON documents written back to back.
+
+    `gh api --paginate` prints each page's array in turn (`[..][..]`, with or
+    without whitespace between). `--slurp`, which wraps them in one array, only
+    exists from gh 2.48, so the pages are joined here instead (#3050)."""
+    decoder, docs, i = json.JSONDecoder(), [], 0
+    while True:
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i == len(text):
+            break
+        doc, i = decoder.raw_decode(text, i)
+        docs.append(doc)
+    if not docs:
+        raise ValueError("no JSON document")
+    return docs
+
+
 def query(endpoint, *, pages=False):
     argv = ['gh', 'api', endpoint]
     if pages:
-        argv += ['--paginate', '--slurp']
+        argv += ['--paginate']
     try:
         result = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -119,13 +138,12 @@ def query(endpoint, *, pages=False):
         # Never echo arbitrary stderr/API bodies into the diagnostic output.
         raise EvidenceError(f"GitHub read failed (exit {result.returncode}); verify gh authentication and read permission")
     try:
-        data = json.loads(result.stdout)
+        docs = json_documents(result.stdout) if pages else [json.loads(result.stdout)]
     except ValueError as exc:
         raise EvidenceError("GitHub returned invalid JSON") from exc
     if pages:
-        return [rule for page in list_value(data, "rule pages")
-                for rule in list_value(page, "rule page")]
-    return data
+        return [rule for page in docs for rule in list_value(page, "rule page")]
+    return docs[0]
 
 
 def main(argv=None):
