@@ -56,7 +56,7 @@ ok "dry-run writes no backup" '[ ! -d "$CCC_STATE_DIR" ] || [ -z "$(ls -A "$CCC_
 run --apply
 okc "$RC" 0 "apply exits 0"
 ok "active line is now behind the marker" 'grep -qxF "#jev-review-retired-20261125# $JEV" "$CRON_STORE"'
-ok "no active jev-review line remains" '! grep -v "^[[:space:]]*#" "$CRON_STORE" | grep -q "hooks/nunchi/jev-review.py"'
+ok "no active jev-review line remains" '! grep -q "hooks/nunchi/jev-review.py" <<<"$(grep -v "^[[:space:]]*#" "$CRON_STORE")"'
 ok "neighbour judge line untouched" 'grep -qxF "$NEIGH" "$CRON_STORE"'
 ok "older commented line untouched" 'grep -qxF "$OLD" "$CRON_STORE"'
 ok "CRON_TZ kept" 'grep -qx "CRON_TZ=Asia/Seoul" "$CRON_STORE"'

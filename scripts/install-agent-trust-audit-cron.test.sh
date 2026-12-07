@@ -39,7 +39,7 @@ block_count() { grep -cF "# ccc-node:agent-trust-audit:begin" "$FAKE_CRON" 2>/de
 # dry-run does not mutate the crontab
 out="$(bash "$INSTALLER" --dry-run 2>&1)"; rc=$?
 ok "dry-run exits 0" '[ "$rc" = 0 ]'
-ok "dry-run announces install" 'printf "%s" "$out" | grep -q "would install"'
+ok "dry-run announces install" 'grep -q "would install" <<<"$out"'
 ok "dry-run does not write crontab" '[ "$(marker_count)" = 0 ]'
 
 # apply installs exactly one entry line inside one managed block (#1077)
@@ -60,7 +60,7 @@ ok "installed line pins CCC_STATE_DIR for the wrapper" 'grep -qF "CCC_STATE_DIR=
 want_gen="$(ccc_installer_gen_stamp_auto "$INSTALLER")"
 ok "installed line carries gen stamp" 'grep -qE "# ccc-node:agent-trust-audit gen=h_[0-9a-f]{12}$" "$FAKE_CRON"'
 ok "gen stamp matches installer content" 'grep -qF "gen=$want_gen" "$FAKE_CRON"'
-ok "gen inputs include the shared cron lib" 'ccc_installer_gen_inputs "$INSTALLER" | grep -q "lib/installer-cron-common.sh"'
+ok "gen inputs include the shared cron lib" 'grep -q "lib/installer-cron-common.sh" <<<"$(ccc_installer_gen_inputs "$INSTALLER")"'
 ok "BEGIN/END block markers stay unstamped" '! grep -qE "agent-trust-audit:(begin|end) gen=" "$FAKE_CRON"'
 
 # idempotent: re-apply keeps a single line
@@ -112,7 +112,7 @@ out="$(bash "$INSTALLER" --apply 2>&1)"
 # shellcheck disable=SC2034  # rc is read via eval inside ok()
 rc=$?
 ok "corrupt managed block exits 4" '[ "$rc" = 4 ]'
-ok "corrupt managed block is reported" 'printf "%s" "$out" | grep -q "corrupt managed schedule block"'
+ok "corrupt managed block is reported" 'grep -q "corrupt managed schedule block" <<<"$out"'
 
 # --nodes contract (#1451: no roster in the repo; the list lives in the crontab)
 : > "$FAKE_CRON"

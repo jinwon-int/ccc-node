@@ -561,7 +561,7 @@ ok "probe selects the telegram bridge, not the lower-pid matrix bridge" \
 ok "probe does not report the matrix bridge runtime" \
   '! grep -q "^RUNTIME=/opt/matrix-tree$" "$sel_out"'
 ok "probe still completes with a second bridge present" \
-  'tail -1 "$sel_out" | grep -q "^PROBE_COMPLETE=1$"'
+  'grep -q "^PROBE_COMPLETE=1$" <<<"$(tail -1 "$sel_out")"'
 
 # No cgroup names the unit (Termux/Android): the Matrix process must still be
 # excluded by its channel env, even if it has the lower PID.
@@ -570,7 +570,7 @@ printf '0::/\n' > "$sel/proc/200/cgroup"
 PATH="$sel/bin:$PATH" sh "$sel/probe.sh" > "$sel_out" 2>&1
 ok "Termux fallback excludes the Matrix process" \
   'grep -q "^RUNTIME=/opt/ccc-node$" "$sel_out"'
-ok "fallback still completes" 'tail -1 "$sel_out" | grep -q "^PROBE_COMPLETE=1$"'
+ok "fallback still completes" 'grep -q "^PROBE_COMPLETE=1$" <<<"$(tail -1 "$sel_out")"'
 
 # hande frontend (#2380): excluded like Matrix, by unit cgroup and by channel env.
 printf '0::/system.slice/ccc-hande-bridge.service\n' > "$sel/proc/100/cgroup"
@@ -580,7 +580,7 @@ ok "probe skips the hande bridge by cgroup" 'grep -q "^RUNTIME=/opt/ccc-node$" "
 printf '0::/\n' > "$sel/proc/100/cgroup"
 PATH="$sel/bin:$PATH" sh "$sel/probe.sh" > "$sel_out" 2>&1
 ok "Termux fallback excludes the hande process by env" 'grep -q "^RUNTIME=/opt/ccc-node$" "$sel_out"'
-ok "hande exclusion still completes" 'tail -1 "$sel_out" | grep -q "^PROBE_COMPLETE=1$"'
+ok "hande exclusion still completes" 'grep -q "^PROBE_COMPLETE=1$" <<<"$(tail -1 "$sel_out")"'
 
 # A single bridge must be unaffected by the new selection path.
 cat > "$sel/bin/ps" <<'PSEOF'
@@ -801,7 +801,7 @@ mem_probe() { # <fixture-name> [extra env...]
 mem_fixture diverged ok from-repair '[drawers]\nsqlite count: 56,690\nhnsw count: 11,392\ndivergence: 45,298\nstatus: DIVERGED\n[closets]'
 mem_probe diverged
 ok "memory probe: an index-diverged palace is MEMORY=degraded with its reason" \
-  'grep -q "^MEMORY=degraded:mempalace.index-diverged$" "$TMP/mem-out" && tail -1 "$TMP/mem-out" | grep -q "^PROBE_COMPLETE=1$"'
+  'grep -q "^MEMORY=degraded:mempalace.index-diverged$" "$TMP/mem-out" && grep -q "^PROBE_COMPLETE=1$" <<<"$(tail -1 "$TMP/mem-out")"'
 ok "memory probe: runs as the runtime owner with the doctor state dirs" \
   'grep -q -- "-n -H -u root -- env CCC_STATE_DIR=$TMP/probe-home/.claude/state CCC_MEMORY_CACHE_DIR=$TMP/probe-home/.claude/hooks/cache timeout 20 bash $TMP/probe-repo/scripts/ccc-memory-check.sh --json" "$TMP/sudo-calls"'
 mem_fixture flushlag ok from-repair '[drawers]\nsqlite count: 303,009\nhnsw count: 302,895\ndivergence: 114\nstatus: OK\nnote: HNSW 302,895 / sqlite 303,009 (within flush-lag tolerance)\n[closets]'
@@ -1666,7 +1666,7 @@ run_state "alpha beta" CCC_FLEET_WATCH_NOW=2026-10-01T00:45:00Z
 run_state "alpha beta" CCC_FLEET_WATCH_NOW=2026-10-01T01:00:00Z
 okc "$RC" 1 "state mode: a new issue pages beside a known one"
 ok "state mode: NEW row first, its relay marker (#2674), then KNOWN" \
-  '[ "$(sed -n 1p "$OUT")" = "NEW DOWN alpha channel=telegram since=2026-10-01T00:45:00Z" ] && [ "$(sed -n 2p "$OUT")" = "@fleet-alert opens=fw:alpha:telegram:20261001T004500Z" ] && sed -n 3p "$OUT" | grep -q "^KNOWN DEGRADED beta "'
+  '[ "$(sed -n 1p "$OUT")" = "NEW DOWN alpha channel=telegram since=2026-10-01T00:45:00Z" ] && [ "$(sed -n 2p "$OUT")" = "@fleet-alert opens=fw:alpha:telegram:20261001T004500Z" ] && grep -q "^KNOWN DEGRADED beta " <<<"$(sed -n 3p "$OUT")"'
 reply alpha /opt/ccc-node yes /opt/ccc-node
 run_state "alpha beta" CCC_FLEET_WATCH_NOW=2026-10-01T01:15:00Z
 run_state "alpha beta" CCC_FLEET_WATCH_NOW=2026-10-01T01:30:00Z
@@ -1717,7 +1717,7 @@ CCC_FLEET_NODES="alpha beta" CCC_FLEET_SSH="$STUB" CCC_FLEET_SELF=_never_ CCC_FL
   bash "$SC" --state-file "$TMP/not-a-dir/state.json" >"$OUT" 2>"$TMP/err" || RC=$?
 okc "$RC" 1 "state mode: unusable state pages"
 ok "state mode: unusable state names the watcher, then abnormal rows before OK rows" \
-  '[ "$(sed -n 1p "$OUT")" = "UNVERIFIED watcher state-file=unusable" ] && sed -n 2p "$OUT" | grep -q "^DEGRADED beta " && sed -n 3p "$OUT" | grep -q "^OK alpha "'
+  '[ "$(sed -n 1p "$OUT")" = "UNVERIFIED watcher state-file=unusable" ] && grep -q "^DEGRADED beta " <<<"$(sed -n 2p "$OUT")" && grep -q "^OK alpha " <<<"$(sed -n 3p "$OUT")"'
 
 # Without the option nothing changes, and a mistyped option is refused.
 run "alpha beta"

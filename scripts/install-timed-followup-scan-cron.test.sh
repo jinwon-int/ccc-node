@@ -47,11 +47,11 @@ deadline_count() { grep -E "# ccc-node:timed-test-deadline-scan gen=h_" "$FAKE_C
 # dry-run does not mutate the crontab
 out="$(bash "$INSTALLER" --dry-run 2>&1)"; rc=$?
 ok "dry-run exits 0" '[ "$rc" = 0 ]'
-ok "dry-run announces install" 'printf "%s" "$out" | grep -q "would install timed-followup-scan"'
+ok "dry-run announces install" 'grep -q "would install timed-followup-scan" <<<"$out"'
 ok "dry-run does not write crontab" '[ "$(marker_count)" = 0 ] && [ ! -s "$FAKE_CRON" ]'
 ok "dry-run writes no install record" '[ ! -e "$CCC_STATE_DIR/install-timed-followup-scan-cron.json" ]'
 out="$(bash "$INSTALLER" 2>&1)"; rc=$?
-ok "no flag at all is a dry-run" '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "\[dry-run\]" && [ ! -s "$FAKE_CRON" ]'
+ok "no flag at all is a dry-run" '[ "$rc" = 0 ] && grep -q "\[dry-run\]" <<<"$out" && [ ! -s "$FAKE_CRON" ]'
 
 # apply installs exactly one entry line inside one managed block (#1077)
 out="$(bash "$INSTALLER" --apply 2>&1)"; rc=$?
@@ -92,7 +92,7 @@ ok "rendered arguments parse in the scanner" '[ "$parse_rc" = 0 ]'
 . "$ROOT/scripts/lib/installer-gen-stamp.sh"
 # shellcheck disable=SC2034  # want_gen is read via eval inside ok()
 want_gen="$(ccc_installer_gen_stamp_auto "$INSTALLER")"
-ok "gen inputs include the shared cron lib" 'ccc_installer_gen_inputs "$INSTALLER" | grep -q "lib/installer-cron-common.sh$"'
+ok "gen inputs include the shared cron lib" 'grep -q "lib/installer-cron-common.sh$" <<<"$(ccc_installer_gen_inputs "$INSTALLER")"'
 ok "installed line carries gen stamp" 'grep -qE "# ccc-node:timed-followup-scan gen=h_[0-9a-f]{12}$" "$FAKE_CRON"'
 ok "gen stamp matches installer content" 'grep -qF "gen=$want_gen" "$FAKE_CRON"'
 ok "BEGIN/END block markers stay unstamped (exact-match parsed)" '! grep -qE "timed-followup-scan:(begin|end) gen=" "$FAKE_CRON"'
@@ -120,7 +120,7 @@ for bad in -1 abc 4.5 "1 2" "+3"; do
   # shellcheck disable=SC2034
   out="$(bash "$INSTALLER" --apply --include-closed-days "$bad" 2>&1)"; rc=$?
   ok "closed days '$bad' exits 2" '[ "$rc" = 2 ]'
-  ok "closed days '$bad' is named in the error" 'printf "%s" "$out" | grep -q "invalid --include-closed-days"'
+  ok "closed days '$bad' is named in the error" 'grep -q "invalid --include-closed-days" <<<"$out"'
   ok "closed days '$bad' leaves the crontab untouched" '[ "$(cat "$FAKE_CRON")" = "$before" ]'
 done
 # shellcheck disable=SC2034
@@ -138,11 +138,11 @@ before="$(cat "$FAKE_CRON")"
 # shellcheck disable=SC2034
 out="$(bash "$INSTALLER" --apply --notify loud 2>&1)"; rc=$?
 ok "unknown notify exits 2" '[ "$rc" = 2 ]'
-ok "unknown notify is named in the error" 'printf "%s" "$out" | grep -q "unknown --notify"'
+ok "unknown notify is named in the error" 'grep -q "unknown --notify" <<<"$out"'
 ok "unknown notify leaves the crontab untouched" '[ "$(cat "$FAKE_CRON")" = "$before" ]'
 # shellcheck disable=SC2034
 out="$(bash "$INSTALLER" --apply --mode expired 2>&1)"; rc=$?
-ok "--mode is not an option here (followup is fixed)" '[ "$rc" = 2 ] && printf "%s" "$out" | grep -q "unknown arg: --mode"'
+ok "--mode is not an option here (followup is fixed)" '[ "$rc" = 2 ] && grep -q "unknown arg: --mode" <<<"$out"'
 
 # install record (#1081 phase 2): every option materialized for self-update replay
 bash "$INSTALLER" --apply --schedule "5 10 * * *" --include-closed-days 60 >/dev/null 2>&1
@@ -168,7 +168,7 @@ rm -f "$CCC_STATE_DIR"/install-timed-*.json
 bash "$DEADLINE_INSTALLER" --apply >/dev/null 2>&1
 bash "$INSTALLER" --apply >/dev/null 2>&1
 ok "both lanes installed side by side" '[ "$(deadline_count)" = 1 ] && [ "$(marker_count)" = 1 ]'
-ok "deadline entry still runs expired mode" 'grep -F "# ccc-node:timed-test-deadline-scan gen=" "$FAKE_CRON" | grep -qF -- "--mode \"expired\""'
+ok "deadline entry still runs expired mode" 'grep -qF -- "--mode \"expired\"" <<<"$(grep -F "# ccc-node:timed-test-deadline-scan gen=" "$FAKE_CRON")"'
 ok "each installer keeps its own install record" '[ -f "$CCC_STATE_DIR/install-timed-test-deadline-scan-cron.json" ] && [ -f "$CCC_STATE_DIR/install-timed-followup-scan-cron.json" ]'
 # shellcheck disable=SC2034  # read via eval inside ok()
 M_FOLLOW="# ccc-node:timed-followup-scan"
@@ -211,7 +211,7 @@ out="$(bash "$INSTALLER" --apply 2>&1)"
 # shellcheck disable=SC2034
 rc=$?
 ok "corrupt managed block exits 4" '[ "$rc" = 4 ]'
-ok "corrupt managed block is reported" 'printf "%s" "$out" | grep -q "corrupt managed schedule block"'
+ok "corrupt managed block is reported" 'grep -q "corrupt managed schedule block" <<<"$out"'
 
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

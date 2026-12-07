@@ -41,7 +41,7 @@ block_count() { grep -cF "# ccc-node:timed-test-deadline-scan:begin" "$FAKE_CRON
 # dry-run does not mutate the crontab
 out="$(bash "$INSTALLER" --dry-run 2>&1)"; rc=$?
 ok "dry-run exits 0" '[ "$rc" = 0 ]'
-ok "dry-run announces install" 'printf "%s" "$out" | grep -q "would install"'
+ok "dry-run announces install" 'grep -q "would install" <<<"$out"'
 ok "dry-run does not write crontab" '[ "$(marker_count)" = 0 ]'
 
 # apply installs exactly one entry line inside one managed block (#1077)
@@ -101,16 +101,16 @@ line_before="$(grep -F "# ccc-node:timed-test-deadline-scan gen=" "$FAKE_CRON")"
 rec_before="$(cat "$CCC_STATE_DIR/install-timed-test-deadline-scan-cron.json")"
 # shellcheck disable=SC2034  # out/rc are read via eval inside ok()
 out="$(bash "$INSTALLER" --dry-run --mode relative 2>&1)"; rc=$?
-ok "relative dry-run delegates without writing" '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "delegating" && [ "$(relative_count)" = 0 ]'
+ok "relative dry-run delegates without writing" '[ "$rc" = 0 ] && grep -q "delegating" <<<"$out" && [ "$(relative_count)" = 0 ]'
 # shellcheck disable=SC2034
 out="$(bash "$INSTALLER" --apply --mode relative 2>&1)"; rc=$?
-ok "relative mode delegates and exits 0" '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "install-timed-relative-scan-cron.sh"'
-ok "relative mode installs its own entry" '[ "$(relative_count)" = 1 ] && grep -F "# ccc-node:timed-relative-scan gen=" "$FAKE_CRON" | grep -qF -- "--mode relative"'
+ok "relative mode delegates and exits 0" '[ "$rc" = 0 ] && grep -q "install-timed-relative-scan-cron.sh" <<<"$out"'
+ok "relative mode installs its own entry" '[ "$(relative_count)" = 1 ] && grep -qF -- "--mode relative" <<<"$(grep -F "# ccc-node:timed-relative-scan gen=" "$FAKE_CRON")"'
 ok "relative mode keeps the expired entry untouched" '[ "$(marker_count)" = 1 ] && [ "$(grep -F "# ccc-node:timed-test-deadline-scan gen=" "$FAKE_CRON")" = "$line_before" ]'
 ok "relative mode leaves this lane's install record alone" '[ "$(cat "$CCC_STATE_DIR/install-timed-test-deadline-scan-cron.json")" = "$rec_before" ] && [ -f "$CCC_STATE_DIR/install-timed-relative-scan-cron.json" ]'
-ok "delegation passes no schedule it was not given" 'grep -F "# ccc-node:timed-relative-scan gen=" "$FAKE_CRON" | grep -q "^25 9 \* \* \* "'
+ok "delegation passes no schedule it was not given" 'grep -q "^25 9 \* \* \* " <<<"$(grep -F "# ccc-node:timed-relative-scan gen=" "$FAKE_CRON")"'
 bash "$INSTALLER" --apply --mode relative --schedule "26 9 * * *" --notify low >/dev/null 2>&1
-ok "delegation passes explicit schedule and notify" 'grep -F "# ccc-node:timed-relative-scan gen=" "$FAKE_CRON" | grep -q "^26 9 \* \* \* .*--notify \"low\""'
+ok "delegation passes explicit schedule and notify" 'grep -q "^26 9 \* \* \* .*--notify \"low\"" <<<"$(grep -F "# ccc-node:timed-relative-scan gen=" "$FAKE_CRON")"'
 ok "re-delegating stays idempotent" '[ "$(relative_count)" = 1 ] && [ "$(marker_count)" = 1 ]'
 bash "$INSTALLER" --apply --remove --mode relative >/dev/null 2>&1
 ok "remove with --mode relative removes only the relative entry" '[ "$(relative_count)" = 0 ] && [ "$(marker_count)" = 1 ] && [ ! -f "$CCC_STATE_DIR/install-timed-relative-scan-cron.json" ]'
@@ -121,7 +121,7 @@ before="$(cat "$FAKE_CRON")"
 # shellcheck disable=SC2034  # out/rc are read via eval inside ok()
 out="$(bash "$INSTALLER" --apply --mode nonsense 2>&1)"; rc=$?
 ok "unknown mode exits 2" '[ "$rc" = 2 ]'
-ok "unknown mode is named in the error" 'printf "%s" "$out" | grep -q "unknown --mode"'
+ok "unknown mode is named in the error" 'grep -q "unknown --mode" <<<"$out"'
 ok "unknown mode leaves the crontab untouched" '[ "$(cat "$FAKE_CRON")" = "$before" ]'
 
 # --notify is selectable (off restores log-only) and lands in the rendered line
@@ -137,7 +137,7 @@ before="$(cat "$FAKE_CRON")"
 # shellcheck disable=SC2034  # out/rc are read via eval inside ok()
 out="$(bash "$INSTALLER" --apply --notify loud 2>&1)"; rc=$?
 ok "unknown notify exits 2" '[ "$rc" = 2 ]'
-ok "unknown notify is named in the error" 'printf "%s" "$out" | grep -q "unknown --notify"'
+ok "unknown notify is named in the error" 'grep -q "unknown --notify" <<<"$out"'
 ok "unknown notify leaves the crontab untouched" '[ "$(cat "$FAKE_CRON")" = "$before" ]'
 
 # install record (#1081 phase 2): replay material for self-update
@@ -181,7 +181,7 @@ out="$(bash "$INSTALLER" --apply 2>&1)"
 # shellcheck disable=SC2034  # rc is read via eval inside ok()
 rc=$?
 ok "corrupt managed block exits 4" '[ "$rc" = 4 ]'
-ok "corrupt managed block is reported" 'printf "%s" "$out" | grep -q "corrupt managed schedule block"'
+ok "corrupt managed block is reported" 'grep -q "corrupt managed schedule block" <<<"$out"'
 
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

@@ -168,7 +168,7 @@ bash "$INSTALLER" --apply --weekly >/dev/null 2>&1
 ok "--weekly adds the Monday rollup line inside the same managed block" \
   '[ "$(marker_count)" = 2 ] && grep -qF "cost-ledger-weekly.py" "$FAKE_CRON" && grep -qF "17 5 * * 1" "$FAKE_CRON"'
 ok "weekly line carries CCC_STATE_DIR and the gen stamp" \
-  'grep "cost-ledger-weekly.py" "$FAKE_CRON" | grep -qF "CCC_STATE_DIR=" && grep "cost-ledger-weekly.py" "$FAKE_CRON" | grep -qE "gen=h_[0-9a-f]{12}$"'
+  'grep -qF "CCC_STATE_DIR=" <<<"$(grep "cost-ledger-weekly.py" "$FAKE_CRON")" && grep -qE "gen=h_[0-9a-f]{12}$" <<<"$(grep "cost-ledger-weekly.py" "$FAKE_CRON")"'
 # Regression (#1264 defect class): the record argv must materialize --weekly,
 # or the first gen-drift self-update replay rebuilds the block with only the
 # daily line and the Monday rollup silently vanishes.
@@ -186,9 +186,9 @@ bash "$INSTALLER" --apply --remove >/dev/null 2>&1
 # --- daily span rollup entry (#2684 slice 3): opt-in --spans ----------------
 bash "$INSTALLER" --apply --weekly --spans >/dev/null 2>&1
 ok "--spans adds the 03:41 span rollup line inside the same managed block" \
-  '[ "$(marker_count)" = 3 ] && grep -F "spans-rollup.py" "$FAKE_CRON" | grep -qF "41 3 * * *"'
+  '[ "$(marker_count)" = 3 ] && grep -qF "41 3 * * *" <<<"$(grep -F "spans-rollup.py" "$FAKE_CRON")"'
 ok "spans line carries CCC_STATE_DIR and the gen stamp" \
-  'grep "spans-rollup.py" "$FAKE_CRON" | grep -qF "CCC_STATE_DIR=" && grep "spans-rollup.py" "$FAKE_CRON" | grep -qE "gen=h_[0-9a-f]{12}$"'
+  'grep -qF "CCC_STATE_DIR=" <<<"$(grep "spans-rollup.py" "$FAKE_CRON")" && grep -qE "gen=h_[0-9a-f]{12}$" <<<"$(grep "spans-rollup.py" "$FAKE_CRON")"'
 ok "--spans and --weekly are both materialized in the install record (#1264 class)" \
   'jq -e "(.argv | index(\"--spans\")) and (.argv | index(\"--weekly\"))" "$REC" >/dev/null 2>&1'
 bash "$INSTALLER" --apply >/dev/null 2>&1
