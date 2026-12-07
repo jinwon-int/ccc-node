@@ -196,7 +196,7 @@ ok "--dump-plan on the real repo exits 0 with no FAIL line" \
 ok "real repo: discovered suites == git ls-files *.test.sh" \
   'diff <(awk -F"\t" "\$1==\"suite\"{print \$2}" <<<"$plan_out") <(cd "$ROOT" && git ls-files "*.test.sh") >/dev/null'
 ok "real repo: every umask-rerun suite carries the marker on a header line" \
-  '[ "$(grep -c "^umask-rerun" <<<"$plan_out")" -gt 0 ] && ! awk -F"\t" "\$1==\"umask-rerun\"{print \$2}" <<<"$plan_out" | while IFS= read -r s; do grep -Fxq "# harness: umask-rerun" "$ROOT/$s" || echo "$s"; done | grep -q .'
+  '[ "$(grep -c "^umask-rerun" <<<"$plan_out")" -gt 0 ] && ! grep -q . <<<"$(awk -F"\t" "\$1==\"umask-rerun\"{print \$2}" <<<"$plan_out" | while IFS= read -r s; do grep -Fxq "# harness: umask-rerun" "$ROOT/$s" || echo "$s"; done)"'
 # shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
 TAB=$'\t'
 ok "real repo: py_compile scope excludes bridge/ and is non-empty" \
@@ -307,7 +307,7 @@ for e in "${qs_entries[@]}"; do
 done
 ok "every QUICK_SKIP_SUITES entry is a live, quick_skips-guarded invocation (no stale entry)" '[ -z "$qs_stale" ]'
 # shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
-qs_unlisted="$(grep -oE "quick_skips scripts/[^ ;]+" "$VALIDATE" | awk '{print $2}' | sort -u | while read -r s; do printf '%s\n' "${qs_entries[@]}" | grep -qxF "$s" || echo "$s"; done)"
+qs_unlisted="$(grep -oE "quick_skips scripts/[^ ;]+" "$VALIDATE" | awk '{print $2}' | sort -u | while read -r s; do grep -qxF "$s" <<<"$(printf '%s\n' "${qs_entries[@]}")" || echo "$s"; done)"
 ok "every quick_skips call names a listed suite" '[ -z "$qs_unlisted" ]'
 # shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
 bogus_phase_out="$(CCC_HARNESS_PHASE=bogus bash "$VALIDATE" 2>&1)"
@@ -416,7 +416,7 @@ ok "a .. segment in a hook reference is an error, not a silent skip" \
 # Every ERR line concerns the traversal reference (6 rejects it, 6a cannot find it
 # in the walk); the well-formed top-level and subdirectory hooks raise none.
 ok "no error is raised for the well-formed hooks in the fixture" \
-  '! grep "^ERR:" <<<"$subdir_out" | grep -Fv "../escape.sh" | grep -q .'
+  '! grep -q . <<<"$(grep "^ERR:" <<<"$subdir_out" | grep -Fv "../escape.sh")"'
 
 # Remove the subdirectory hook: it must now be reported missing by 6 AND 6a.
 rm -f "$FIX/claude/hooks/sub/dir-hook.sh"

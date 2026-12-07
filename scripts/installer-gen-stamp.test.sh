@@ -19,7 +19,7 @@ printf 'beta\n'  > "$TMP/b.sh"
 
 # Format: h_ + 12 lowercase hex.
 stamp_a="$(ccc_installer_gen_stamp "$TMP/a.sh")"
-ok "stamp format is h_<12 hex>" 'printf "%s" "$stamp_a" | grep -qE "^h_[0-9a-f]{12}$"'
+ok "stamp format is h_<12 hex>" 'grep -qE "^h_[0-9a-f]{12}$" <<<"$stamp_a"'
 
 # Deterministic for identical content.
 ok "same file => same stamp" '[ "$(ccc_installer_gen_stamp "$TMP/a.sh")" = "$stamp_a" ]'

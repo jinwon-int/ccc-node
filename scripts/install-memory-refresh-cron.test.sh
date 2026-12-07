@@ -40,7 +40,7 @@ block_count() { grep -cF "# ccc-node:memory-refresh:begin" "$FAKE_CRON" 2>/dev/n
 # dry-run does not mutate the crontab
 out="$(bash "$INSTALLER" --dry-run 2>&1)"; rc=$?
 ok "dry-run exits 0" '[ "$rc" = 0 ]'
-ok "dry-run announces install" 'printf "%s" "$out" | grep -q "would install"'
+ok "dry-run announces install" 'grep -q "would install" <<<"$out"'
 ok "dry-run does not write crontab" '[ "$(marker_count)" = 0 ]'
 
 # apply installs exactly one entry line inside one managed block (#1077)
@@ -108,7 +108,7 @@ out="$(bash "$INSTALLER" --apply 2>&1)"
 # shellcheck disable=SC2034  # rc is read via eval inside ok()
 rc=$?
 ok "corrupt managed block exits 4" '[ "$rc" = 4 ]'
-ok "corrupt managed block is reported" 'printf "%s" "$out" | grep -q "corrupt managed schedule block"'
+ok "corrupt managed block is reported" 'grep -q "corrupt managed schedule block" <<<"$out"'
 
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

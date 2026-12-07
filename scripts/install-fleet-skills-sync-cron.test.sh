@@ -39,7 +39,7 @@ block_count() { grep -cF "# ccc-node:fleet-skills-sync:begin" "$FAKE_CRON" 2>/de
 # dry-run does not mutate the crontab
 out="$(bash "$INSTALLER" --dry-run 2>&1)"; rc=$?
 ok "dry-run exits 0" '[ "$rc" = 0 ]'
-ok "dry-run announces install" 'printf "%s" "$out" | grep -q "would install"'
+ok "dry-run announces install" 'grep -q "would install" <<<"$out"'
 ok "dry-run does not write crontab" '[ "$(marker_count)" = 0 ]'
 
 # apply installs exactly one entry line inside one managed block (#1077)
@@ -81,7 +81,7 @@ ok "fired entry keeps the sync exit status" '[ "$fire_rc" = 3 ]'
 want_gen="$(ccc_installer_gen_stamp_auto "$INSTALLER")"
 ok "installed line carries gen stamp" 'grep -qE "# ccc-node:fleet-skills-sync gen=h_[0-9a-f]{12}$" "$FAKE_CRON"'
 ok "gen stamp matches installer content" 'grep -qF "gen=$want_gen" "$FAKE_CRON"'
-ok "gen inputs include the shared cron lib" 'ccc_installer_gen_inputs "$INSTALLER" | grep -q "lib/installer-cron-common.sh"'
+ok "gen inputs include the shared cron lib" 'grep -q "lib/installer-cron-common.sh" <<<"$(ccc_installer_gen_inputs "$INSTALLER")"'
 ok "BEGIN/END block markers stay unstamped" '! grep -qE "fleet-skills-sync:(begin|end) gen=" "$FAKE_CRON"'
 
 # idempotent: re-apply keeps a single line
@@ -132,7 +132,7 @@ out="$(bash "$INSTALLER" --apply 2>&1)"
 # shellcheck disable=SC2034  # rc is read via eval inside ok()
 rc=$?
 ok "corrupt managed block exits 4" '[ "$rc" = 4 ]'
-ok "corrupt managed block is reported" 'printf "%s" "$out" | grep -q "corrupt managed schedule block"'
+ok "corrupt managed block is reported" 'grep -q "corrupt managed schedule block" <<<"$out"'
 
 # --- #1705: --danso-state-dir baking, inheritance, validation, record argv ---
 
@@ -160,7 +160,7 @@ ok "default argv has no danso entry" 'jq -e ".argv == [\"--apply\",\"--schedule\
 # invalid explicit flag fails closed (exit 2, crontab untouched)
 out="$(bash "$INSTALLER" --apply --danso-state-dir relative/path 2>&1)"; rc=$?
 ok "relative --danso-state-dir exits 2" '[ "$rc" = 2 ]'
-ok "relative --danso-state-dir reported" 'printf "%s" "$out" | grep -q "invalid --danso-state-dir"'
+ok "relative --danso-state-dir reported" 'grep -q "invalid --danso-state-dir" <<<"$out"'
 ok "failed validation leaves crontab intact" '[ "$(marker_count)" = 1 ]'
 out="$(bash "$INSTALLER" --apply --danso-state-dir '/tmp/x$(pwd)' 2>&1)"; rc=$?
 ok "dollar in --danso-state-dir exits 2" '[ "$rc" = 2 ]'
@@ -171,7 +171,7 @@ out="$(CCC_DANSO_STATE_DIR='bad $path' bash "$INSTALLER" --apply 2>&1)"
 # shellcheck disable=SC2034  # rc is read via eval inside ok()
 rc=$?
 ok "invalid inherited env still exits 0" '[ "$rc" = 0 ]'
-ok "invalid inherited env warns" 'printf "%s" "$out" | grep -q "ignoring invalid inherited CCC_DANSO_STATE_DIR"'
+ok "invalid inherited env warns" 'grep -q "ignoring invalid inherited CCC_DANSO_STATE_DIR" <<<"$out"'
 ok "invalid inherited env not baked" '! grep -qF "CCC_DANSO_STATE_DIR=" "$FAKE_CRON"'
 ok "install after warning stays single line" '[ "$(marker_count)" = 1 ]'
 

@@ -335,13 +335,13 @@ chmod 600 "$repair/home/.claude/settings.json"
 out="$(run_doctor "$repair" --fix --apply 2>&1)"; rc=$?
 ok "--fix --apply repairs drift" '[ "$rc" = 0 ]'
 ok "--fix --apply leaves no settings temp file behind" \
-  '! find "$repair/home/.claude" -maxdepth 1 -name ".settings.json.*" | grep -q .'
+  '! grep -q . <<<"$(find "$repair/home/.claude" -maxdepth 1 -name ".settings.json.*")"'
 ok "--fix --apply keeps settings.json mode and valid JSON" \
   '[ "$(stat -c %a "$repair/home/.claude/settings.json")" = 600 ] && jq -e . "$repair/home/.claude/settings.json" >/dev/null'
 ok "--fix --apply restores outputStyle" 'jq -e ".outputStyle == \"ccc-report\"" "$repair/home/.claude/settings.json" >/dev/null'
 ok "--fix --apply restores statusLine" 'jq -e ".statusLine.command | contains(\"statusline.sh\")" "$repair/home/.claude/settings.json" >/dev/null'
 ok "--fix --apply restores PostCompact hook" 'jq -e ".hooks.PostCompact" "$repair/home/.claude/settings.json" >/dev/null'
-ok "--fix --apply creates backup tar" 'find "$repair/home/.claude/backups" -name "ccc-doctor-*.tar.gz" | grep -q .'
+ok "--fix --apply creates backup tar" 'grep -q . <<<"$(find "$repair/home/.claude/backups" -name "ccc-doctor-*.tar.gz")"'
 backup_count_before="$(find "$repair/home/.claude/backups" -name "ccc-doctor-*.tar.gz" | wc -l)"
 out="$(run_doctor "$repair" --fix --apply 2>&1)"; rc=$?
 backup_count_after="$(find "$repair/home/.claude/backups" -name "ccc-doctor-*.tar.gz" | wc -l)"
@@ -358,7 +358,7 @@ ok "--rollback --apply restores previous settings" '[ "$rc" = 0 ]'
 ok "--rollback --apply restores previous outputStyle drift" 'jq -e ".outputStyle == \"plain\"" "$repair/home/.claude/settings.json" >/dev/null'
 ok "--rollback --apply restores previous statusLine drift" 'jq -e ".statusLine.command == \"bad-statusline\"" "$repair/home/.claude/settings.json" >/dev/null'
 ok "--rollback --apply restores missing PostCompact" 'jq -e "has(\"hooks\") and (.hooks | has(\"PostCompact\") | not)" "$repair/home/.claude/settings.json" >/dev/null'
-ok "--rollback --apply creates pre-rollback backup" 'find "$repair/home/.claude/backups" -name "ccc-doctor-pre-rollback-*.tar.gz" | grep -q .'
+ok "--rollback --apply creates pre-rollback backup" 'grep -q . <<<"$(find "$repair/home/.claude/backups" -name "ccc-doctor-pre-rollback-*.tar.gz")"'
 
 rollback_backup_fail="$(make_fixture rollback-backup-fail standalone)"
 jq '.outputStyle="plain"' "$rollback_backup_fail/home/.claude/settings.json" > "$rollback_backup_fail/home/.claude/settings.json.tmp"
@@ -405,10 +405,10 @@ ok "file repair restores output style drift" 'cmp -s "$ROOT/claude/output-styles
 # made this test fail on any node whose checkout predates that umask (#2021).
 # The repaired file must carry exactly the mode of the tree installed from.
 ok "file repair leaves no temp file behind" \
-  '! find "$files/home/.claude/hooks" "$files/home/.claude/output-styles" -name ".*.tmp" | grep -q .'
+  '! grep -q . <<<"$(find "$files/home/.claude/hooks" "$files/home/.claude/output-styles" -name ".*.tmp")"'
 ok "file repair keeps the repo hook mode" \
   '[ "$(stat -c %a "$files/home/.claude/hooks/statusline.sh")" = "$(stat -c %a "$files/repo/claude/hooks/statusline.sh")" ]'
-ok "file repair creates scoped backup tar" 'find "$files/home/.claude/backups" -name "ccc-doctor-files-*.tar.gz" | grep -q .'
+ok "file repair creates scoped backup tar" 'grep -q . <<<"$(find "$files/home/.claude/backups" -name "ccc-doctor-files-*.tar.gz")"'
 # shellcheck disable=SC2034  # backup_count_before is read via eval inside ok()
 backup_count_before="$(find "$files/home/.claude/backups" -name "ccc-doctor-files-*.tar.gz" | wc -l)"
 out="$(run_doctor "$files" --fix --apply --scope=files 2>&1)"; rc=$?
@@ -1402,7 +1402,7 @@ ok "a drifted managed skill is caught" \
 ok "drifted managed files are told to run setup.sh, not doctor --fix" \
   'grep -q "skills/demo/SKILL.md" <<<"$out" && grep -qE "skills/demo/SKILL.md.*setup\.sh" <<<"$out"'
 ok "doctor --fix does not claim it can repair managed trees" \
-  '! run_doctor "$mt" --fix --scope=files | grep -q "skills/demo"'
+  '! grep -q "skills/demo" <<<"$(run_doctor "$mt" --fix --scope=files)"'
 
 rm -f "$mt/home/.claude/commands/demo.md"
 out="$(run_doctor "$mt")"

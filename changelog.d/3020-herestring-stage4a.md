@@ -1,0 +1,1 @@
+- Tests: the 18 `scripts/*.test.sh` suites that do not source test-stub no longer pipe into `grep -q` under `pipefail` (SIGPIPE race, #3018); each check reads its input as a here-string (`grep -q PAT <<<"$var"` / `<<<"$(cmd)"`). PASS counts unchanged per suite; the ratchet baseline drops from 30 files/110 lines to 12 files/43 lines (#3020 stage 4a).

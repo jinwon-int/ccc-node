@@ -87,7 +87,7 @@ CCC_DNS_WATCH_THRESHOLD=0 bash "$WATCH" >/dev/null 2>&1
 # shellcheck disable=SC2034  # rc is read via eval inside ok()
 rc=$?
 ok "threshold 0 is rejected" '[ "$rc" = 2 ]'
-ok "--help prints the header" 'bash "$WATCH" --help | grep -q "sysdns-broken"'
+ok "--help prints the header" 'grep -q "sysdns-broken" <<<"$(bash "$WATCH" --help)"'
 
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

@@ -90,7 +90,7 @@ ok "no bridge: running=false, restartCmd null, candidates scanned" \
    '[ "$(printf "%s" "$OUT" | jq -r ".running,.restartCmd,(.candidates|length)" | paste -sd, -)" = "false,null,2" ]'
 run "$PS_NONE"
 ok "no bridge (human): says no running bridge and lists candidates" \
-   'printf "%s" "$OUT" | grep -q "no running bridge" && printf "%s" "$OUT" | grep -q "checkout=$CO_B"'
+   'grep -q "no running bridge" <<<"$OUT" && grep -q "checkout=$CO_B" <<<"$OUT"'
 
 # ── multiple bridges → exit 4, each reported ─────────────────────────────────
 run "$PS_TWO" --json

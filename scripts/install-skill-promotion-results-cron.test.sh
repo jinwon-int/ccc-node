@@ -71,7 +71,7 @@ ok "dry-run bakes the fleet identity and claude dir" \
 ok "dry-run sources the promotion env file first, guarded owner-only" \
   'grep -qF "P=\"$TMP/promotion.env\"; if [ -f \"\$P\" ] && [ ! -L \"\$P\" ] && [ -O \"\$P\" ]" "$OUT" && grep -qF "perm /077" "$OUT"'
 ok "dry-run sources the edge env after the promotion env" \
-  'grep -oE "P=\"[^\"]+\".*E=\"[^\"]+\"" "$OUT" | grep -qF "promotion.env" && grep -qF "E=\"$TMP/edge.env\"; if [ -f \"\$E\" ]; then set -a; . \"\$E\"" "$OUT"'
+  'grep -qF "promotion.env" <<<"$(grep -oE "P=\"[^\"]+\".*E=\"[^\"]+\"" "$OUT")" && grep -qF "E=\"$TMP/edge.env\"; if [ -f \"\$E\" ]; then set -a; . \"\$E\"" "$OUT"'
 ok "dry-run logs to the results cron log" 'grep -qF ">> \"$CCC_STATE_DIR/skill-promotion.results.cron.log\" 2>&1" "$OUT"'
 ok "dry-run reports the publisher flag and legacy state" \
   'grep -q "publisher: false; legacy_results_cron: absent" "$OUT"'
@@ -113,7 +113,7 @@ ok "apply reports placement" 'grep -q "placement: appended with its own CRON_TZ=
 want_gen="$(ccc_installer_gen_stamp_auto "$SC")"
 ok "installed line carries gen stamp" 'grep -qE "# ccc-node:skill-promotion-results gen=h_[0-9a-f]{12}$" "$CRON_STORE"'
 ok "gen stamp matches installer content" 'grep -qF "gen=$want_gen" "$CRON_STORE"'
-ok "gen inputs include the shared cron lib" 'ccc_installer_gen_inputs "$SC" | grep -q "lib/installer-cron-common.sh"'
+ok "gen inputs include the shared cron lib" 'grep -q "lib/installer-cron-common.sh" <<<"$(ccc_installer_gen_inputs "$SC")"'
 ok "BEGIN/END block markers stay unstamped" '! grep -qE "skill-promotion-results:(begin|end) gen=" "$CRON_STORE"'
 
 # ---- install record (#1081 phase 2) ----------------------------------------
@@ -188,7 +188,7 @@ run bash "$SC" --status
 ok "status reports legacy_results_cron: present" 'grep -q "legacy_results_cron: present" "$OUT"'
 run bash "$SC" --migrate-legacy
 ok "dry-run --migrate-legacy previews the legacy line gone" \
-  '! grep -qF "run-results.py" "$OUT" || ! sed -n "/resulting crontab:/,\$p" "$OUT" | grep -qF "run-results.py"'
+  '! grep -qF "run-results.py" "$OUT" || ! grep -qF "run-results.py" <<<"$(sed -n "/resulting crontab:/,\$p" "$OUT")"'
 ok "dry-run --migrate-legacy writes nothing" 'cmp -s "$CRON_STORE" "$TMP/crontab.before-legacy"'
 run bash "$SC" --apply --migrate-legacy
 okc "$RC" 0 "--apply --migrate-legacy exits 0"
