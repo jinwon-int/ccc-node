@@ -370,7 +370,7 @@ assert (
 PY
 rc=$?
 ok "parent-drift rollback never unlinks a raced support leaf" \
-  '[ "$rc" = 0 ] && grep -q "external support writer wins" "$SKILLS/write-race/references/new.md" && ! find "$SKILLS/write-race/references" -name ".ccc-skill-proposal.*" | grep -q .'
+  '[ "$rc" = 0 ] && grep -q "external support writer wins" "$SKILLS/write-race/references/new.md" && ! grep -q . <<<"$(find "$SKILLS/write-race/references" -name ".ccc-skill-proposal.*")"'
 
 # Adopted user skills are incrementally writable only with explicit owner
 # approval; unattended mutation is refused because whole-skill rollback is

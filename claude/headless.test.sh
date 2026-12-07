@@ -26,9 +26,9 @@ err="$(CCC_CLAUDE_BIN="$FAKE_FAIL" bash "$RUNNER" 'probe' 2>&1 >/dev/null)"
 # shellcheck disable=SC2034 # consumed through eval in ok()
 rc=$?
 ok "failed run mirrors the claude exit code" '[ "$rc" = 1 ]'
-ok "failed run names the binary and exit code" 'printf "%s" "$err" | grep -q "exited 1"'
-ok "failed run surfaces the stdout error body" 'printf "%s" "$err" | grep -q "OAuth token expired"'
-ok "failed run labels the stdout capture" 'printf "%s" "$err" | grep -q "ccc-headless: stdout (first"'
+ok "failed run names the binary and exit code" 'grep -q "exited 1" <<<"$err"'
+ok "failed run surfaces the stdout error body" 'grep -q "OAuth token expired" <<<"$err"'
+ok "failed run labels the stdout capture" 'grep -q "ccc-headless: stdout (first" <<<"$err"'
 ok "failed run keeps the error body off stdout" '[ -z "$(CCC_CLAUDE_BIN="$FAKE_FAIL" bash "$RUNNER" "probe" 2>/dev/null)" ]'
 
 # 캡 적용: 큰 stdout 은 잘려야 한다(스풀/런히스토리 범람 방지).
@@ -52,18 +52,18 @@ errbig="$(CCC_HEADLESS_FAIL_STDOUT_BYTES=64 CCC_CLAUDE_BIN="$FAKE_BIG" bash "$RU
 bigbody="$(printf '%s' "$errbig" | sed -n '/^ccc-headless: stdout (first/,$p' | tail -n +2)"
 ok "stdout capture honours the byte cap" '[ "${#bigbody}" = 64 ]'
 ok "stdout capture body is exactly the payload head" '[ "$bigbody" = "$(head -c 64 /dev/zero | tr "\0" "Z")" ]'
-ok "stdout capture reports the full size" 'printf "%s" "$errbig" | grep -q "of 5000B"'
+ok "stdout capture reports the full size" 'grep -q "of 5000B" <<<"$errbig"'
 
 # 0 은 캡처를 끈다 — 민감 출력이 우려되는 호출자용 탈출구.
 # shellcheck disable=SC2034 # consumed through eval in ok()
 erroff="$(CCC_HEADLESS_FAIL_STDOUT_BYTES=0 CCC_CLAUDE_BIN="$FAKE_FAIL" bash "$RUNNER" 'probe' 2>&1 >/dev/null)"
-ok "zero cap disables the stdout capture" '! printf "%s" "$erroff" | grep -q "OAuth token expired"'
-ok "zero cap still reports the failure" 'printf "%s" "$erroff" | grep -q "exited 1"'
+ok "zero cap disables the stdout capture" '! grep -q "OAuth token expired" <<<"$erroff"'
+ok "zero cap still reports the failure" 'grep -q "exited 1" <<<"$erroff"'
 
 # 비정상 캡 값은 기본값으로 안전하게 되돌아간다.
 # shellcheck disable=SC2034 # consumed through eval in ok()
 errbad="$(CCC_HEADLESS_FAIL_STDOUT_BYTES=abc CCC_CLAUDE_BIN="$FAKE_FAIL" bash "$RUNNER" 'probe' 2>&1 >/dev/null)"
-ok "invalid cap falls back to the default" 'printf "%s" "$errbad" | grep -q "OAuth token expired"'
+ok "invalid cap falls back to the default" 'grep -q "OAuth token expired" <<<"$errbad"'
 
 # stderr 보존은 기존 계약이다 — 함께 지킨다.
 FAKE_ERR="$TMP/claude-stderr"
@@ -77,8 +77,8 @@ chmod +x "$FAKE_ERR"
 err3="$(CCC_CLAUDE_BIN="$FAKE_ERR" bash "$RUNNER" 'probe' 2>&1 >/dev/null)"
 # shellcheck disable=SC2034 # consumed through eval in ok()
 rc3=$?
-ok "stderr is still preserved" 'printf "%s" "$err3" | grep -q "boom on stderr"'
-ok "empty stdout is reported as such" 'printf "%s" "$err3" | grep -q "stdout was empty"'
+ok "stderr is still preserved" 'grep -q "boom on stderr" <<<"$err3"'
+ok "empty stdout is reported as such" 'grep -q "stdout was empty" <<<"$err3"'
 ok "non-one exit codes are mirrored" '[ "$rc3" = 3 ]'
 
 # 성공 경로는 바뀌지 않는다.

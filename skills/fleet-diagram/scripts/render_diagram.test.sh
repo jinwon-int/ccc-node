@@ -49,7 +49,7 @@ ok "dag draws one arrowed line per edge (3)" '[ "$(grep -c "marker-end" "$TMP/ou
 out="$(python3 "$R" --spec "$TMP/dag.json" --out "$TMP/out/dag.png")"; rc=$?
 if [ "$has_pil" = 1 ]; then
   ok "png + svg produced with --out <file.png> (Pillow present)" '[ "$rc" = 0 ] && [ -s "$TMP/out/dag.png" ] && printf "%s" "$out" | jq -e ".png == true and (.files[0]|endswith(\".png\"))" >/dev/null'
-  ok "png is a real PNG" 'head -c 8 "$TMP/out/dag.png" | od -An -c | tr -d " " | grep -q "211PNG"'
+  ok "png is a real PNG" 'grep -q "211PNG" <<<"$(head -c 8 "$TMP/out/dag.png" | od -An -c | tr -d " ")"'
 else
   ok "without Pillow the default format still succeeds with svg only and a reason" '[ "$rc" = 0 ] && printf "%s" "$out" | jq -e ".png == false and (.reason|length>0)" >/dev/null'
   python3 "$R" --spec "$TMP/dag.json" --out "$TMP/out" --format png >/dev/null; rc=$?

@@ -108,14 +108,14 @@ out="$(printf 'short' | python3 "$MOD" clip --max-bytes 100)"
 ok "clip passes an under-budget window through unchanged" '[ "$out" = "short" ]'
 printf '한%.0s' $(seq 1 100) | python3 "$MOD" clip --max-bytes 31 > "$TMP/clip"
 ok "clip keeps whole UTF-8 characters within the byte budget" \
-  'python3 -c "import sys; open(sys.argv[1], \"rb\").read().decode(\"utf-8\")" "$TMP/clip" && [ "$(tail -n 1 "$TMP/clip" | tr -d "\n" | wc -c)" -le 31 ] && head -n 1 "$TMP/clip" | grep -qx "…(+90 chars — render truncation)"'
+  'python3 -c "import sys; open(sys.argv[1], \"rb\").read().decode(\"utf-8\")" "$TMP/clip" && [ "$(tail -n 1 "$TMP/clip" | tr -d "\n" | wc -c)" -le 31 ] && grep -qx "…(+90 chars — render truncation)" <<<"$(head -n 1 "$TMP/clip")"'
 # shellcheck disable=SC2034  # read via eval inside ok()
 out="$(printf '%s\nabcdefghij' '…(+7 chars — render truncation)' | python3 "$MOD" clip --max-bytes 4)"
 ok "clip merges an earlier window marker instead of stacking a second one" \
   '[ "$out" = "$(printf "…(+13 chars — render truncation)\nghij")" ] && [ "$(grep -c "render truncation" <<<"$out")" = 1 ]'
 render --format claude --obs-trunc omit --args-trunc 400 --max-lines 2 "$FIX/claude.jsonl" > "$TMP/tail2"
 ok "render --max-lines marks the dropped head of the session" \
-  'head -n 1 "$TMP/tail2" | grep -q "^…(+[0-9]* chars — render truncation)$" && [ "$(wc -l < "$TMP/tail2" | tr -d " ")" = 3 ]'
+  'grep -q "^…(+[0-9]* chars — render truncation)$" <<<"$(head -n 1 "$TMP/tail2")" && [ "$(wc -l < "$TMP/tail2" | tr -d " ")" = 3 ]'
 
 # ---- adapters: provider specifics ------------------------------------------------
 cat > "$TMP/headless.jsonl" <<'EOF'

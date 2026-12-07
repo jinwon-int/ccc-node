@@ -41,7 +41,7 @@ printf 'OPEN CLEAN abc123abc123 -\n' > "$STUB_DIR/prview.1"
 printf 'MERGED UNKNOWN abc123abc123 deadbeefdead\n' > "$STUB_DIR/prview.last"
 printf 'AWAITING_CHECKS 1\n' > "$STUB_DIR/queue.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 0 --timeout 60)"; rc=$?
-ok "merged → exit 0 with the merge sha" '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "merged pr=7 merge=deadbeefdead"'
+ok "merged → exit 0 with the merge sha" '[ "$rc" = 0 ] && grep -q "merged pr=7 merge=deadbeefdead" <<<"$out"'
 ok "the queued transition was reported once" '[ "$(printf "%s\n" "$out" | grep -c "queued pr=7 entry=AWAITING_CHECKS 1")" = 1 ]'
 
 # 2. evicted: entry disappears while the PR stays OPEN; failed group run + jobs are named
@@ -52,7 +52,7 @@ printf 'AWAITING_CHECKS 1\n' > "$STUB_DIR/queue.1"
 printf '36990888999 harness-ci failure\n' > "$STUB_DIR/runs.last"
 printf '110786586317 validate-harness-shard (4)\n110788510595 validate-harness\n' > "$STUB_DIR/jobs.last"
 out="$(bash "$W" --repo o/r --pr 2113 --interval 0 --timeout 60)"; rc=$?
-ok "eviction → exit 10 naming the failed run and jobs" '[ "$rc" = 10 ] && printf "%s" "$out" | grep -q "evicted pr=2113" && printf "%s" "$out" | grep -q "run=36990888999 harness-ci=failure jobs=\[110786586317 validate-harness-shard (4);110788510595 validate-harness\]"'
+ok "eviction → exit 10 naming the failed run and jobs" '[ "$rc" = 10 ] && grep -q "evicted pr=2113" <<<"$out" && grep -q "run=36990888999 harness-ci=failure jobs=\[110786586317 validate-harness-shard (4);110788510595 validate-harness\]" <<<"$out"'
 
 # 2b. race (#2208): the queue squash-lands between the PR read (OPEN) and the
 #     queue read (empty). The settle re-read sees MERGED → merged, never evicted.
@@ -63,7 +63,7 @@ printf 'MERGED UNKNOWN abc123abc123 99d2c8946b00\n' > "$STUB_DIR/prview.last"
 printf 'QUEUED 1\n' > "$STUB_DIR/queue.1"
 : > "$STUB_DIR/queue.last"
 out="$(bash "$W" --repo o/r --pr 154 --interval 0 --timeout 60)"; rc=$?
-ok "merged between PR read and queue read → exit 0 merged, not evicted" '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "merged pr=154 merge=99d2c8946b00" && ! printf "%s" "$out" | grep -q evicted'
+ok "merged between PR read and queue read → exit 0 merged, not evicted" '[ "$rc" = 0 ] && grep -q "merged pr=154 merge=99d2c8946b00" <<<"$out" && ! grep -q evicted <<<"$out"'
 
 # 2c. same race on the very first poll → merged, not not-enqueued
 reset_stub
@@ -71,7 +71,7 @@ printf 'OPEN CLEAN abc123abc123 -\n' > "$STUB_DIR/prview.1"
 printf 'MERGED UNKNOWN abc123abc123 deadbeefdead\n' > "$STUB_DIR/prview.last"
 : > "$STUB_DIR/queue.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 0)"; rc=$?
-ok "merged before the first queue read → exit 0, not exit 12" '[ "$rc" = 0 ] && printf "%s" "$out" | grep -q "merged pr=7"'
+ok "merged before the first queue read → exit 0, not exit 12" '[ "$rc" = 0 ] && grep -q "merged pr=7" <<<"$out"'
 
 # 2d. a transient empty queue answer while still queued → keep watching
 reset_stub
@@ -83,7 +83,7 @@ printf 'QUEUED 1\n' > "$STUB_DIR/queue.1"
 : > "$STUB_DIR/queue.2"
 printf 'AWAITING_CHECKS 1\n' > "$STUB_DIR/queue.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 0 --timeout 60)"; rc=$?
-ok "entry missing once then back → not evicted, ends merged" '[ "$rc" = 0 ] && ! printf "%s" "$out" | grep -q evicted'
+ok "entry missing once then back → not evicted, ends merged" '[ "$rc" = 0 ] && ! grep -q evicted <<<"$out"'
 
 # 2e. eviction is still reported after the settle window, and only then
 reset_stub
@@ -105,21 +105,21 @@ ok "--settle-tries 0 → immediate evicted" '[ "$rc" = 10 ] && [ "$(cat "$STUB_D
 reset_stub
 printf 'CLOSED UNKNOWN abc123abc123 -\n' > "$STUB_DIR/prview.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 0)"; rc=$?
-ok "closed unmerged → exit 11" '[ "$rc" = 11 ] && printf "%s" "$out" | grep -q "closed pr=7"'
+ok "closed unmerged → exit 11" '[ "$rc" = 11 ] && grep -q "closed pr=7" <<<"$out"'
 
 # 4. never enqueued: no entry on the first poll
 reset_stub
 printf 'OPEN BLOCKED abc123abc123 -\n' > "$STUB_DIR/prview.last"
 : > "$STUB_DIR/queue.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 0)"; rc=$?
-ok "no entry on the first poll → exit 12 (not-enqueued), never 'evicted'" '[ "$rc" = 12 ] && printf "%s" "$out" | grep -q "not-enqueued" && ! printf "%s" "$out" | grep -q evicted'
+ok "no entry on the first poll → exit 12 (not-enqueued), never 'evicted'" '[ "$rc" = 12 ] && grep -q "not-enqueued" <<<"$out" && ! grep -q evicted <<<"$out"'
 
 # 5. timeout while queued
 reset_stub
 printf 'OPEN CLEAN abc123abc123 -\n' > "$STUB_DIR/prview.last"
 printf 'QUEUED 2\n' > "$STUB_DIR/queue.last"
 out="$(bash "$W" --repo o/r --pr 7 --interval 1 --timeout 1)"; rc=$?
-ok "timeout → exit 20 with the last entry" '[ "$rc" = 20 ] && printf "%s" "$out" | grep -q "timeout pr=7 entry=QUEUED 2"'
+ok "timeout → exit 20 with the last entry" '[ "$rc" = 20 ] && grep -q "timeout pr=7 entry=QUEUED 2" <<<"$out"'
 
 # 6. JSON verdict
 reset_stub

@@ -4,15 +4,3 @@
 # pipes into grep -q (SIGPIPE race, #3018). Ratchet: new files and higher
 # counts fail CI; lower counts fail until this file is regenerated, so
 # progress is locked in. Never hand-edit.
-9 claude/headless.test.sh
-2 claude/hooks/ccc-context-stats.test.sh
-1 claude/hooks/distill/local-facts.test.sh
-1 claude/hooks/distill/wiki-queue.test.sh
-9 claude/hooks/lib/fleet_alerts.test.sh
-2 claude/hooks/lib/trajectory_render.test.sh
-4 claude/hooks/observability.test.sh
-4 claude/hooks/skill-review/autoinstall.test.sh
-1 claude/hooks/skill-review/codex-autoinstall.test.sh
-1 claude/hooks/skill-review/ownership-incremental.test.sh
-1 skills/fleet-diagram/scripts/render_diagram.test.sh
-8 skills/gh-pr-flow/merge-queue-watch.test.sh

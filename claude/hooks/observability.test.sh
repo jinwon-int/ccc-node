@@ -55,7 +55,7 @@ printf '{"message":"approve %s now"}\n' "$fake_github_token" \
 ok "push spool writes when opt-in"  'ls "$TMP/spool"/*.json >/dev/null 2>&1'
 ok "push spool is body-free" \
   '! grep -Fq "$fake_github_token" "$TMP/spool"/*.json && jq -e ".text == \"Claude notification requires operator attention.\"" "$TMP/spool"/*.json >/dev/null'
-ok "push spool carries node label"  'cat "$TMP/spool"/*.json | grep -q "testnode"'
+ok "push spool carries node label"  'grep -q "testnode" <<<"$(cat "$TMP/spool"/*.json)"'
 spool_count="$(find "$TMP/spool" -maxdepth 1 -type f -name '*.json' | wc -l | tr -d '[:space:]')"
 audit_count_before_retry="$(wc -l < "$CCC_AUDIT_LOG" | tr -d '[:space:]')"
 approval_count_before_retry="$(wc -l < "$CCC_APPROVAL_LOG" | tr -d '[:space:]')"
@@ -96,10 +96,10 @@ ok "SessionEnd keeps only the newest N snapshots" \
 exp_ref="$(printf 'ccc-lifecycle:%s' "sShape" | sha256sum | cut -c1-16)"
 echo '{"session_id":"sShape","tool_name":"Bash","tool_input":{"command":"pytest -q"}}' | bash "$HERE/audit.sh"
 ok "#2960: Bash record is byte-exact (keys, order, compact)" \
-  "tail -n 1 \"\$CCC_AUDIT_LOG\" | sed -E 's/\"ts\":\"[0-9TZ:-]{20}\"/TS/' | grep -qx '{TS,\"tool\":\"Bash\",\"session_ref\":\"$exp_ref\",\"target_shape\":\"command\",\"verification\":true}'"
+  "grep -qx '{TS,\"tool\":\"Bash\",\"session_ref\":\"$exp_ref\",\"target_shape\":\"command\",\"verification\":true}' <<<\"\$(tail -n 1 \"\$CCC_AUDIT_LOG\" | sed -E 's/\"ts\":\"[0-9TZ:-]{20}\"/TS/')\""
 echo '{"tool_name":"Edit","tool_input":{"file_path":"/x/b.py"}}' | bash "$HERE/audit.sh"
 ok "#2960: Edit record without a session is byte-exact" \
-  "tail -n 1 \"\$CCC_AUDIT_LOG\" | sed -E 's/\"ts\":\"[0-9TZ:-]{20}\"/TS/' | grep -qx '{TS,\"tool\":\"Edit\",\"target_shape\":\"file\",\"file_change\":true}'"
+  "grep -qx '{TS,\"tool\":\"Edit\",\"target_shape\":\"file\",\"file_change\":true}' <<<\"\$(tail -n 1 \"\$CCC_AUDIT_LOG\" | sed -E 's/\"ts\":\"[0-9TZ:-]{20}\"/TS/')\""
 ok "#2960: ts is UTC now (within 5 s of date -u)" \
   'd=$(( $(date -u +%s) - $(date -u -d "$(tail -n 1 "$CCC_AUDIT_LOG" | jq -r .ts)" +%s) )); [ "$d" -ge 0 ] && [ "$d" -le 5 ]'
 ok "#2960: every audit line is valid JSON" 'jq -e . "$CCC_AUDIT_LOG" >/dev/null'
@@ -180,7 +180,7 @@ approval_count="$(wc -l < "$CCC_APPROVAL_LOG" | tr -d '[:space:]')"
 printf '{"message":"digest unavailable"}' \
   | PATH="$TMP/fail-digest:$PATH" bash "$HERE/notify.sh" Notification
 ok "notification writes approval marker when digest is unavailable" \
-  '[ "$(wc -l < "$CCC_APPROVAL_LOG" | tr -d "[:space:]")" = $((approval_count + 1)) ] && tail -1 "$CCC_APPROVAL_LOG" | grep -q "attention-needed"'
+  '[ "$(wc -l < "$CCC_APPROVAL_LOG" | tr -d "[:space:]")" = $((approval_count + 1)) ] && grep -q "attention-needed" <<<"$(tail -1 "$CCC_APPROVAL_LOG")"'
 ok "digest fallback approval remains body-free" \
   '! grep -Fq "digest unavailable" "$CCC_APPROVAL_LOG"'
 

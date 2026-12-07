@@ -230,7 +230,7 @@
       "name": "fleet-diagram",
       "source": "skills/fleet-diagram",
       "status": "active",
-      "tree_sha256": "3fcaaa554fe47a7c2f77cd52a6907a407a930826eb94d8e976106a68b4d7835e"
+      "tree_sha256": "4ff699efb86b20d1db0f8620145a8e9d64e2b61e987bd9e6d4de1f6d2443ca6c"
     },
     {
       "audience": "shared",
@@ -285,7 +285,7 @@
       "name": "gh-pr-flow",
       "source": "skills/gh-pr-flow",
       "status": "active",
-      "tree_sha256": "68f0d29c24e9bd62451245e9529883b00eb541fad853e6572fe8f75e2e45c9ab"
+      "tree_sha256": "1823eca7921eefea24b111e56b51bf1b24a84c80255624dab7ac327930f40e56"
     },
     {
       "audience": "claude",
