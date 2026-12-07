@@ -1347,8 +1347,9 @@ class ProjectChatHandler(
             getattr(config, "bot_data_dir", None),
             getattr(config, "task_ledger_path", None),
         )
-        self._task_ledger_cache = TaskLedger(path) if path else False
-        return self._task_ledger_cache or None
+        ledger = TaskLedger(path) if path else None
+        self._task_ledger_cache = ledger or False  # False sentinel = resolved to unavailable
+        return ledger
 
     async def _run_ledger_write(
         self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any
@@ -1381,9 +1382,10 @@ class ProjectChatHandler(
         if not led:
             return None
         try:
-            return await self._run_ledger_write(
+            request_id: str | None = await self._run_ledger_write(
                 led.create, user_id, chat_id, initial_state=initial_state
             )
+            return request_id
         except Exception as exc:
             logger.warning("Task ledger create failed: %s", type(exc).__name__)
             return None

@@ -175,7 +175,8 @@ class TelegramBot(
         return storage_key(scope, user_id, chat_id)
 
     def _task_resume_generation(self, session_key: Any) -> int:
-        return getattr(self, "_task_resume_generations", {}).get(session_key, 0)
+        generations: Dict[Any, int] = getattr(self, "_task_resume_generations", {})
+        return generations.get(session_key, 0)
 
     def _bump_task_resume_generation(self, session_key: Any) -> int:
         generations = getattr(self, "_task_resume_generations", None)
@@ -282,7 +283,8 @@ class TelegramBot(
         )
         align = getattr(self._session_manager, "align_active_provider", None)
         if callable(align):
-            return await cast(Any, align)(session_key)
+            aligned: tuple[Dict[str, Any], bool] = await cast(Any, align)(session_key)
+            return aligned
         await self._session_manager.patch_session(
             session_key,
             updates={
@@ -382,7 +384,8 @@ class TelegramBot(
     async def _session_provider(self, session_key: Any) -> str:
         get_provider = getattr(self._session_manager, "get_session_provider", None)
         if callable(get_provider):
-            return await get_provider(session_key)
+            provider: str = await get_provider(session_key)
+            return provider
         session = await self._session_manager.get_session(session_key)
         return str(session.get("provider", "claude")).strip().lower()
 
@@ -469,7 +472,7 @@ class TelegramBot(
         on disk (opt-out: CCC_RESUME_PERSISTED_SESSIONS=false). A persisted id
         without a transcript is still ignored (stale/foreign session data).
         """
-        session_id = session.get("session_id")
+        session_id: Optional[str] = session.get("session_id")
         if not session_id:
             return None
         if session.get("provider", "claude") != self._active_provider():
@@ -494,7 +497,8 @@ class TelegramBot(
 
     def _sdk_conversations_dir(self) -> Path:
         """Return the SDK history directory owned by the injected handler."""
-        return self._project_chat.conversations_dir
+        conversations_dir: Path = self._project_chat.conversations_dir
+        return conversations_dir
 
     # Thin delegators — composition lives in core/turn_notices.py (#896 slice;
     # kept as methods so call sites and existing tests are unchanged).
@@ -503,7 +507,7 @@ class TelegramBot(
 
     @staticmethod
     def _message_timestamp_utc(message: Message) -> datetime:
-        message_date = getattr(message, "date", None)
+        message_date: Optional[datetime] = getattr(message, "date", None)
         if message_date is None:
             return datetime.now(timezone.utc)
         if message_date.tzinfo is None:

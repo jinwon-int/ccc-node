@@ -233,7 +233,7 @@ class StreamingMessageHandler:
     def should_update(self, draft: DraftState, new_char_count: int) -> bool:
         """Check if draft should be updated based on thresholds"""
         time_elapsed = time.time() - draft.last_update_time
-        return new_char_count >= self.min_chars or time_elapsed >= self.min_interval
+        return bool(new_char_count >= self.min_chars or time_elapsed >= self.min_interval)
 
     async def _finalize_with_entities(
         self, draft: DraftState, chunks: List[tg_entities.EntityChunk]

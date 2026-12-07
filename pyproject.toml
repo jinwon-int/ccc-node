@@ -82,7 +82,8 @@ files = [
 # (mypy otherwise skips it with only an annotation-unchecked note).
 # disallow_incomplete_defs is implied by disallow_untyped_defs today; it keeps
 # partial signatures rejected if that flag is ever relaxed for a submodule.
-# warn_return_any is on for core.* with its own ratchet baseline below.
+# warn_return_any is on for core.* with no exemptions (#2959; its ratchet
+# baseline emptied with #3004 batch D5b).
 [[tool.mypy.overrides]]
 module = ["telegram_bot.core.*"]
 disallow_untyped_defs = true
@@ -90,80 +91,24 @@ check_untyped_defs = true
 disallow_incomplete_defs = true
 warn_return_any = true
 
-# #2959 stage 3, part 2: warn_return_any ratchet baseline. These modules still
-# return Any from a typed function (22 modules once #3004 made mypy see the
-# telegram_bot package; 45 before, most of them import artifacts). Remove a
-# module once it is clean, and never add one: a new or already-clean core
-# module is enforced.
-[[tool.mypy.overrides]]
-module = [
-  "telegram_bot.core.bot",
-  "telegram_bot.core.bot_approvals",
-  "telegram_bot.core.bot_commands",
-  "telegram_bot.core.bot_danso_recovery",
-  "telegram_bot.core.bot_followup_queue",
-  "telegram_bot.core.bot_lifecycle",
-  "telegram_bot.core.bot_voice",
-  "telegram_bot.core.continuation",
-  "telegram_bot.core.danso_runtime",
-  "telegram_bot.core.external_wait",
-  "telegram_bot.core.grok_protocol",
-  "telegram_bot.core.hande.bot",
-  "telegram_bot.core.matrix.bot",
-  "telegram_bot.core.matrix.transport",
-  "telegram_bot.core.memory_distill",
-  "telegram_bot.core.piri_rpc",
-  "telegram_bot.core.project_chat",
-  "telegram_bot.core.project_chat_history",
-  "telegram_bot.core.skill_advice",
-  "telegram_bot.core.streaming",
-  "telegram_bot.core.telegram_rich_text",
-  "telegram_bot.core.tool_policy",
-]
-warn_return_any = false
-
 # #3004: mypy reads the source as the telegram_bot package (mypy_path above),
 # so cross-module types are no longer silently Any. The errors that surfaced
 # (239 at a3dcf97e: 238 here in 30 modules, plus bot_approvals' one
-# no-any-return in the list above; 124 in 29 after batch D1 cleared
+# no-any-return in the former warn_return_any baseline; 124 in 29 after batch D1 cleared
 # danso_worker, 119 in 28 after D2 cleared bot_voice, 81 in 18 after D3
 # cleared the no-redef fallback imports, 72 in 18 after D4a declared the
 # port members the mixins call, 49 in 17 after D4b aligned the mixin
 # declarations with the real methods, 34 in 15 after D5a cleared
-# bot_commands and bot_delivery, 24 in 11 after D5c cleared the tests) are a
-# ratchet baseline:
+# bot_commands and bot_delivery, 24 in 11 after D5c cleared the tests, 6 in 2
+# after D5b settled the Optional values) are a ratchet baseline:
 # each module disables
 # only the error codes it currently raises, every other check stays on. Drop
 # a code (or a module) once it is clean; never add one.
 [[tool.mypy.overrides]]
 module = [
-  "telegram_bot.core.bot_lifecycle",  # 1
-  "telegram_bot.core.danso_memory",  # 1
-  "telegram_bot.core.danso_runtime",  # 4
-  "telegram_bot.core.external_wait_monitor",  # 5
-  "telegram_bot.core.hande.bot",  # 1
-  "telegram_bot.core.project_chat_turn_state",  # 1
-  "telegram_bot.core.webhook_nudge",  # 1
-]
-disable_error_code = ["arg-type"]
-
-[[tool.mypy.overrides]]
-module = [
   "telegram_bot.core.matrix.bot",  # 5
 ]
 disable_error_code = ["arg-type", "call-arg", "misc"]
-
-[[tool.mypy.overrides]]
-module = [
-  "telegram_bot.core.matrix.transport",  # 2
-]
-disable_error_code = ["arg-type", "assignment"]
-
-[[tool.mypy.overrides]]
-module = [
-  "telegram_bot.core.project_chat",  # 2
-]
-disable_error_code = ["arg-type", "return-value"]
 
 [[tool.mypy.overrides]]
 module = [

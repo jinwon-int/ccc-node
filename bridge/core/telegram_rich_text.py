@@ -160,7 +160,7 @@ def _block(block: Any) -> str:
 
 
 def inbound_message_text(message: Any) -> str:
-    plain = getattr(message, "text", None)
+    plain: str | None = getattr(message, "text", None)
     if plain:
         return plain
     payload = rich_payload(message)

@@ -788,8 +788,10 @@ class BotLifecycleMixin(MemoryDistillMixin):
             return False, "Grok requires its fixed-owner frontend and authenticated readiness gate"
         if provider == "danso":
             from telegram_bot.core.danso_runtime import probe_danso_readiness
+            from telegram_bot.utils.config import Settings
 
-            return probe_danso_readiness(self._config)
+            # The port is the mixin's narrow view; the object is the bot's Settings.
+            return probe_danso_readiness(cast(Settings, self._config))
         from telegram_bot.utils.provider_requirements import provider_environment_problem
 
         # #1771: name the missing key instead of the generic "piri command
@@ -2169,7 +2171,8 @@ class BotLifecycleMixin(MemoryDistillMixin):
         if task is None or not task.done() or task.cancelled():
             return None
         try:
-            return task.exception()
+            error: BaseException | None = task.exception()
+            return error
         except (asyncio.CancelledError, asyncio.InvalidStateError):
             return None
 

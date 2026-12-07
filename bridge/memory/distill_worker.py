@@ -9,7 +9,7 @@ import math
 import re
 import secrets
 import time
-from typing import Literal, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 from .distill_extraction import (
     DecisionReasonMissingError,
@@ -50,7 +50,10 @@ class AutonomousSpendGate(Protocol):
         purpose: Literal["routine", "recovery"] = "routine",
     ) -> _ReservationLike: ...
 
-    def refund_reservation(self, reservation: object) -> None: ...
+    # The handle reserve_autonomous_spend returned. Typed Any because the
+    # meter's own handle type lives in core, which this package must not import;
+    # ``object`` would reject the real UsageMeter (parameters are contravariant).
+    def refund_reservation(self, reservation: Any) -> None: ...
 
 _SAFE_ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 

@@ -93,7 +93,7 @@ def _first_text_block(content: Any) -> str:
     if isinstance(content, list):
         for block in content:
             if isinstance(block, dict) and block.get("type") == "text":
-                text = block.get("text", "").strip()
+                text: str = block.get("text", "").strip()
                 if text:
                     return text
         return ""

@@ -721,16 +721,18 @@ def wake_notification_text(
     *absence* of "Continuing automatically.", which reads exactly like a wake
     that did continue — so a dropped promise looked like a kept one.
     """
+    # A missing status misses every table exactly like the old None key did.
+    status = str(record.get("terminal_status") or "")
     if record.get("source") == SOURCE_GITHUB_ACTIONS_RUN:
-        headline = _ACTIONS_RUN_HEADLINE.get(record.get("terminal_status")) or _WAKE_HEADLINE.get(
-            record.get("terminal_status"), "ℹ️ Actions run watch ended"
+        headline = _ACTIONS_RUN_HEADLINE.get(status) or _WAKE_HEADLINE.get(
+            status, "ℹ️ Actions run watch ended"
         )
     elif record.get("source") == SOURCE_DETACHED_JOB:
-        headline = _DETACHED_JOB_HEADLINE.get(record.get("terminal_status")) or _WAKE_HEADLINE.get(
-            record.get("terminal_status"), "ℹ️ Detached job watch ended"
+        headline = _DETACHED_JOB_HEADLINE.get(status) or _WAKE_HEADLINE.get(
+            status, "ℹ️ Detached job watch ended"
         )
     else:
-        headline = _WAKE_HEADLINE.get(record.get("terminal_status"), "ℹ️ CI watch ended")
+        headline = _WAKE_HEADLINE.get(status, "ℹ️ CI watch ended")
     ref = _wait_ref(record)
     lines = [f"{headline} — {ref}"]
     detail_line = _detail_text(record)

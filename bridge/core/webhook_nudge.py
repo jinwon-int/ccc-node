@@ -197,8 +197,9 @@ def apply_nudge(
         for target in targets:
             if repo.lower() != target.repo.lower():
                 continue
+            raw_pr_number = record.get("pr_number")
             try:
-                pr_number = int(record.get("pr_number"))
+                pr_number = int(raw_pr_number) if raw_pr_number is not None else -1
             except (TypeError, ValueError):
                 pr_number = -1
             if pr_number in target.pr_numbers or _head_matches(

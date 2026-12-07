@@ -136,7 +136,7 @@ class BotApprovalMixin:
         return fingerprints
 
     def _approval_ledger(self) -> ApprovalAuditLedger | None:
-        ledger = getattr(self, "_approval_audit_ledger", None)
+        ledger: ApprovalAuditLedger | None = getattr(self, "_approval_audit_ledger", None)
         if ledger is not None:
             return ledger
         if hasattr(self, "_approval_audit_ledger"):

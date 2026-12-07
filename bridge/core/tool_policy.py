@@ -222,7 +222,7 @@ def running_as_root() -> bool:
     geteuid = getattr(os, "geteuid", None)
     if geteuid is None:
         return False
-    return geteuid() == 0
+    return bool(geteuid() == 0)
 
 
 def claude_unrestricted_enabled(
