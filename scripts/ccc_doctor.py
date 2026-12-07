@@ -1307,6 +1307,8 @@ class Doctor:
         self.check_skill_promotion_revise_stall()
         self.check_skill_promotion_unpromoted()
         self.check_skill_usage_telemetry()
+        self.check_bridge_settings_chain()
+        self.check_hook_liveness()
         self.check_self_update_stall()
         self.check_a2a_handler_drift()
         self.check_agent_cron_prompt_success()
@@ -3707,6 +3709,226 @@ class Doctor:
             "sanitized approved/* PR from current main, then close the intake "
             "PRs (policies/REVIEW.md: no auto-close, no auto-merge)",
         )
+
+    # ---- #3061: silent failures — settings hooks that never load or never fire ----
+
+    _TRUTHY = {"1", "true", "yes", "on"}
+    _LIVENESS_WINDOW_S = 24 * 3600
+    _LIVENESS_MIN_PROMPTS = 5
+    _LIVENESS_MAX_FILES = 200
+    _LIVENESS_MAX_BYTES = 64 * 1024 * 1024
+
+    @staticmethod
+    def _environ_map(raw: bytes) -> dict[str, str]:
+        env: dict[str, str] = {}
+        for chunk in raw.split(b"\0"):
+            key, sep, value = chunk.partition(b"=")
+            if sep:
+                env[key.decode("utf-8", "replace")] = value.decode("utf-8", "replace")
+        return env
+
+    @classmethod
+    def settings_chain_dropped(cls, env: dict[str, str]) -> list[str]:
+        """Why a bridge with this environment starts sessions with ``setting_sources=[]``.
+
+        Mirrors ``bridge/core/claude_runtime_options.py``: every profile other than
+        owner-operator drops the host settings chain, and owner-operator drops it
+        when unrestricted (Codex parity) or with audience-scoped memory. Empty
+        list = the chain (and so every settings.json hook) loads.
+        """
+        profile = (env.get("CCC_BRIDGE_EXECUTION_PROFILE") or "strict-project").strip().lower()
+        if profile != "owner-operator":
+            return [f"execution_profile={profile}"]
+        reasons = []
+        if (env.get("CCC_BRIDGE_CLAUDE_UNRESTRICTED") or "").strip().lower() in cls._TRUTHY:
+            reasons.append("CCC_BRIDGE_CLAUDE_UNRESTRICTED=true")
+        if (env.get("CCC_BRIDGE_MEMORY_MODE") or "").strip().lower() == "audience-scoped":
+            reasons.append("CCC_BRIDGE_MEMORY_MODE=audience-scoped")
+        return reasons
+
+    def settings_hook_names(self, events: tuple[str, ...] = ("UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop")) -> list[str]:
+        """Script names of settings.json hooks on per-turn/per-tool events."""
+        try:
+            data = json.loads((self.claude_dir / "settings.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        names: list[str] = []
+        for event in events:
+            for group in (data.get("hooks") or {}).get(event) or []:
+                for hook in group.get("hooks") or []:
+                    for token in str(hook.get("command") or "").split():
+                        base = os.path.basename(token)
+                        if base.endswith((".sh", ".py")) and base not in names:
+                            names.append(base)
+                            break
+        return names
+
+    _CHAIN_KEYS = ("CCC_BRIDGE_EXECUTION_PROFILE", "CCC_BRIDGE_CLAUDE_UNRESTRICTED", "CCC_BRIDGE_MEMORY_MODE")
+
+    def _resolve_bridge_settings(self, env: dict[str, str], home: str | None) -> dict[str, str]:
+        """The three chain keys as that bridge resolves them (``Config.load`` order).
+
+        Process environment first (a Termux run script's ``env -i`` line), then the
+        env file it names (``CCC_BOT_ENV_FILE``), then ``<home>/.telegram_bot/.env``,
+        then this checkout's ``bridge/.env``. Files are read for these keys only.
+        """
+        files = []
+        if env.get("CCC_BOT_ENV_FILE"):
+            files.append(Path(env["CCC_BOT_ENV_FILE"]).expanduser())
+        files.append(Path(home or os.path.expanduser("~")).expanduser() / ".telegram_bot" / ".env")
+        files.append(self.repo / "bridge" / ".env")
+        resolved: dict[str, str] = {}
+        for key in self._CHAIN_KEYS:
+            value = env.get(key)
+            if not value:
+                value = next((v for v in (_dotenv_value(f, key) for f in files) if v), None)
+            if value:
+                resolved[key] = value
+        return resolved
+
+    def check_bridge_settings_chain(self) -> None:
+        """#3061 B: a hande bridge whose sessions never load settings.json hooks.
+
+        Reads the *running* bridge's environment (a Termux runit script passes
+        values on an ``env -i`` line that wins over ``.env``). A deliberate setup
+        is acknowledged with ``state/doctor/bridge-settings-chain.ack`` whose first
+        non-comment line says why and since when.
+        """
+        item = "bridge settings chain"
+        procs, unknown = self.hande_bridge_processes()
+        if not procs:
+            if unknown:
+                self.add("경고", item, f"unknown (environment unreadable for PID: {' '.join(unknown)})",
+                         "run the doctor as root or as the account that runs ccc-hande-bridge")
+            return
+        dropped: dict[str, list[str]] = {}
+        for pid, _home in procs:
+            try:
+                env = self._environ_map(self._proc_environ(pid))
+            except OSError:
+                self.add("경고", item, f"unknown (environment unreadable for PID: {pid})",
+                         "run the doctor as root or as the account that runs ccc-hande-bridge")
+                return
+            reasons = self.settings_chain_dropped(self._resolve_bridge_settings(env, _home))
+            if reasons:
+                dropped[pid] = reasons
+        if not dropped:
+            self.add("정상", item, f"settings chain loaded (PID: {' '.join(p for p, _ in procs)})", "none")
+            return
+        ack = self.claude_dir / "state" / "doctor" / "bridge-settings-chain.ack"
+        reason = "; ".join(f"PID {pid}: {', '.join(r)}" for pid, r in dropped.items())
+        lost = self.settings_hook_names()
+        lost_text = f"; settings hooks not loaded: {', '.join(lost[:8])}" if lost else ""
+        note = ""
+        try:
+            if ack.is_file() and not ack.is_symlink():
+                note = next((line.strip() for line in ack.read_text(encoding="utf-8").splitlines()
+                             if line.strip() and not line.lstrip().startswith("#")), "")
+        except OSError:
+            note = ""
+        if note:
+            self.add("정상", item, f"acknowledged ({note[:80]}): {reason}", "none")
+            return
+        self.add("경고", item, f"{reason}{lost_text}",
+                 "the bridge starts sessions with setting_sources=[]; set "
+                 "CCC_BRIDGE_CLAUDE_UNRESTRICTED=false (in .env and any run script) or, if intended, "
+                 f"write a reason line to {ack}")
+
+    def _liveness_prompt_count(self, since: float) -> int:
+        """Attended (``entrypoint=sdk-py``) user prompts in transcripts since ``since``."""
+        root = self.claude_dir / "projects"
+        files = []
+        try:
+            for path in root.glob("*/*.jsonl"):
+                try:
+                    st = path.stat()
+                except OSError:
+                    continue
+                if st.st_mtime >= since:
+                    files.append((st.st_mtime, path))
+        except OSError:
+            return 0
+        files.sort(reverse=True)
+        cutoff = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since))
+        count, budget = 0, self._LIVENESS_MAX_BYTES
+        for _mtime, path in files[: self._LIVENESS_MAX_FILES]:
+            attended = None
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                    for line in handle:
+                        budget -= len(line)
+                        if budget <= 0:
+                            return count
+                        if attended is None and '"entrypoint":"' in line:
+                            attended = '"entrypoint":"sdk-py"' in line
+                        if attended is False:
+                            break
+                        if '"type":"user"' not in line or not attended:
+                            continue
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue
+                        content = (row.get("message") or {}).get("content")
+                        text = content.strip() if isinstance(content, str) else ""
+                        if (not text or text.startswith("<") or row.get("isMeta")
+                                or text.startswith("This session is being continued")):
+                            continue
+                        if str(row.get("timestamp") or "") >= cutoff:
+                            count += 1
+            except OSError:
+                continue
+        return count
+
+    @staticmethod
+    def _tail_rows(path: Path, max_bytes: int = 2 * 1024 * 1024) -> list[dict]:
+        try:
+            with open(path, "rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                size = handle.tell()
+                handle.seek(max(0, size - max_bytes))
+                data = handle.read().decode("utf-8", "replace")
+        except OSError:
+            return []
+        rows = []
+        for line in data.splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                rows.append(row)
+        return rows
+
+    def check_hook_liveness(self) -> None:
+        """#3061 A: attended prompts arrived but the input hook left no trace.
+
+        Evidence of the input hook = a skill-router record for an attended
+        prompt (any skip reason other than ``unattended``, or a suggestion).
+        Below a handful of prompts the window says nothing and stays 정상.
+        """
+        item = "hook liveness"
+        if "skill-router.sh" not in self.settings_hook_names(("UserPromptSubmit",)):
+            return
+        now = time.time()
+        since = now - self._LIVENESS_WINDOW_S
+        prompts = self._liveness_prompt_count(since)
+        if prompts < self._LIVENESS_MIN_PROMPTS:
+            self.add("정상", item, f"attended prompts 24h={prompts} (< {self._LIVENESS_MIN_PROMPTS}, not judged)", "none")
+            return
+        base = os.environ.get("CCC_STATE_DIR") or str(self.claude_dir / "state")
+        router = Path(base).expanduser() / "skill-router"
+        cutoff = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since))
+        evidence = sum(1 for r in self._tail_rows(router / "skips.jsonl")
+                       if r.get("reason") != "unattended" and str(r.get("ts") or "") >= cutoff)
+        evidence += sum(1 for r in self._tail_rows(router / "suggestions.jsonl")
+                        if str(r.get("ts") or "") >= cutoff)
+        if evidence:
+            self.add("정상", item, f"attended prompts 24h={prompts}; input-hook records={evidence}", "none")
+            return
+        self.add("경고", item, f"attended prompts 24h={prompts} but input-hook records=0",
+                 "settings.json hooks are not firing in attended sessions; check the "
+                 "'bridge settings chain' row (setting_sources=[]) and the hook registration")
 
     _TELEMETRY_SILENT_DAYS = 14
 
