@@ -131,6 +131,19 @@ prompt-level guard; tool use in the turn is still governed by the node's normal 
   unknown `via` value is `invalid-turn`. Must be a subset of `rooms` and not a family room.
   Optional with it: `agent_name` (the agent's name in the preface), `opinion_model` (passed as
   `--model`), `opinion_timeout_s` (10–900, default 240).
+- `opinion_context` (default off, #3059) gives each opinion-only turn **this node's own material**
+  so called agents argue from different facts instead of the same general knowledge. Object keys:
+  `enabled` (bool), `card` / `recall` (bool, default true), `max_bytes` (512–16384, default 6144),
+  `recall_timeout_s` (0.5–10, default 3). Before the call the bridge reads (fixed path, fixed
+  command, never chosen by room text): the **node card** `~/.ccc-hande/debate-card.md` (≤ 2 KB —
+  role, services, responsibilities) and **topic memory** `nunchi.py recall "<topic>" --limit 6`
+  (≤ 4 KB; topic = the moderator's message after the bot's `[지금 받은 메시지]` marker, round
+  headers stripped, first 200 characters; skipped when nunchi or its DB is absent, so no DB is
+  created). Both go between the preface and the bot's body in a fence marked reference material.
+  A block with a credential-shaped string (`utils/redaction.py`) is dropped whole; any failure
+  drops that block and the turn runs as before. The bridge log records only block sizes, the
+  recall time and skip reasons (`context={...}` on the `opinion-only turn served` line). Tools stay
+  off — the material is read by the bridge, not by the model.
 - `attachment_frames` (default off, #2606) accepts `turn.attachment` (see the mapping table).
   `attachment_spool_dir` is required with it: the **same absolute path** the bot writes
   decrypted attachments to — a frame `path` is accepted only as a direct child

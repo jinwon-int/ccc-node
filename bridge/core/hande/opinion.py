@@ -60,6 +60,8 @@ PREFACE = (
     "- Give your opinion on the moderator's question concisely (at most 10 lines), in the language "
     "of the conversation. Separate evidence from uncertainty.\n"
     "- Do not call other agents by name to assign them work. Only propose anything that needs approval.\n"
+    "- If reference material from this node is attached, base your opinion on it where it applies and "
+    "say briefly which part you used. Do not invent node facts it does not contain.\n"
     "\n"
 )
 
@@ -71,12 +73,14 @@ def opinion_argv(cli: str, prompt: str, model: str | None) -> list[str]:
     return argv
 
 
-def build_prompt(body: str, *, agent: str, room: str) -> str:
-    text = PREFACE.format(agent=agent, room=room) + body
+def build_prompt(body: str, *, agent: str, room: str, context: str | None = None) -> str:
+    """Preface, then this node's reference block (#3059, bridge-built), then the bot's body."""
+
+    head = PREFACE.format(agent=agent, room=room) + (context or "")
+    text = head + body
     raw = text.encode("utf-8")
     if len(raw) > PROMPT_MAX_BYTES:
-        # Keep the preface and the newest part of the body (the call is at the end).
-        head = PREFACE.format(agent=agent, room=room)
+        # Keep the preface, the node block and the newest part of the body (the call is at the end).
         budget = PROMPT_MAX_BYTES - len(head.encode("utf-8")) - 64
         tail = body.encode("utf-8")[-budget:].decode("utf-8", "ignore")
         text = head + "...(earlier part omitted)\n" + tail
@@ -99,6 +103,7 @@ async def run_opinion(
     model: str | None = None,
     timeout_s: int = DEFAULT_TIMEOUT_S,
     env: Mapping[str, str] | None = None,
+    context: str | None = None,
 ) -> str:
     """Run one opinion-only turn and return the reply text (never raises for a provider failure)."""
 
@@ -106,7 +111,7 @@ async def run_opinion(
     if not binary:
         return UNAVAILABLE
     room = str(job.get("room_id") or "")
-    prompt = build_prompt(str(job.get("body") or ""), agent=agent, room=room)
+    prompt = build_prompt(str(job.get("body") or ""), agent=agent, room=room, context=context)
     argv: Sequence[str] = opinion_argv(binary, prompt, model)
     with tempfile.TemporaryDirectory(prefix="hande-opinion-") as cwd:
         try:

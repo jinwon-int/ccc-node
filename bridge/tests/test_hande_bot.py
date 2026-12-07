@@ -291,3 +291,34 @@ def test_moderator_job_runs_opinion_only_never_the_provider(tmp_path: Path, monk
     result = asyncio.run(bot.run_turn(job, sink=object(), session_id=None, room_kind="direct"))
     assert result.text == "의견" and result.session_id is None
     assert seen["agent"] == "에이전트A" and seen["job"]["room_id"] == "team1"
+
+
+def test_moderator_job_gets_node_context_only_when_enabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ccc-node#3059: the bridge-built node block reaches the opinion call; a
+    builder crash leaves the turn running without it (fail-open)."""
+    import asyncio
+
+    from telegram_bot.core.hande.opinion_context import ContextResult
+
+    seen: dict[str, Any] = {}
+
+    async def fake_opinion(job: Any, **kwargs: Any) -> str:
+        seen.update(kwargs)
+        return "의견"
+
+    async def fake_context(config: Any, body: str) -> ContextResult:
+        on = bool((config.get("opinion_context") or {}).get("enabled"))
+        return ContextResult(text="[NODE]\n" if on else None, meta={"enabled": on})
+
+    async def broken_context(config: Any, body: str) -> ContextResult:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(hande_bot, "run_opinion", fake_opinion)
+    job = {"event_id": "t-1", "room_id": "team1", "sender": "@moderator:hande", "body": "q", "via": "moderator"}
+    for enabled, builder, expect in ((False, fake_context, None), (True, fake_context, "[NODE]\n"), (True, broken_context, None)):
+        _write(tmp_path, _config(rooms=["agent", "team1"], moderated_rooms=["team1"], opinion_context={"enabled": enabled}))
+        bot = HandeBot(_settings(tmp_path), project_chat=object(), session_manager=object())
+        monkeypatch.setattr(hande_bot, "build_opinion_context", builder)
+        seen.clear()
+        result = asyncio.run(bot.run_turn(job, sink=object(), session_id=None, room_kind="direct"))
+        assert result.text == "의견" and seen["context"] == expect

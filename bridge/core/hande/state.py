@@ -304,6 +304,41 @@ def _validate_moderation(
         if type(timeout) is not int or not 10 <= timeout <= 900:
             raise HandeConfigError("hande config 'opinion_timeout_s' must be 10..900")
         out["opinion_timeout_s"] = timeout
+    context = _validate_opinion_context(config.get("opinion_context"))
+    if context is not None:
+        out["opinion_context"] = context
+    return out
+
+
+_OPINION_CONTEXT_KEYS = frozenset({"enabled", "card", "recall", "max_bytes", "recall_timeout_s"})
+
+
+def _validate_opinion_context(value: Any) -> dict[str, Any] | None:
+    """ccc-node#3059: node material for opinion-only turns (default off)."""
+
+    if value is None:
+        return None
+    if not isinstance(value, Mapping) or set(value) - _OPINION_CONTEXT_KEYS:
+        raise HandeConfigError(
+            "hande config 'opinion_context' must be an object with keys "
+            + ", ".join(sorted(_OPINION_CONTEXT_KEYS))
+        )
+    out: dict[str, Any] = {}
+    for key in ("enabled", "card", "recall"):
+        if key in value:
+            if type(value[key]) is not bool:
+                raise HandeConfigError(f"hande config 'opinion_context.{key}' must be true or false")
+            out[key] = value[key]
+    max_bytes = value.get("max_bytes")
+    if max_bytes is not None:
+        if type(max_bytes) is not int or not 512 <= max_bytes <= 16384:
+            raise HandeConfigError("hande config 'opinion_context.max_bytes' must be 512..16384")
+        out["max_bytes"] = max_bytes
+    timeout = value.get("recall_timeout_s")
+    if timeout is not None:
+        if type(timeout) not in (int, float) or not 0.5 <= timeout <= 10:
+            raise HandeConfigError("hande config 'opinion_context.recall_timeout_s' must be 0.5..10")
+        out["recall_timeout_s"] = timeout
     return out
 
 
