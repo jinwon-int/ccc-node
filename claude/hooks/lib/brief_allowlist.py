@@ -13,7 +13,7 @@ no line break, of these shapes:
 
   python3 <scripts dir>/ccc-work-board.py my-brief --node N [--page P]
   python3 <scripts dir>/ccc_issue_status.py show --repo ORG/R --issue N
-  python3 <scripts dir>/ccc_issue_status.py set  --repo ORG/R --issue N --waiting … [--node --due --next --note --dry-run]
+  python3 <scripts dir>/ccc_issue_status.py set  --repo ORG/R --issue N --waiting … [--node --due --next --note --replace --dry-run]
   gh issue view|comment|close N --repo ORG/R [listed options]
   gh issue list --repo ORG/R [listed options]
   gh pr view|checks N --repo ORG/R [listed options]
@@ -70,7 +70,9 @@ SCRIPT_SPECS: Dict[Tuple[str, str], Dict[str, bool]] = {
     ("ccc-work-board.py", "my-brief"): {"--node": True, "--page": True},
     ("ccc_issue_status.py", "show"): {"--repo": True, "--issue": True},
     ("ccc_issue_status.py", "set"): {"--repo": True, "--issue": True, "--waiting": True, "--node": True,
-                                     "--due": True, "--next": True, "--note": True, "--dry-run": False},
+                                     "--due": True, "--next": True, "--note": True, "--dry-run": False,
+                                     # edits only this account's newest marker line (#2955); no raw comment edit
+                                     "--replace": False},
 }
 NEEDS_REPO = {("ccc_issue_status.py", "show"), ("ccc_issue_status.py", "set")}
 

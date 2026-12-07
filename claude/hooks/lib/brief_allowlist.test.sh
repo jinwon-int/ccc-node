@@ -39,6 +39,7 @@ ok "gh pr view / checks / list"     'allowed "gh pr view 7 --repo example-org/al
 ok "status show"                    'allowed "python3 $S/ccc_issue_status.py show --repo example-org/alpha --issue 12"'
 ok "status set"                     'allowed "python3 $S/ccc_issue_status.py set --repo example-org/alpha --issue 12 --waiting owner --node n1 --next \"머지 승인 필요\""'
 ok "my-brief"                       'allowed "python3 $S/ccc-work-board.py my-brief --node n1"'
+ok "status set --replace"           'allowed "python3 $S/ccc_issue_status.py set --repo example-org/alpha --issue 12 --waiting node --node n1 --replace" && denied "python3 $S/ccc_issue_status.py set --repo example-org/alpha --issue 12 --waiting node --replace=yes"'
 
 # 2. anything that changes code, state or other organisations is refused
 ok "merge"                          'denied "gh pr merge 7 --repo example-org/alpha --squash"'
