@@ -95,7 +95,8 @@ chmod g+w "$T/logs/run.log"
 ok "group-writable target refused (caller groups unknown)" expect_deny cat "$T/logs/run.log"
 G="$(stat -c '%g' "$T/logs/run.log")"
 ok "group-writable target refused when caller is in that group" bash -c 'CCC_RO_TEST_CALLER_GIDS="1 '"$G"' 2" CCC_RO_ALLOWLIST="'"$ALLOW"'" CCC_RO_DRY_RUN=1 CCC_RO_TEST_CALLER_UID='"$CALLER"' bash "'"$WRAPPER"'" cat "'"$T"'/logs/run.log" >/dev/null 2>&1; [ $? -ne 0 ]'
-ok "group-writable target allowed when caller is not in that group" bash -c 'CCC_RO_TEST_CALLER_GIDS="999998 999999" CCC_RO_ALLOWLIST="'"$ALLOW"'" CCC_RO_DRY_RUN=1 CCC_RO_TEST_CALLER_UID='"$CALLER"' bash "'"$WRAPPER"'" cat "'"$T"'/logs/run.log" 2>&1 | grep -q "^DRY-RUN:"'
+CCC_RO_TEST_CALLER_GIDS="999998 999999" run cat "$T/logs/run.log" >"$TMP/out" 2>&1
+ok "group-writable target allowed when caller is not in that group" grep -q "^DRY-RUN:" "$TMP/out"
 chmod o+w "$T/logs/run.log"
 ok "world-writable target refused even outside caller groups" bash -c 'CCC_RO_TEST_CALLER_GIDS="999998" CCC_RO_ALLOWLIST="'"$ALLOW"'" CCC_RO_DRY_RUN=1 CCC_RO_TEST_CALLER_UID='"$CALLER"' bash "'"$WRAPPER"'" cat "'"$T"'/logs/run.log" >/dev/null 2>&1; [ $? -ne 0 ]'
 chmod o-w "$T/logs/run.log"
@@ -104,14 +105,15 @@ chmod g-w "$T/logs/run.log"
 # --- env names only
 ok "env-names on env grant" expect_ok env-names "$T/etc/worker"
 ok "env-names prints names via sed only" grep -q -- "/usr/bin/sed -nE" "$TMP/out"
-ok "env-names output is names only" bash -c "sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=.*/\\2/p' '$T/etc/worker' | tr '\n' ' ' | grep -qx 'API_TOKEN MODEL '"
+names="$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=.*/\2/p' "$T/etc/worker" | tr '\n' ' ')"
+ok "env-names output is names only" test "$names" = "API_TOKEN MODEL "
 ok "env-names refused without env grant" expect_deny env-names "$T/logs/run.log"
 
 # --- fixed commands
 ok "fw allowed when listed" expect_ok fw
 ok "fw dry-run lists three fixed queries" test "$(grep -c '^DRY-RUN:' "$TMP/out")" -eq 3
 ok "cron-root allowed when listed" expect_ok cron-root
-ok "cron-root takes no args" expect_deny cron-root -u gongmyoung
+ok "cron-root takes no args" expect_deny cron-root -u someone
 ok "docker-ps refused when not listed" expect_deny docker-ps
 ok "proc-env-names refused when not listed" expect_deny proc-env-names 1
 write_allow "path $T/app" 'cmd docker-ps' 'cmd proc-env-names'
