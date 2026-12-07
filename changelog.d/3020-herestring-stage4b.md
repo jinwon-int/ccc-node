@@ -1,0 +1,1 @@
+- Tests: the 12 `claude/` and `skills/` suites that do not source test-stub no longer pipe into `grep -q` under `pipefail`; each check reads its input as a here-string. `wiki-queue.test.sh` folds an `A || B` grep pair (a scanner false positive) into one `grep -qE`. PASS counts unchanged per suite; with stage 4a this empties the ratchet baseline (#3020 stage 4b).

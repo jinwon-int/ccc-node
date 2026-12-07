@@ -106,7 +106,7 @@ ok "codex skills dir created 0700" '[ "$(stat -c "%a" "$CODEX_SKILLS" 2>/dev/nul
 ok "installed skill discoverable by codex skills resolver" '
   . "$HERE/provider.sh";
   d="$(CODEX_SKILLS_DIR="$CODEX_SKILLS" ccc_skills_dir codex)";
-  [ -f "$d/codex-clean-one/SKILL.md" ] && head -1 "$d/codex-clean-one/SKILL.md" | grep -q "^---"'
+  [ -f "$d/codex-clean-one/SKILL.md" ] && grep -q "^---" <<<"$(head -1 "$d/codex-clean-one/SKILL.md")"'
 
 # --- 3b) provider.sh resolves the piri audience (explicit-only, #667 piri) -------
 ok "piri provider resolves explicitly" '

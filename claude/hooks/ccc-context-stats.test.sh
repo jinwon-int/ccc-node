@@ -121,7 +121,7 @@ ALL="$J
 $L
 $T"
 for s in "$BODY_SENTINEL" "$DIR_SENTINEL" "$PROJ" "$SID" "/tmp/" "/srv/" "$TDIR"; do
-  ok "no leak of sentinel '$s'" '! printf "%s" "$ALL" | grep -qF -- "$s"'
+  ok "no leak of sentinel '$s'" '! grep -qF -- "$s" <<<"$ALL"'
 done
 
 # Missing root and a too-narrow window are clean zeros, not errors.
@@ -144,7 +144,7 @@ with open(sys.argv[1], "w") as f:
 PY
 J2="$(python3 "$STATS" --root "$ROOT/p2" --json)"
 ok "basename truncated to 48 chars" '[ "$(printf "%s" "$J2" | python3 -c "import json,sys; print(len(json.load(sys.stdin)[\"top_files\"][0][\"file\"]))")" = 48 ]'
-ok "no control characters in output" '! printf "%s" "$J2" | grep -q "$(printf "\033")"'
+ok "no control characters in output" '! grep -q "$(printf "\033")" <<<"$J2"'
 
 echo "PASS=$pass FAIL=$fail"
 [ "$fail" -eq 0 ]

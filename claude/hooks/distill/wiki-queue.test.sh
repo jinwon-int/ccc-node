@@ -80,7 +80,7 @@ printf '%s' "$EMPTY" | bash "$WIKI_QUEUE" >/dev/null 2>&1
 rc2=$?
 ok "stale pending entry is marked once" '[ "$rc" = 0 ] && grep -q "\[CAND-99\].*(stale: pending review)" "$CCC_STATE_DIR/wiki-candidates.md" && [ "$(grep -c "stale: pending review" "$CCC_STATE_DIR/wiki-candidates.md")" = 1 ] && [ "$rc2" = 0 ]'
 ok "merged entries are not marked stale" '! grep -q "\[CAND-100\].*(stale: pending review)" "$CCC_STATE_DIR/wiki-candidates.md"'
-ok "distill status documents pending stale hot counts" 'grep -q "pending=.*stale=.*hot=" "$SKILL" || grep -q "pending/stale/hot" "$SKILL"'
+ok "distill status documents pending stale hot counts" 'grep -qE "pending=.*stale=.*hot=|pending/stale/hot" "$SKILL"'
 
 # ---- Issue #133: title normalization collapses cosmetic variants -----------
 # Reset state so the dedup tests don't fight prior fixtures.

@@ -90,8 +90,8 @@ ok "#2374 lifecycle: installed draft meta and ledger row carry local-installed:a
   'm="$(ls -d "$PENDING/20260101-000000-a-clean-one.installed-"*)/meta.json"; jq -e ".lifecycle == \"local-installed:auto\" and .status == \"installed\"" "$m" >/dev/null && jq -e "select(.event==\"install\" and .name==\"clean-one\") | .lifecycle == \"local-installed:auto\" and (.sha256 | type == \"string\" and length == 64)" "$STATE/skill-autosave-install.jsonl" >/dev/null'
 ok "summary lists installed name" 'jq -e ".installed == [\"clean-one\"]" >/dev/null <<<"$out"'
 ok "post-hoc notification queued" 'ls "$SPOOL"/*SkillAutoInstall*.json >/dev/null 2>&1'
-ok "notification is a notice, not an approval request" 'jq -r ".text" "$SPOOL"/*SkillAutoInstall*.json | grep -q "자동 설치 1건"'
-ok "notification carries dedup key" 'jq -r ".dedup" "$SPOOL"/*SkillAutoInstall*.json | grep -q "SkillAutoInstall:clean-one"'
+ok "notification is a notice, not an approval request" 'grep -q "자동 설치 1건" <<<"$(jq -r ".text" "$SPOOL"/*SkillAutoInstall*.json)"'
+ok "notification carries dedup key" 'grep -q "SkillAutoInstall:clean-one" <<<"$(jq -r ".dedup" "$SPOOL"/*SkillAutoInstall*.json)"'
 
 # mode via state file (no env) behaves the same
 printf 'auto\n' > "$STATE/skill-autosave.mode"
@@ -150,7 +150,7 @@ ok "secret draft stays pending" '[ -d "$PENDING/20260101-000002-c-leaky" ]'
 ok "block marker names pattern class only" 'jq -e ".reason == \"secret gh-token\"" "$PENDING/20260101-000002-c-leaky/autosave-block.json" >/dev/null'
 ok "block marker never quotes the secret" '! grep -q ghp_ "$PENDING/20260101-000002-c-leaky/autosave-block.json"'
 ok "summary counts newly blocked" 'jq -e ".newly_blocked | length == 1" >/dev/null <<<"$out"'
-ok "block notification queued" 'jq -r ".text" "$SPOOL"/*SkillAutoInstall*.json | grep -q "차단 1건"'
+ok "block notification queued" 'grep -q "차단 1건" <<<"$(jq -r ".text" "$SPOOL"/*SkillAutoInstall*.json)"'
 ok "#2650: in auto mode the blocked-draft notice says what happens instead of asking for approval" \
   'txt="$(jq -r ".text" "$SPOOL"/*SkillAutoInstall*.json)"; grep -q "차단 1건(secret) — 사유 해결 전까지 보류, 90일 지나면 자동 archive(복원 가능)" <<<"$txt" && ! grep -q "승인 대기" <<<"$txt"'
 
@@ -412,7 +412,7 @@ run_auto bash "$AUTO" rollback hand-made >/dev/null 2>&1; rc=$?
 ok "rollback refuses non-autosave skill" '[ "$rc" != 0 ] && [ -f "$SKILLS/hand-made/SKILL.md" ]'
 
 run_auto bash "$AUTO" rollback --all >/dev/null 2>&1
-ok "rollback --all clears autosave installs" '! find "$SKILLS" -name .autosave-meta.json | grep -q .'
+ok "rollback --all clears autosave installs" '! grep -q . <<<"$(find "$SKILLS" -name .autosave-meta.json)"'
 ok "rollback --all leaves hand-made skill" '[ -f "$SKILLS/hand-made/SKILL.md" ]'
 
 out="$(run_auto bash "$AUTO" adopt hand-made --dry-run)"

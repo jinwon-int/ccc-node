@@ -75,9 +75,9 @@ ok "alert with no created_at prints nothing" '[ -z "$out" ]'
 # is on it; only-bots is the case that went unread for four days.
 alert "$OLD" "" > "$TMP/unanswered.json"
 out="$(python3 "$MOD" "$TMP/unanswered.json")"
-ok "bot-only alert is reported" 'printf "%s" "$out" | grep -q "5069"'
-ok "reported alert shows its age" 'printf "%s" "$out" | grep -q "4일 경과"'
-ok "reported alert shows the bot comment count" 'printf "%s" "$out" | grep -q "봇 코멘트 4건"'
+ok "bot-only alert is reported" 'grep -q "5069" <<<"$out"'
+ok "reported alert shows its age" 'grep -q "4일 경과" <<<"$out"'
+ok "reported alert shows the bot comment count" 'grep -q "봇 코멘트 4건" <<<"$out"'
 
 alert "$OLD" "$(iso 2)" > "$TMP/answered.json"
 out="$(python3 "$MOD" "$TMP/answered.json")"
@@ -96,9 +96,9 @@ ok "closed alert is silent" '[ -z "$out" ]'
 # cache path, so the module went silent under the loader's exact invocation
 # while rendering fine from the command line. Caught end-to-end, not by a unit.
 out="$(CCC_FLEET_ALERTS_CACHE="$TMP/unanswered.json" python3 "$MOD" --max-bytes 1024)"
-ok "option value is not mistaken for the cache path" 'printf "%s" "$out" | grep -q "5069"'
+ok "option value is not mistaken for the cache path" 'grep -q "5069" <<<"$out"'
 out="$(python3 "$MOD" "$TMP/unanswered.json" --max-bytes 1024)"
-ok "explicit path still wins over the env default" 'printf "%s" "$out" | grep -q "5069"'
+ok "explicit path still wins over the env default" 'grep -q "5069" <<<"$out"'
 
 # ---- identity + bounding ----------------------------------------------------
 python3 -c "
@@ -107,7 +107,7 @@ print(json.dumps({'alerts': [{'repo': 'x/y', 'number': 0, 'title': 't',
                               'state': 'open', 'created_at': '2020-01-01T00:00:00Z'}]}))
 " > "$TMP/zero.json"
 out="$(python3 "$MOD" "$TMP/zero.json")"
-ok "issue number 0 still renders an identity" 'printf "%s" "$out" | grep -q "x/y#0"'
+ok "issue number 0 still renders an identity" 'grep -q "x/y#0" <<<"$out"'
 
 python3 -c "
 import json
@@ -120,13 +120,13 @@ print(json.dumps({'alerts': rows}))
 " > "$TMP/many.json"
 out="$(python3 "$MOD" "$TMP/many.json")"
 ok "row count is bounded" '[ "$(printf "%s" "$out" | grep -c "^- x/y#")" = 6 ]'
-ok "hidden rows are counted, not dropped silently" 'printf "%s" "$out" | grep -q "외 3건"'
-ok "oldest alert sorts first" 'printf "%s" "$out" | grep -m1 "^- x/y#" | grep -q "x/y#8"'
+ok "hidden rows are counted, not dropped silently" 'grep -q "외 3건" <<<"$out"'
+ok "oldest alert sorts first" 'grep -q "x/y#8" <<<"$(printf "%s" "$out" | grep -m1 "^- x/y#")"'
 
 # shellcheck disable=SC2034  # out is read via eval inside ok()
 out="$(python3 "$MOD" "$TMP/many.json" --max-bytes 80)"
 ok "--max-bytes truncates" '[ "$(printf "%s" "$out" | wc -c)" -le 100 ]'
-ok "--max-bytes marks the truncation" 'printf "%s" "$out" | grep -q "truncated"'
+ok "--max-bytes marks the truncation" 'grep -q "truncated" <<<"$out"'
 
 echo "----"
 echo "PASS=$pass FAIL=$fail"
