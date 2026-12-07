@@ -160,6 +160,7 @@ Rules — when in doubt it is not a refusal:
 | leaves the approval unpicked in a multi-choice block, or is free text while the approval was offered | `reply-unclassified` (a note; the ask stays open) |
 | relates to a PR number that two open asks share | `reply-unclassified` (`ambiguous-pr`) |
 | has nothing to do with an open ask | none |
+| arrives inside a distill run (`CCC_AUTO_DISTILL_INFLIGHT` / `CLAUDE_DISTILL_INFLIGHT` set) — the prompt is a transcript, not a reply | none (the hook exits first) |
 
 Limits: Codex sessions have no hooks, so there the `decide` wording in
 `gh-pr-flow` and `reconcile` carry the signal. A refusal in free text stays

@@ -88,6 +88,10 @@ on
 ok "ask left the open-asks marker" '[ -e "$DA/open-asks" ]'
 CCC_DELEGATED_SHADOW=0 send '2. 머지 보류 — 다음 빌드 일정에 맞춰 다시 결정'
 ok "CCC_DELEGATED_SHADOW=0 turns it off" '[ "$rc" = 0 ] && [ -z "$out" ] && [ -z "$(decisions)" ]'
+CCC_AUTO_DISTILL_INFLIGHT=1 send '41은 일단 보류하자'
+ok "an auto-distill model call is not the owner's reply" '[ "$rc" = 0 ] && [ -z "$out" ] && [ -z "$(decisions)" ]'
+CLAUDE_DISTILL_INFLIGHT=1 send '41은 일단 보류하자'
+ok "a distill.sh model call is not the owner's reply" '[ "$rc" = 0 ] && [ -z "$out" ] && [ -z "$(decisions)" ]'
 rm -f "$DA/open-asks"
 send '2. 머지 보류 — 다음 빌드 일정에 맞춰 다시 결정'
 ok "no open-asks marker: exits before the classifier" '[ -z "$(decisions)" ]'
