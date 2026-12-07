@@ -35,7 +35,7 @@ sender" below.
 
 | File | Role |
 |---|---|
-| `fleet_alerts_receiver.py` | HTTP receiver: verifies `X-Fleet-Node` / `X-Fleet-Timestamp` / `X-Fleet-Signature`, enforces the per-node secret allowlist, replay skew and body cap, queues the formatted text. stdlib only. |
+| `fleet_alerts_receiver.py` | HTTP receiver: verifies `X-Fleet-Node` / `X-Fleet-Timestamp` / `X-Fleet-Signature`, enforces the per-node secret allowlist, replay skew and body cap, queues the formatted text in the report layout below (#3064). stdlib only. |
 | `fleet_alerts_sender.py` | Matrix transport (ccc-node `MatrixTransport`) draining the queue into the one configured room with a stable txn id; inbound is read only for exact `ok/hold <id>` replies, nothing is ever executed. Needs the bridge venv's matrix extra. |
 | `fleet_alerts_sender_hande.py` | 「한데」 lane: mirror table + trigger on the queue (`--install-only` / `--uninstall` / `--status`), Unix-socket FLEET-WORKER port for the relay bot (answers `turn` with an empty result, pushes paced `notice` frames with an `id` and drops a row only on the bot's `notice_ack`, family-messenger#703; `--no-notice-ack` = old write-then-delete). stdlib only. |
 | `fleet_alerts_reply.py` | Stage 3: deterministic `ok/hold <id>` parser, reply receipt + `ack` row; used by the Matrix sender (admitted owner text) and the 「한데」 lane (owner-device `turn` frames). |
@@ -44,6 +44,33 @@ sender" below.
 | `fleet_alerts_outbox.py` | Shared owner-only queue (0700 dir, 0600 files, flock, dedup fingerprint window, bodies wiped on delivery; v2: `alert_id`, `tier`, `receipts` — migrated in place on first open). |
 | `*.service.example` | systemd units for both processes. |
 | `fleet_alerts_test.py` / `fleet-alerts.test.sh` | Hermetic tests (bridge client ↔ receiver round trip included). |
+
+## Stored text: report layout (#3064)
+
+A ccc-node spool notice (first line `🔔 ccc-node [Event] · node`) is stored as a
+small report, so an alert the owner forwards to a node's room says how urgent
+it is and when it happened before the output:
+
+```
+[<label>] #<id> 🔔 ccc-node [AgentCronRun] · node-a     ← unchanged, byte for byte
+등급: notice · 시각: 2026-12-07 09:00:00 KST            ← item line: tier · record ts in KST
+
+agent-cron task … finished with execution status=failed
+exitCode=127
+```
+
+- The first line and the trailing ok/hold block do not move: alert-refs-v1
+  (「한데」), the digest header rule and the reply card read them.
+- The notice's trailing timestamp line is removed only when it is the same
+  instant as the record's `ts` (it moved into the item line). Without a
+  timezone-aware `ts` the item line is `등급: <tier>` alone and the text's own
+  last line stays.
+- Any other text (no notice header) is stored as sent. If the item line would
+  push the stored body over `MAX_BODY_BYTES` + slack, the node's own text is
+  kept — the layout never costs an alert.
+- The digest treats the item line as bookkeeping (`fleet_alerts_policy._NOISE_RE`),
+  so digest lines read as before.
+- Rows queued before the change keep their old text; nothing is migrated.
 
 ## Contract (`ccc.fleet-alert.v2`, v1 accepted)
 

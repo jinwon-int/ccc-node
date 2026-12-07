@@ -1012,5 +1012,94 @@ class ReplyChoiceCardTest(_Base):
         self.assertIn(f"`ok {aid}` 또는 `hold {aid}`로 답하면 멈춥니다(남은 재통지 2회)", body)
         self.assertTrue(body.endswith(f"\n\n{outbox.reply_choices(aid)}"), body)
 
+
+class ReportLayoutTest(_Base):
+    """#3064: a ccc-node spool notice is stored as header / item line (tier · KST time) / blank / content."""
+
+    HEAD = "🔔 ccc-node [AgentCronRun] · node-a"
+
+    def _body(self, txn: str) -> str:
+        with outbox.database(self.queue) as conn:
+            return conn.execute("SELECT body FROM alerts WHERE txn=?", (txn,)).fetchone()[0]
+
+    def _notice(self, content: str, ts: str, shown_ts: str, **over) -> dict:
+        data = {"event": "AgentCronRun", "node": "node-a", "text": content, "ts": ts}
+        return _payload(text=f"{self.HEAD}\n{content}\n{shown_ts}", ts=ts, raw=data, event="AgentCronRun", **over)
+
+    def test_layout_moves_the_time_under_the_header_and_names_the_tier(self) -> None:
+        got = rx.report_layout(f"{self.HEAD}\nfailed\nexitCode=127\n2026-12-07 09:00:00+0900", "notice", "2026-12-07T00:00:00Z")
+        self.assertEqual(got, f"{self.HEAD}\n등급: notice · 시각: 2026-12-07 09:00:00 KST\n\nfailed\nexitCode=127")
+        # An older bridge prints the raw UTC stamp; the same instant is still recognised.
+        got = rx.report_layout(f"{self.HEAD}\nfailed\n2026-12-07T00:00:00Z", "action", "2026-12-07T00:00:00Z")
+        self.assertEqual(got, f"{self.HEAD}\n등급: action · 시각: 2026-12-07 09:00:00 KST\n\nfailed")
+
+    def test_layout_keeps_what_it_cannot_prove(self) -> None:
+        # A trailing timestamp that is another instant is content, not the record's ts.
+        text = f"{self.HEAD}\nwindow ends\n2026-12-08 09:00:00+0900"
+        self.assertEqual(rx.report_layout(text, "info", "2026-12-07T00:00:00Z"),
+                         f"{self.HEAD}\n등급: info · 시각: 2026-12-07 09:00:00 KST\n\nwindow ends\n2026-12-08 09:00:00+0900")
+        # No usable ts (missing, naive, garbage): tier only, and the text's own last line stays.
+        for ts in (None, "", "2026-12-07 09:00:00", "soon"):
+            self.assertEqual(rx.report_layout(f"{self.HEAD}\nx\n2026-12-07 09:00:00", "info", ts),
+                             f"{self.HEAD}\n등급: info\n\nx\n2026-12-07 09:00:00", ts)
+        # Header only (no content): two lines, no trailing blank.
+        self.assertEqual(rx.report_layout(self.HEAD, "info", "2026-12-07T00:00:00Z"),
+                         f"{self.HEAD}\n등급: info · 시각: 2026-12-07 09:00:00 KST")
+
+    def test_text_without_a_notice_header_is_unchanged(self) -> None:
+        for text in ("🔔 formatted", "plain text\n2026-12-07T00:00:00Z", "NEW a\nline", "🔔 ccc-node no bracket"):
+            self.assertEqual(rx.report_layout(text, "action", "2026-12-07T00:00:00Z"), text)
+
+    def test_queued_body_keeps_first_line_and_reply_block(self) -> None:
+        txn, _ = rx.queue_payload(self.queue, self._notice("failed", "2026-12-07T00:00:00Z", "2026-12-07 09:00:00+0900",
+                                                           tier="action", record="a.json"), None)
+        aid = outbox.alert_id_of(self.queue, txn)
+        self.assertEqual(self._body(txn), f"[node-a] #{aid} {self.HEAD}\n등급: action · 시각: 2026-12-07 09:00:00 KST\n\nfailed"
+                                          f"\n\n{outbox.reply_choices(aid)}")
+
+    def test_condition_lines_are_still_removed_and_recorded(self) -> None:
+        key = "fw:node-a:hande:20261207T000000Z"
+        txn, _ = rx.queue_payload(self.queue, self._notice(f"down\n@fleet-alert opens={key}", "2026-12-07T00:00:00Z",
+                                                           "2026-12-07 09:00:00+0900", tier="action", record="c.json"), None)
+        body = self._body(txn)
+        self.assertNotIn("@fleet-alert", body)
+        self.assertIn("등급: action · 시각: 2026-12-07 09:00:00 KST\n\ndown\n\n", body)
+        with outbox.database(self.queue) as conn:
+            self.assertEqual(conn.execute("SELECT role, key FROM conditions WHERE txn=?", (txn,)).fetchall(), [("opens", key)])
+
+    def test_over_the_stored_limit_the_nodes_own_text_is_kept(self) -> None:
+        # A full-size text plus a long node label: the node's own text still fits the stored-body limit,
+        # the laid-out one (item line added) does not — the alert is kept as the node sent it.
+        ts, shown = "2026-12-07T00:00:00Z", "2026-12-07 09:00:00+0900"
+        content = "x" * (outbox.MAX_BODY_BYTES - len(f"{self.HEAD}\n\n{shown}".encode()))
+        f = self.root / "labels.json"
+        f.write_text(json.dumps({"node-a": "L" * 170}), encoding="utf-8")
+        payload = self._notice(content, ts, shown, tier="action", record="big.json")
+        self.assertEqual(len(payload["text"].encode()), outbox.MAX_BODY_BYTES)
+        txn, _ = rx.queue_payload(self.queue, payload, rx.NodeLabels(f))
+        aid = outbox.alert_id_of(self.queue, txn)
+        limit = outbox.MAX_BODY_BYTES + outbox.BODY_WITH_ID_SLACK_BYTES
+        tail = f"\n\n{outbox.reply_choices(aid)}"
+        laid_out = f"[{'L' * 170}] #{aid} {rx.report_layout(payload['text'], 'action', ts)}{tail}"
+        self.assertGreater(len(laid_out.encode()), limit)          # the case this test is about
+        self.assertEqual(self._body(txn), f"[{'L' * 170}] #{aid} {payload['text']}{tail}")
+        # Control: the same text with a short label has room for the item line.
+        short = self._notice(content, ts, shown, tier="action", record="big2.json")
+        txn2, _ = rx.queue_payload(self.queue, short, None)
+        self.assertIn("\n등급: action · 시각: 2026-12-07 09:00:00 KST\n\n", self._body(txn2))
+
+    def test_digest_summary_is_the_content_line_not_the_item_line(self) -> None:
+        old = "[노드A] #h3g9l4 🔔 ccc-node [AgentCronRun] · node-a\nagent-cron task x finished with execution status=success\n2026-12-07 09:00:00+0900"
+        new = ("[노드A] #h3g9l4 🔔 ccc-node [AgentCronRun] · node-a\n등급: info · 시각: 2026-12-07 09:00:00 KST\n\n"
+               "agent-cron task x finished with execution status=success")
+        self.assertEqual(policy.digest_item("h3g9l4", new), policy.digest_item("h3g9l4", old))
+        self.assertEqual(policy.digest_item("h3g9l4", new)[0], "#h3g9l4 노드A agent-cron task x finished with execution status=success")
+        # The receiver's item line and the digest's noise rule stay in step for every tier, with and without a time.
+        for tier in R.TIERS:
+            for ts in ("2026-12-07T00:00:00Z", None):
+                item = rx.report_layout(self.HEAD, tier, ts).split("\n")[1]
+                self.assertRegex(item, policy._NOISE_RE, item)
+
+
 if __name__ == "__main__":
     unittest.main()

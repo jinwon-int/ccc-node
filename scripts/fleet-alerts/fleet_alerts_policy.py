@@ -131,6 +131,8 @@ _HEADER_RE = re.compile(r"^\[(?P<label>[^\]]+)\] #(?P<aid>[0-9a-z]+) 🔔 \S+ \[
 _NOISE_RE = re.compile(
     r"^(?:scheduledAt|runId|exitCode|startedAt|finishedAt|attempt)=\S*$|^(?:stdout|stderr):\s*$"
     r"|^https?://\S+$|^\d{4}-\d\d-\d\d[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?$"
+    # #3064: the receiver's report item line ("등급: info · 시각: 2026-12-07 09:00:00 KST") is layout, not content.
+    r"|^등급: (?:info|notice|action|critical)(?: · 시각: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d KST)?$"
 )
 # Explicit problem signals only: status symbols, upper-case verdict words, failure statuses and non-zero failure
 # counts. Plain words like "실패"/"fail" also appear in issue titles and would reorder lists for nothing.
