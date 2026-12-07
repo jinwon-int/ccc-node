@@ -89,6 +89,11 @@ if [ "$REA_ONLY" = 1 ] && [ -z "${CCC_REA_MCP:-}" ]; then
   exit 2
 fi
 
+# SearXNG — Seoyoon shared web search (Tailnet-only endpoint; needs `tailscale` up).
+# URL is shared infra, not a secret. Override SEARXNG_URL env before running to repoint.
+# Used by the full run and --web-only.
+SEARXNG_URL="${SEARXNG_URL:-https://vps4.tail1546e7.ts.net:18443}"
+
 IS_TERMUX=0
 case "${PREFIX:-}" in */com.termux/files/usr) IS_TERMUX=1 ;; esac
 [ -n "${TERMUX_VERSION:-}" ] && IS_TERMUX=1
@@ -382,7 +387,6 @@ if [ "$WEB_ONLY" = 1 ]; then
   # re-registration: this mode only fills the web gap (#3015).
   echo "==> Registering missing web MCP servers (user scope)…"
   rc=0
-  SEARXNG_URL="${SEARXNG_URL:-https://vps4.tail1546e7.ts.net:18443}"
   web_add_missing searxng mcp-searxng mcp-searxng -e "SEARXNG_URL=$SEARXNG_URL" || rc=1
   web_add_missing context7 @upstash/context7-mcp context7-mcp || rc=1
   if [ "$(web_state firecrawl firecrawl-mcp firecrawl-mcp)" = absent ]; then
@@ -470,9 +474,7 @@ else
   echo "  - family-wiki: SKIPPED — wiki-agent not on PATH"
 fi
 
-# SearXNG — Seoyoon shared web search (Tailnet-only endpoint; needs `tailscale` up).
-# URL is shared infra, not a secret. Override SEARXNG_URL env before running to repoint.
-SEARXNG_URL="${SEARXNG_URL:-https://vps4.tail1546e7.ts.net:18443}"
+# SearXNG — Seoyoon shared web search; SEARXNG_URL is set near the top.
 add_stdio searxng mcp-searxng -e "SEARXNG_URL=$SEARXNG_URL"
 echo "  - searxng: $SEARXNG_URL"
 

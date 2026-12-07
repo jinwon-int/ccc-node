@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "claude" / "mcp-setup.sh"
-SECRET = "fc-test-key-3015-DO-NOT-PRINT"
+SENTINEL = "fc-sentinel-3015-must-not-print"
 SEP = "\x1f"
 
 FAKE_CLAUDE = """#!/usr/bin/env bash
@@ -66,9 +66,9 @@ class WebOnlyTest(unittest.TestCase):
     def write_config(self, servers):
         (self.home / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
 
-    def write_key(self):
+    def write_env_file(self):
         (self.home / ".hermes").mkdir(exist_ok=True)
-        (self.home / ".hermes" / ".env").write_text(f'FIRECRAWL_API_KEY="{SECRET}"\n')
+        (self.home / ".hermes" / ".env").write_text(f'FIRECRAWL_API_KEY="{SENTINEL}"\n')
 
     def run_script(self, *args, **extra_env):
         env = {
@@ -80,7 +80,7 @@ class WebOnlyTest(unittest.TestCase):
         }
         env.update(extra_env)
         proc = subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=60)
-        self.assertNotIn(SECRET, proc.stdout + proc.stderr)
+        self.assertNotIn(SENTINEL, proc.stdout + proc.stderr)
         return proc
 
     def calls(self):
@@ -92,12 +92,12 @@ class WebOnlyTest(unittest.TestCase):
         return {c[2]: c for c in self.calls() if c[:2] == ["mcp", "add"]}
 
     def test_adds_all_three_when_none_registered_and_hides_key(self):
-        self.write_key()
+        self.write_env_file()
         proc = self.run_script("--web-only")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         added = self.added()
         self.assertEqual(set(added), {"searxng", "context7", "firecrawl"})
-        self.assertIn(f"FIRECRAWL_API_KEY={SECRET}", added["firecrawl"])
+        self.assertIn(f"FIRECRAWL_API_KEY={SENTINEL}", added["firecrawl"])
         self.assertIn("SEARXNG_URL=https://searx.invalid", added["searxng"])
         for call in added.values():
             self.assertIn("user", call)
@@ -134,13 +134,13 @@ class WebOnlyTest(unittest.TestCase):
         self.assertIn("firecrawl: SKIPPED", proc.stderr)
 
     def test_add_failure_is_reported(self):
-        self.write_key()
+        self.write_env_file()
         proc = self.run_script("--web-only", CLAUDE_ADD_FAIL="1")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("registration failed", proc.stderr)
 
     def test_unreadable_config_changes_nothing(self):
-        self.write_key()
+        self.write_env_file()
         (self.home / ".claude.json").write_text("{not json")
         proc = self.run_script("--web-only")
         self.assertEqual(proc.returncode, 1)
