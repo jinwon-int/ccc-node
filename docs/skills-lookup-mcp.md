@@ -85,6 +85,9 @@ the local, stdlib-only, secret-free `family-skills` and `family-ops` servers
 
 `family-wiki` (external `wiki-agent`) and the networked/keyed `searxng`,
 `context7` and `firecrawl` servers stay manual via `./claude/mcp-setup.sh`.
+To add only the missing web servers (searxng, context7, firecrawl) without
+re-registering anything else, run `./claude/mcp-setup.sh --web-only` (#3015);
+it discards the `claude mcp add` output so the Firecrawl key is not printed.
 
 Web MCP launch refresh (#2315). Registering the web servers stays an operator
 choice, but once registered their launch must follow `mcp-setup.sh`: #2300

@@ -48,24 +48,36 @@
 #          custom launches are left alone, nothing is installed (a server
 #          whose package is not installed globally is skipped) and `claude mcp
 #          list` is not run. setup.sh runs this mode from the managed checkout.
+#        ./claude/mcp-setup.sh --web-only
+#          Register only the web MCP servers (searxng, context7, firecrawl)
+#          that are MISSING at user scope (#3015): the provider-switch-to-Claude
+#          fix (docs/bridge-ops.md). A server already registered is left
+#          exactly as it is, whatever its launch or env; family and opt-in
+#          servers are never touched. `claude mcp add` output is discarded so
+#          the Firecrawl key is never echoed, and the key is read from
+#          ~/.hermes/.env only when firecrawl is missing. `claude mcp list` is
+#          not run. Exit 1 when a missing server could not be registered (no
+#          Firecrawl key, install/register failure, unreadable config).
 set -uo pipefail
 
 FAMILY_ONLY=0
 BROWSER_ONLY=0
 REA_ONLY=0
 WEB_LAUNCH_ONLY=0
+WEB_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --family-only) FAMILY_ONLY=1 ;;
     --browser-only) BROWSER_ONLY=1 ;;
     --rea-only) REA_ONLY=1 ;;
     --web-launch-only) WEB_LAUNCH_ONLY=1 ;;
+    --web-only) WEB_ONLY=1 ;;
     -h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "mcp-setup.sh: unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
-if [ $((FAMILY_ONLY + BROWSER_ONLY + REA_ONLY + WEB_LAUNCH_ONLY)) -gt 1 ]; then
-  echo "mcp-setup.sh: --family-only, --browser-only, --rea-only and --web-launch-only are mutually exclusive" >&2
+if [ $((FAMILY_ONLY + BROWSER_ONLY + REA_ONLY + WEB_LAUNCH_ONLY + WEB_ONLY)) -gt 1 ]; then
+  echo "mcp-setup.sh: --family-only, --browser-only, --rea-only, --web-launch-only and --web-only are mutually exclusive" >&2
   exit 2
 fi
 if [ "$BROWSER_ONLY" = 1 ] && [ -z "${CCC_BROWSER_MCP_HOST:-}" ]; then
@@ -76,6 +88,11 @@ if [ "$REA_ONLY" = 1 ] && [ -z "${CCC_REA_MCP:-}" ]; then
   echo "mcp-setup.sh: --rea-only needs CCC_REA_MCP=on (or =off to remove); nothing changed" >&2
   exit 2
 fi
+
+# SearXNG — Seoyoon shared web search (Tailnet-only endpoint; needs `tailscale` up).
+# URL is shared infra, not a secret. Override SEARXNG_URL env before running to repoint.
+# Used by the full run and --web-only.
+SEARXNG_URL="${SEARXNG_URL:-https://vps4.tail1546e7.ts.net:18443}"
 
 IS_TERMUX=0
 case "${PREFIX:-}" in */com.termux/files/usr) IS_TERMUX=1 ;; esac
@@ -328,6 +345,67 @@ web_relaunch() {
   return 1
 }
 
+# web_add_missing <name> <npm-pkg> <bin-name> [-e KEY=VALUE...]: --web-only for
+# one server. Registers only when web_launch_state says `absent`; every other
+# state is left untouched. `claude` output is discarded (it would echo the
+# arguments, the Firecrawl key included). Returns 1 only on failure.
+web_state() { # web_state <name> <npm-pkg> <bin-name>: first field of web_launch_state
+  local s=""
+  IFS= read -r -d '' s < <(web_launch_state "$1" "$2" "$3" "") || true
+  printf '%s' "${s:-unreadable}"
+}
+
+web_add_missing() {
+  local name="$1" pkg="$2" binname="$3" state cli launch; shift 3
+  state="$(web_state "$name" "$pkg" "$binname")"
+  case "$state" in
+    absent) ;;
+    unreadable) echo "  ! $name: Claude user config unreadable — nothing changed" >&2; return 1 ;;
+    *) echo "  - $name: already registered — left untouched"; return 0 ;;
+  esac
+  npm ls -g "$pkg" >/dev/null 2>&1 || npm install -g "$pkg" >/dev/null 2>&1 || true
+  cli="$(global_cli "$pkg")" || cli=""
+  if [ -n "$cli" ] && [ -f "$cli" ]; then
+    set -- "$@" -- node "$cli"; launch="node $cli"
+  elif [ "$IS_TERMUX" = 1 ]; then
+    echo "  ! $name: SKIPPED — could not install/resolve $pkg globally" >&2
+    return 1
+  else
+    echo "  ! $name: global install of $pkg unavailable — falling back to npx -y (keeps a resident npm exec wrapper, #2299)"
+    set -- "$@" -- npx -y "$pkg"; launch="npx -y $pkg"
+  fi
+  if claude mcp add "$name" -s user "$@" >/dev/null 2>&1; then
+    echo "  - $name: registered ($launch)"
+    return 0
+  fi
+  echo "  ! $name: registration failed" >&2
+  return 1
+}
+
+if [ "$WEB_ONLY" = 1 ]; then
+  # No `claude mcp list` (it health-checks networked servers) and no family
+  # re-registration: this mode only fills the web gap (#3015).
+  echo "==> Registering missing web MCP servers (user scope)…"
+  rc=0
+  web_add_missing searxng mcp-searxng mcp-searxng -e "SEARXNG_URL=$SEARXNG_URL" || rc=1
+  web_add_missing context7 @upstash/context7-mcp context7-mcp || rc=1
+  if [ "$(web_state firecrawl firecrawl-mcp firecrawl-mcp)" = absent ]; then
+    FCKEY="$(grep -E '^FIRECRAWL_API_KEY=' "$HOME/.hermes/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"'"'"' ')"
+    if [ -n "$FCKEY" ]; then
+      web_add_missing firecrawl firecrawl-mcp firecrawl-mcp -e "FIRECRAWL_API_KEY=$FCKEY" || rc=1
+    else
+      echo "  ! firecrawl: SKIPPED — set FIRECRAWL_API_KEY in ~/.hermes/.env, then re-run." >&2
+      rc=1
+    fi
+    unset FCKEY
+  else
+    web_add_missing firecrawl firecrawl-mcp firecrawl-mcp || rc=1
+  fi
+  echo "==> Done (web-only: family-skills, family-ops, family-wiki, fleet-browser, rea and registered web servers untouched)."
+  echo "    New registrations apply to new Claude sessions; check with the doctor 'claude web MCP' row."
+  exit "$rc"
+fi
+
 if [ "$WEB_LAUNCH_ONLY" = 1 ]; then
   # No `claude mcp list` (it health-checks networked servers), no npm install,
   # no ~/.hermes/.env read: the existing registration's env is the source.
@@ -396,9 +474,7 @@ else
   echo "  - family-wiki: SKIPPED — wiki-agent not on PATH"
 fi
 
-# SearXNG — Seoyoon shared web search (Tailnet-only endpoint; needs `tailscale` up).
-# URL is shared infra, not a secret. Override SEARXNG_URL env before running to repoint.
-SEARXNG_URL="${SEARXNG_URL:-https://vps4.tail1546e7.ts.net:18443}"
+# SearXNG — Seoyoon shared web search; SEARXNG_URL is set near the top.
 add_stdio searxng mcp-searxng -e "SEARXNG_URL=$SEARXNG_URL"
 echo "  - searxng: $SEARXNG_URL"
 
