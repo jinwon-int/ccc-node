@@ -26,6 +26,7 @@ from telegram_bot.core.approval_contract import build_approval_snapshot
 from telegram_bot.core.matrix.bot import MatrixBot
 
 from .opinion import DEFAULT_TIMEOUT_S as OPINION_TIMEOUT_S, run_opinion
+from .opinion_context import ContextResult, build_context as build_opinion_context
 from .state import HandeConfigError, load_config
 from .steward import (
     STEWARD_SERVER,
@@ -156,13 +157,19 @@ class HandeBot(HandeWaitStatusMixin, MatrixBot):
         config = self.load_config()
         agent = str(config.get("agent_name") or os.environ.get("CCC_PUSH_FLEET_NODE") or "agent")
         model = config.get("opinion_model")
+        try:
+            context = await build_opinion_context(config, str(job.get("body") or ""))
+        except Exception as error:  # fail-open: the turn runs without node material
+            context = ContextResult(meta={"enabled": True, "error": type(error).__name__})
         text = await run_opinion(
             job,
             agent=agent,
             model=str(model) if isinstance(model, str) and model else None,
             timeout_s=int(config.get("opinion_timeout_s") or OPINION_TIMEOUT_S),
+            context=context.text,
         )
-        logger.info("hande: opinion-only turn served room=%s", job.get("room_id"))
+        # #3059: sizes / timings / skip reasons only, never the material.
+        logger.info("hande: opinion-only turn served room=%s context=%s", job.get("room_id"), context.meta)
         return TurnResult(text=text, session_id=None)
 
     def _steward_approve_all(self) -> bool:
