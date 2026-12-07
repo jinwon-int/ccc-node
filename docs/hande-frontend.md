@@ -98,7 +98,8 @@ prompt-level guard; tool use in the turn is still governed by the node's normal 
 }
 ```
 
-- `send_to_user_tool` (default off, #2942) gives the model one tool, `send_to_user(message)`
+- `send_to_user_tool` (#2942; unset = same as `interim_frames`, an explicit `true`/`false`
+  wins) gives the model one tool, `send_to_user(message)`
   (`mcp__bridge__send_to_user`, `core/send_to_user.py`), for content the owner must receive
   exactly as written before the turn ends — text to paste elsewhere, exact values.
   - Why: on Claude Fable 5.x / Mythos 5.x / Opus 5.5, text written between tool calls comes

@@ -68,7 +68,7 @@ DEFAULT_WAIT_STATUS_INTERVAL_S = 120
 MIN_WAIT_STATUS_INTERVAL_S = 30
 MAX_WAIT_STATUS_INTERVAL_S = 240
 DEFAULT_SOCKET_MODE = 0o660
-# ``send_to_user_tool`` (#2942, default off): give the model a ``send_to_user``
+# ``send_to_user_tool`` (#2942, default = ``interim_frames``): give the model a ``send_to_user``
 # tool that posts its message into the turn's room verbatim, as one ``interim``
 # frame. Needs ``interim_frames``. A session only gets the tool from its first
 # turn, so switching it on takes effect with each room's next new session.
@@ -200,6 +200,11 @@ def _validate_knobs(config: Mapping[str, Any]) -> dict[str, Any]:
         if type(value) is not bool:
             raise HandeConfigError(f"hande config {key!r} must be true or false")
         knobs[key] = value
+    # ``send_to_user_tool`` left unset follows ``interim_frames`` (#2942, way B):
+    # the tool delivers as an ``interim`` frame, so it is on wherever interim
+    # bubbles are and stays off where they are not. An explicit value still wins.
+    if "send_to_user_tool" not in config:
+        knobs["send_to_user_tool"] = knobs["interim_frames"]
     # Heartbeat-as-interim cadence: the ``⏳ Working`` line is re-posted at most this
     # often while the tool label is unchanged (a tool change posts at once).
     interval_raw = config.get("status_interim_interval_s", DEFAULT_STATUS_INTERIM_INTERVAL_S)
