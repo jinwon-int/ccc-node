@@ -110,6 +110,58 @@ root-owned allowlist for that unit **and verb** before invoking
 no journal lines. The allowlist bounds what the account *can* do; whether an
 action also needs owner approval (non-fleet units) is still the policy above.
 
+### Read-only wrapper: `ccc-ro` (#2892)
+
+Most of a node account's ad-hoc `sudo` is reading root-owned state (`cat`,
+`ls`, `stat`, `grep`, `tail`, `crontab -l`, `docker ps`, firewall listings).
+`scripts/ccc-ro.sh` gives those reads a fixed, allowlisted form so blanket
+`NOPASSWD: ALL` can be replaced by a few wrapper lines. It never writes, never
+runs a caller-supplied program, and never prints environment values.
+
+Install it like `ccc-service-control`: `/usr/local/libexec/ccc-ro`,
+`root:root 0755`, with `/etc/ccc-node/ro.allow` `root:root 0600`:
+
+```text
+# <kind> <absolute normalised path>  — paths are prefixes (a tree)
+path /var/lib/example-app      # ls, stat, sha256, du, find (depth 1-3): metadata only
+read /var/log/example-deploy.log   # cat (256 KiB cap), tail (1-500), grep -E (500 lines)
+env  /etc/default/example-worker   # env-names: variable NAMES only
+repo /opt/example-checkout     # git-head: `git log -1` hash/date/refs (no hooks, no fsmonitor)
+cmd  fw                        # ufw status verbose, iptables -S, nft list ruleset
+cmd  cron-root                 # crontab -l -u root
+cmd  docker-ps                 # docker ps -a, fixed Names/Image/Status format
+cmd  proc-env-names            # NAMES in /proc/<pid>/environ
+```
+
+```text
+ccc-agent ALL=(root) NOPASSWD: /usr/local/libexec/ccc-ro *
+```
+
+Fail-closed rules the wrapper enforces itself (tested by `scripts/ccc-ro.test.sh`):
+
+- Every path argument must be absolute; it is resolved with `realpath -e` and
+  the **resolved** path must sit inside a grant of the right kind (`/x` does
+  not cover `/x2`). A symlink pointing out of a grant is refused.
+- A resolved path whose file or any ancestor is owned by the calling account
+  (`SUDO_UID`), is world writable, or is group writable by a group the caller
+  belongs to (`id -G`; an unknown membership counts as belonging) is refused —
+  sticky ancestors such as `/tmp` excepted — so the caller cannot swap the
+  target after the check.
+- Content reads (`cat`/`tail`/`grep`) refuse secret-shaped names (`*.env`,
+  `*.pem`, `*.key`, `id_*`, `*secret*`, `*token*`, `*passw*`, `.credentials*`,
+  `authorized_keys`, sudoers/shadow, `/proc`) **and any file under an `env`
+  grant** — list env files under `env` so only their names are readable. Name
+  matching cannot recognise every secret: do not put a `read` grant over a
+  directory that holds secret files.
+- The allowlist itself must be root-owned, a regular non-symlink file and not
+  group/world writable; an unknown kind, unknown `cmd`, relative or
+  non-normalised path, or a grant of `/` makes every call fail.
+- Each real run logs one line (`ccc-sudo: ccc-ro <subcommand> caller_uid=…`)
+  to the journal, without arguments' contents.
+
+`journalctl -u <unit>` and `systemctl show` need no sudo for an account in the
+`adm` group, so they are deliberately not wrapped.
+
 ### Token lock lifetime
 
 The token PID file under `~/.telegram-bot-locks/` also carries the kernel
