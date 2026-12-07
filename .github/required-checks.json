@@ -45,6 +45,12 @@
       "workflow": "codeql.yml",
       "job_id": "analyze",
       "job_name": "codeql-python"
+    },
+    {
+      "context": "fleet-eval-gate",
+      "workflow": "fleet-eval.yml",
+      "job_id": "fleet-eval-gate",
+      "job_name": "fleet-eval-gate"
     }
   ]
 }

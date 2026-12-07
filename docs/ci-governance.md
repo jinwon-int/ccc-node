@@ -20,6 +20,7 @@ protection API field; rulesets call the analogous field `integration_id`.
 | `bridge-tests (3.12)` | `harness-ci` |
 | `wheel-smoke` | `harness-ci` |
 | `codeql-python` | `codeql` |
+| `fleet-eval-gate` | `fleet-eval` |
 
 The first five contexts were already enforced by legacy branch protection.
 After the approved #350 post-merge mutation, CodeQL is required under the
@@ -33,6 +34,15 @@ the same approved post-merge operation pattern as #350: mutate only
 list on failure. Workflow job names and this manifest are guarded by
 `tests/test_ci_required_contexts.py` so a rename cannot silently strand the
 live required context.
+
+`fleet-eval-gate` (agent-olympics#325 slice 4f) is the eighth declared context.
+It calls no model and no secret; it compares an operator-recorded run of the
+PR's overlay with the newest `main` run (`eval/README.md`). Its live
+required-check addition follows the same approved post-merge operation:
+save the protection and ruleset `18203378` readbacks, add only
+`fleet-eval-gate` (app `15368`) to `required_status_checks`, read both back,
+and run `scripts/ccc_ci_check_drift.py`. Rollback restores the saved
+seven-context list.
 
 `validate-harness` is an aggregator job since #1482: the work runs in
 `validate-harness-static` (non-test phases, once) and the

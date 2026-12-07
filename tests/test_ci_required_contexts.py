@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = REPO_ROOT / ".github" / "required-checks.json"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 CODEQL_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "codeql.yml"
+FLEET_EVAL_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "fleet-eval.yml"
 DEPENDABOT = REPO_ROOT / ".github" / "dependabot.yml"
 POLICY = REPO_ROOT / "docs" / "ci-governance.md"
 
@@ -22,6 +23,7 @@ EXPECTED_CONTEXTS = [
     "bridge-tests (3.12)",
     "wheel-smoke",
     "codeql-python",
+    "fleet-eval-gate",
 ]
 
 
@@ -52,6 +54,7 @@ def test_required_contexts_match_explicit_workflow_job_names():
     workflows = {
         "ci.yml": CI_WORKFLOW.read_text(encoding="utf-8"),
         "codeql.yml": CODEQL_WORKFLOW.read_text(encoding="utf-8"),
+        "fleet-eval.yml": FLEET_EVAL_WORKFLOW.read_text(encoding="utf-8"),
     }
 
     for check in manifest["checks"]:

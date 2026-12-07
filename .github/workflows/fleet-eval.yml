@@ -1,6 +1,7 @@
 name: fleet-eval
 
-# Fleet evaluation gate, observation phase (agent-olympics#325 slice 4c).
+# Fleet evaluation gate, required check (agent-olympics#325 slice 4f; observed
+# 2026-11-23..12-07 in slice 4c).
 #
 # Compares an operator-recorded, body-free Q-set run of this PR's overlay
 # (eval/fleet-eval.lock.json: claude/output-styles/ccc-report.md +
@@ -9,11 +10,11 @@ name: fleet-eval
 # pinned commit and runs scripts/fleet-eval-ci.js, which only reads git objects
 # of this checkout. See eval/README.md.
 #
-# continue-on-error while observed; the job becomes a required context (and
-# loses continue-on-error) only in slice 4f, together with
-# .github/required-checks.json. No workflow-level `paths:` filter on purpose: a
-# required check that is skipped never reports. The job decides
-# `not_applicable` itself.
+# Required context `fleet-eval-gate` (.github/required-checks.json); every
+# non-zero exit blocks the PR and its merge-queue group. The fail and re-record
+# rule is in agent-olympics docs/fleet-eval.md "Enforcement (slice 4f)". No
+# workflow-level `paths:` filter on purpose: a required check that is skipped
+# never reports. The job decides `not_applicable` itself.
 
 on:
   pull_request:
@@ -31,7 +32,6 @@ jobs:
     name: fleet-eval-gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -66,7 +66,7 @@ jobs:
             --repo-dir . --base "$BASE_SHA" --head "$head" | tee fleet-eval.txt
           rc=${PIPESTATUS[0]}
           {
-            echo '### fleet-eval-gate (observation)'
+            echo '### fleet-eval-gate (enforced)'
             echo '```'
             cat fleet-eval.txt
             echo '```'
