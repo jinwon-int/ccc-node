@@ -337,23 +337,29 @@ class Row:
     action: str
 
 
-def _read_degraded_log(path: Path) -> tuple[int, str]:
-    """Count non-empty lines in a degraded log and return the last one (#1675).
+def _split_degraded_log(path: Path, max_age_days: int) -> tuple[int, int, str]:
+    """(recent, old, latest_recent) lines of a degraded log (#3061 C).
 
-    A missing log is (0, "") -- not an error. Only an unreadable one raises,
-    so the caller can tell "nothing failed" from "cannot tell".
+    A line older than ``max_age_days`` (by its leading ISO timestamp) is history:
+    it is counted but must not keep a check in 경고 for months and hide the
+    verdicts behind it. A line without a readable timestamp counts as recent.
     """
     if path.is_symlink() or not path.is_file():
-        return 0, ""
-    count = 0
+        return 0, 0, ""
+    recent = old = 0
     latest = ""
     with path.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
             stripped = line.strip()
-            if stripped:
-                count += 1
+            if not stripped:
+                continue
+            age = _iso_age_days(stripped.split()[0])
+            if age is not None and age >= max_age_days:
+                old += 1
+            else:
+                recent += 1
                 latest = stripped
-    return count, latest
+    return recent, old, latest
 
 
 def _newest_ledger_stamp(path: Path) -> str | None:
@@ -3963,70 +3969,67 @@ class Doctor:
             self.add("정상", item, "hook=absent", "none")
             return
 
+        # #3061 C: every verdict is computed and the most severe leads; a failure
+        # record no longer returns early and hides the ledger's own state, and a
+        # failure older than the silence window is history, not a live defect.
+        parts: list[tuple[str, str, str]] = []
         degraded_log = usage_dir / "degraded.log"
         try:
-            degraded_lines, latest_reason = _read_degraded_log(degraded_log)
-        except OSError:
-            self.add(
-                "수동필요",
-                item,
-                "degraded_log=unreadable",
-                f"inspect {degraded_log} permissions",
+            recent, old, latest_reason = _split_degraded_log(
+                degraded_log, self._TELEMETRY_SILENT_DAYS
             )
-            return
-        if degraded_lines:
-            # A recording path is failing right now. Report it as a defect on
-            # its own terms -- do not fold it into the staleness verdict, which
-            # answers a different question.
-            self.add(
+        except OSError:
+            parts.append(("수동필요", "degraded_log=unreadable",
+                          f"inspect {degraded_log} permissions"))
+            recent = old = 0
+            latest_reason = ""
+        if recent:
+            # A recording path is failing right now -- a defect on its own terms.
+            parts.append((
                 "경고",
-                item,
-                f"degraded={degraded_lines}; latest={latest_reason[-60:]}",
+                f"degraded={recent}; latest={latest_reason[-60:]}",
                 "a skill-usage recording path is failing; ledger emptiness "
                 "cannot be read as non-use until this is resolved (#1675)",
-            )
-            return
+            ))
 
         ledger = usage_dir / "usage.jsonl"
         if ledger.is_symlink() or not ledger.is_file():
-            self.add(
+            parts.append((
                 "경고",
-                item,
                 "hook=wired; ledger=absent",
                 "the hook is installed but has never recorded a skill load; "
                 "confirm a skill loads on this node before its zeros count as "
                 "retirement evidence (#1648)",
-            )
-            return
-        try:
-            newest = _newest_ledger_stamp(ledger)
-        except OSError:
-            self.add(
-                "수동필요",
-                item,
-                "ledger=unreadable",
-                f"inspect {ledger} permissions",
-            )
-            return
-        if newest is None:
-            self.add("경고", item, "ledger=empty", "ledger exists but holds no usable record")
-            return
-        age_days = _iso_age_days(newest)
-        if age_days is None:
-            self.add("정상", item, "newest=unparsable", "none")
-            return
-        status = f"newest={age_days}d"
-        if age_days < self._TELEMETRY_SILENT_DAYS:
-            self.add("정상", item, status, "none")
-            return
-        self.add(
-            "경고",
-            item,
-            status,
-            f"no skill load recorded in {age_days}d; this node is either idle "
-            "or its telemetry is silently broken — the two are what #1675 "
-            "exists to separate",
-        )
+            ))
+        else:
+            try:
+                newest = _newest_ledger_stamp(ledger)
+            except OSError:
+                newest = ""
+                parts.append(("수동필요", "ledger=unreadable", f"inspect {ledger} permissions"))
+            if newest is None:
+                parts.append(("경고", "ledger=empty", "ledger exists but holds no usable record"))
+            elif newest:
+                age_days = _iso_age_days(newest)
+                if age_days is None:
+                    parts.append(("정상", "newest=unparsable", "none"))
+                elif age_days < self._TELEMETRY_SILENT_DAYS:
+                    parts.append(("정상", f"newest={age_days}d", "none"))
+                else:
+                    parts.append((
+                        "경고",
+                        f"newest={age_days}d",
+                        f"no skill load recorded in {age_days}d; this node is either idle "
+                        "or its telemetry is silently broken (#1675); if this node runs a "
+                        "hande bridge, also check the 'bridge settings chain' row (#3061)",
+                    ))
+        rank = {"수동필요": 0, "경고": 1, "정상": 2}
+        parts.sort(key=lambda part: rank.get(part[0], 1))
+        statuses = [status for _klass, status, _action in parts]
+        if old:
+            statuses.append(f"old_degraded={old} (>{self._TELEMETRY_SILENT_DAYS}d, ignored)")
+        klass, _status, action = parts[0]
+        self.add(klass, item, "; ".join(statuses), action)
 
     def check_self_update_stall(self) -> None:
         """Report whether the last self-update attempt ended in a stall.
