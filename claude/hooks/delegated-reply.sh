@@ -16,6 +16,11 @@
 set -uo pipefail
 trap 'exit 0' EXIT
 case "${CCC_DELEGATED_SHADOW:-1}" in 0|false|no|off) exit 0 ;; esac
+# A distill run feeds a headless `claude` the session transcript as its prompt. Its hold words and
+# PR numbers are the transcript's, not the owner's reply: the 1-week review after the fleet opt-in
+# found all 8 `hold` rows written 1–4 s after an auto-distill model call (#2137). Same guard as
+# checkpoint.sh / load-memory.sh / evidence-gate.sh.
+[ -n "${CLAUDE_DISTILL_INFLIGHT:-}${CCC_AUTO_DISTILL_INFLIGHT:-}" ] && exit 0
 STATE="${CCC_STATE_DIR:-${HOME:-/nonexistent}/.claude/state}/delegated-approval"
 [ -e "$STATE/reply-hook.on" ] || exit 0
 [ -e "$STATE/open-asks" ] || exit 0
