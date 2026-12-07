@@ -283,6 +283,42 @@ that does not declare `hande` an unreadable file is reported as not applicable.
 Doctor does not alert; relay outages are announced once, off-host, by the relay
 watchdog (family-messenger#426).
 
+## Watch: `relay_diverged` → owner alert
+
+Since family-messenger#813 (S1 `epoch_regressed`, S3 `not_a_member`) and #942
+(S4 `undecryptable_run`), each room in the bot's `health.json` carries
+`relay_diverged` — `null` while the room is in step with the relay, otherwise
+`{reason, relay_epoch, local_epoch}`. The bot only reports it; doctor (above)
+does not alert. `scripts/hande_bot_divergence_watch.py` turns it into one owner
+alert per divergence (#942 B1/C1):
+
+- reads the same files as doctor (`CCC_HANDE_BOT_HEALTH` or repeated `--health`
+  overrides; a missing file means no bot on this host and is not an error);
+- a room that turns diverged writes one push-spool record at tier `action`
+  (re-notified at 15 min / 1 h / 4 h until answered) carrying
+  `@fleet-alert opens=relay_diverged:<room>:<reason>:<relay_epoch>`;
+- the same room back in step writes one `info` record with the matching
+  `resolves=` marker, which closes the open alert's re-notify chain;
+- a state file (`~/.claude/state/hande-bot-divergence-watch/state.json`) keeps
+  it edge-triggered — a divergence that persists pages once; a health file that
+  cannot be read leaves the state alone (nothing is resolved unseen);
+- key parts that are not short and plain (long or non-ASCII room names) become
+  an 8-hex digest so the owner spool does not mask them.
+
+Run it on each bot host as an agent-cron command task (it exits 0; the page goes
+through the spool, not through the task's failure alarm):
+
+```bash
+scripts/agent-cron.sh add hande-bot-divergence-watch --schedule '*/5 * * * *' \
+  --timezone Asia/Seoul --notify owner-on-failure --catch-up-policy skip \
+  --argv python3 --argv "$PWD/scripts/hande_bot_divergence_watch.py"
+scripts/agent-cron.sh run hande-bot-divergence-watch --dry-run
+python3 scripts/hande_bot_divergence_watch.py --dry-run   # what would be paged now
+```
+
+The bot writes `health.json` `0640`; the task must run as root or in the bot's
+group, like doctor.
+
 ## Doctor: `hande bridge status`
 
 The bridge side of the same pair: doctor finds `python -m telegram_bot --path <home>`
