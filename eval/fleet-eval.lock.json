@@ -1,6 +1,6 @@
 {
   "schemaVersion": "fleet-eval-lock-v1",
-  "agentOlympics": "bc326bb252fc821b0428253974847d7bb94df46f",
+  "agentOlympics": "858e049ed31d1558963883d13795272e0b86693d",
   "repo": "jinwon-int/ccc-node",
   "lane": "claude-code-overlay",
   "overlay": ["claude/output-styles/ccc-report.md", "claude/CLAUDE.md.template"],
