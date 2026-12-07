@@ -130,12 +130,19 @@ Claude, including the rollback above, therefore adds these steps:
    `.telegram_bot/.env` (key name and mode only), and the `claude web MCP` row
    of `scripts/ccc-doctor.sh`.
 2. If the row is `경고`, include the fix in the switch plan the owner approves.
-   - (A): register only the missing web servers at user scope. The full
-     `mcp-setup.sh` run also re-registers family servers, and its
-     `claude mcp add` output can echo the Firecrawl key, so discard that output.
-   - (B): set the bridge mode. It takes effect at the bridge restart that the
-     switch already needs.
-   Read keys from the node's env file. Never print or copy them.
+   The fleet policy is **A required, B recommended** (owner decision
+   2026-12-02, Family Wiki TM-4771): (B) alone does not fix the row, because it
+   covers bridge sessions only and never brings Context7.
+   - (A), required: run `claude/mcp-setup.sh --web-only`. It registers only
+     the web servers (searxng, context7, firecrawl) missing at user scope,
+     leaves registered ones and the family servers alone, reads the Firecrawl
+     key from `~/.hermes/.env` and discards the `claude mcp add` output, so the
+     key is never printed. Do not use the full `mcp-setup.sh` run for this: it
+     also re-registers the family servers and does not discard that output.
+   - (B), recommended: set the bridge mode. It takes effect at the bridge
+     restart that the switch already needs; on a node where the switch needs
+     no restart, (B) waits for its own restart approval.
+   Never print or copy the keys.
 3. After the switch, the `claude web MCP` row must be `정상`. User-scope
    registration applies to new sessions only.
 
