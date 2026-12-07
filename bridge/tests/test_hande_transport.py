@@ -1968,15 +1968,15 @@ async def test_moderator_turn_admitted_only_in_a_moderated_room(tmp_path: Path) 
     try:
         bot = await FakeBot.connect(served.path)
         # Moderator bot, moderated room, via marker -> runs, job marked.
-        await bot.send(bot.turn("t-m1", "q", sender="@seoseo-bot:hande", room="team1", via="moderator"))
+        await bot.send(bot.turn("t-m1", "q", sender="@moderator-bot:hande", room="team1", via="moderator"))
         await bot.recv_kind("result")
         assert served.runner.jobs[0]["room_id"] == "team1"
         assert served.runner.jobs[0]["via"] == "moderator"
         # Same sender without the marker -> still refused.
-        await bot.send(bot.turn("t-m2", "q", sender="@seoseo-bot:hande", room="team1"))
+        await bot.send(bot.turn("t-m2", "q", sender="@moderator-bot:hande", room="team1"))
         assert await bot.recv() == {"type": "rejected", "turn_id": "t-m2", "reason": "sender-not-allowed"}
         # Marker in a room that is not moderated -> refused.
-        await bot.send(bot.turn("t-m3", "q", sender="@seoseo-bot:hande", room="agent", via="moderator"))
+        await bot.send(bot.turn("t-m3", "q", sender="@moderator-bot:hande", room="agent", via="moderator"))
         assert await bot.recv() == {"type": "rejected", "turn_id": "t-m3", "reason": "room-not-allowed"}
         # Unknown marker value -> invalid.
         await bot.send(bot.turn("t-m4", "q", room="team1", via="owner"))
@@ -1995,7 +1995,7 @@ async def test_moderated_rooms_empty_keeps_old_refusal(tmp_path: Path) -> None:
     served = await _serve(tmp_path)
     try:
         bot = await FakeBot.connect(served.path)
-        await bot.send(bot.turn("t-n1", "q", sender="@seoseo-bot:hande", room="agent", via="moderator"))
+        await bot.send(bot.turn("t-n1", "q", sender="@moderator-bot:hande", room="agent", via="moderator"))
         assert await bot.recv() == {"type": "rejected", "turn_id": "t-n1", "reason": "room-not-allowed"}
         assert served.runner.jobs == []
         await bot.close()

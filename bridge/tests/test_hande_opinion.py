@@ -34,8 +34,8 @@ def test_argv_turns_every_tool_off() -> None:
 
 
 def test_prompt_names_agent_room_and_rules_and_is_bounded() -> None:
-    text = opinion.build_prompt("question", agent="sogyo", room="team1")
-    assert '"sogyo"' in text and '"team1"' in text and "No tools" in text and text.endswith("question")
+    text = opinion.build_prompt("question", agent="agent-a", room="team1")
+    assert '"agent-a"' in text and '"team1"' in text and "No tools" in text and text.endswith("question")
     big = opinion.build_prompt("x" * (opinion.PROMPT_MAX_BYTES * 2) + "TAIL", agent="a", room="r")
     assert len(big.encode()) <= opinion.PROMPT_MAX_BYTES and big.endswith("TAIL")
 
@@ -44,7 +44,7 @@ def test_run_returns_cli_text_and_passes_isolation(tmp_path: Path) -> None:
     seen = tmp_path / "args"
     cli = _fake_cli(tmp_path, f'printf "%s\\n" "$@" > "{seen}"; echo "  my view  "\n')
     job = {"room_id": "team1", "body": "what do you think?"}
-    out = asyncio.run(opinion.run_opinion(job, agent="nosuk", cli=str(cli), env=dict(os.environ)))
+    out = asyncio.run(opinion.run_opinion(job, agent="agent-b", cli=str(cli), env=dict(os.environ)))
     assert out == "my view"
     args = seen.read_text().splitlines()
     assert args[0] == "-p" and "--strict-mcp-config" in args and "--no-session-persistence" in args
@@ -82,8 +82,8 @@ def test_config_validates_moderated_rooms() -> None:
         "socket_path": "/run/ccc-hande/responder.sock",
     }
     assert validate_config(base)["moderated_rooms"] == []
-    cfg = validate_config({**base, "moderated_rooms": ["team1"], "agent_name": "소교", "opinion_timeout_s": 120})
-    assert cfg["moderated_rooms"] == ["team1"] and cfg["agent_name"] == "소교" and cfg["opinion_timeout_s"] == 120
+    cfg = validate_config({**base, "moderated_rooms": ["team1"], "agent_name": "에이전트A", "opinion_timeout_s": 120})
+    assert cfg["moderated_rooms"] == ["team1"] and cfg["agent_name"] == "에이전트A" and cfg["opinion_timeout_s"] == 120
     for bad in (
         {"moderated_rooms": ["team9"]},
         {"family_rooms": ["team1"], "moderated_rooms": ["team1"]},
