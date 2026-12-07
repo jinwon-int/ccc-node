@@ -26,8 +26,23 @@ reports one of:
 | `stale_run` | the added run was recorded for an older overlay |
 | `pass` / `fail` | the gate compared the new run with the newest `main` run for the old overlay |
 
-The job is `continue-on-error` while the gate is observed (agent-olympics#325
-slice 4c). It becomes a required check only after two weeks of results (4f).
+`fleet-eval-gate` is a **required check** (agent-olympics#325 slice 4f, after
+two weeks of observation 2026-11-23..12-07: 279 runs, 0 errors, 0 `fail`).
+Every non-zero result blocks the PR and its merge-queue group:
+`candidate_needed`, `stale_run` and `baseline_needed` until an operator records
+a run, `fail` as described below, and an input error (exit 2) until the run
+files are fixed. A `merge_group` run reports `stale_run` when another PR changed
+an overlay file on `main` after the run was recorded; the queue evicts the PR
+and it re-enters after a new run and a fresh exact-head approval.
+
+**A `fail`.** Tolerance stays 0. One re-record is allowed only when the single
+drop is one item falling to 1 of 3 attempts (the A/A run showed
+`hande-reply-008` doing that). Keep the failing run file in the PR, add one new
+run, and name both run ids in a PR comment; the newest run decides. Any other
+`fail` is a regression candidate: fix or close the PR, do not re-record again.
+CI cannot enforce the one-retry limit — it rests on the same trust as the
+unsigned runs. Full rule: agent-olympics `docs/fleet-eval.md`
+"Enforcement (slice 4f)".
 
 ## Recording a run
 
