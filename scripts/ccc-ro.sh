@@ -38,11 +38,19 @@ dry_run="${CCC_RO_DRY_RUN:-0}"
 if [ "$dry_run" = 1 ]; then
   allowlist="${CCC_RO_ALLOWLIST:-/etc/ccc-node/ro.allow}"
   caller_uid="${CCC_RO_TEST_CALLER_UID:-${SUDO_UID:-}}"
+  caller_gids="${CCC_RO_TEST_CALLER_GIDS-unset}"
 else
   allowlist='/etc/ccc-node/ro.allow'
   caller_uid="${SUDO_UID:-}"
 fi
 case "$caller_uid" in ''|*[!0-9]*) caller_uid='' ;; esac
+# Groups the caller belongs to.  'unknown' (lookup failed) makes every
+# group-writable path count as caller-writable — the conservative answer.
+if [ "${caller_gids:-unset}" = unset ]; then
+  if [ -z "$caller_uid" ]; then caller_gids=''
+  else caller_gids="$(id -G -- "$caller_uid" 2>/dev/null)" || caller_gids=unknown
+  fi
+fi
 
 [ -e "$allowlist" ] || die "allowlist missing: $allowlist"
 [ ! -L "$allowlist" ] || die 'allowlist must not be a symlink'
@@ -93,14 +101,24 @@ under() {
 
 # A path the caller could rename or re-point between our check and the read
 # would let them swap in /etc/shadow.  Refuse any resolved path whose file or
-# ancestor is owned by the caller or is group/world writable without sticky.
+# ancestor is owned by the caller, world writable, or group writable by a group
+# the caller is in (or whose membership is unknown) — sticky ancestors excepted.
+in_caller_group() {
+  [ "$caller_gids" = unknown ] && return 0
+  case " $caller_gids " in *" $1 "*) return 0 ;; esac
+  return 1
+}
 caller_controlled() {
-  local p="$1" uid mode
+  local p="$1" uid gid mode writable
   while :; do
     uid="$(stat -c '%u' -- "$p" 2>/dev/null)" || return 0
+    gid="$(stat -c '%g' -- "$p" 2>/dev/null)" || return 0
     mode="$(stat -c '%a' -- "$p" 2>/dev/null)" || return 0
     [ -n "$caller_uid" ] && [ "$uid" = "$caller_uid" ] && return 0
-    if (( (10#$mode % 1000 / 10 % 10 & 2) != 0 || (10#$mode % 10 & 2) != 0 )); then
+    writable=0
+    (( (10#$mode % 10 & 2) != 0 )) && writable=1
+    (( (10#$mode % 1000 / 10 % 10 & 2) != 0 )) && in_caller_group "$gid" && writable=1
+    if [ "$writable" = 1 ]; then
       # sticky (1xxx) directories such as /tmp are fine for ancestors only
       [ -d "$p" ] && [ "$p" != "$1" ] && (( 10#$mode / 1000 % 10 & 1 )) || return 0
     fi

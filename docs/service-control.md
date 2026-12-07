@@ -143,8 +143,10 @@ Fail-closed rules the wrapper enforces itself (tested by `scripts/ccc-ro.test.sh
   the **resolved** path must sit inside a grant of the right kind (`/x` does
   not cover `/x2`). A symlink pointing out of a grant is refused.
 - A resolved path whose file or any ancestor is owned by the calling account
-  (`SUDO_UID`) or is group/world writable (sticky ancestors such as `/tmp`
-  excepted) is refused, so the caller cannot swap the target after the check.
+  (`SUDO_UID`), is world writable, or is group writable by a group the caller
+  belongs to (`id -G`; an unknown membership counts as belonging) is refused —
+  sticky ancestors such as `/tmp` excepted — so the caller cannot swap the
+  target after the check.
 - Content reads (`cat`/`tail`/`grep`) refuse secret-shaped names (`*.env`,
   `*.pem`, `*.key`, `id_*`, `*secret*`, `*token*`, `*passw*`, `.credentials*`,
   `authorized_keys`, sudoers/shadow, `/proc`) **and any file under an `env`

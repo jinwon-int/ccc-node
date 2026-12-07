@@ -92,7 +92,13 @@ chmod o+w "$T/logs"
 ok "world-writable non-sticky ancestor refused" expect_deny cat "$T/logs/run.log"
 chmod o-w "$T/logs"
 chmod g+w "$T/logs/run.log"
-ok "group-writable target refused" expect_deny cat "$T/logs/run.log"
+ok "group-writable target refused (caller groups unknown)" expect_deny cat "$T/logs/run.log"
+G="$(stat -c '%g' "$T/logs/run.log")"
+ok "group-writable target refused when caller is in that group" bash -c 'CCC_RO_TEST_CALLER_GIDS="1 '"$G"' 2" CCC_RO_ALLOWLIST="'"$ALLOW"'" CCC_RO_DRY_RUN=1 CCC_RO_TEST_CALLER_UID='"$CALLER"' bash "'"$WRAPPER"'" cat "'"$T"'/logs/run.log" >/dev/null 2>&1; [ $? -ne 0 ]'
+ok "group-writable target allowed when caller is not in that group" bash -c 'CCC_RO_TEST_CALLER_GIDS="999998 999999" CCC_RO_ALLOWLIST="'"$ALLOW"'" CCC_RO_DRY_RUN=1 CCC_RO_TEST_CALLER_UID='"$CALLER"' bash "'"$WRAPPER"'" cat "'"$T"'/logs/run.log" 2>&1 | grep -q "^DRY-RUN:"'
+chmod o+w "$T/logs/run.log"
+ok "world-writable target refused even outside caller groups" bash -c 'CCC_RO_TEST_CALLER_GIDS="999998" CCC_RO_ALLOWLIST="'"$ALLOW"'" CCC_RO_DRY_RUN=1 CCC_RO_TEST_CALLER_UID='"$CALLER"' bash "'"$WRAPPER"'" cat "'"$T"'/logs/run.log" >/dev/null 2>&1; [ $? -ne 0 ]'
+chmod o-w "$T/logs/run.log"
 chmod g-w "$T/logs/run.log"
 
 # --- env names only
