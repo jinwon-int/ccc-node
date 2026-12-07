@@ -48,7 +48,7 @@ import sqlite3
 import stat
 import time
 from types import MappingProxyType
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Self
 from urllib.parse import urlsplit
 
 from telegram_bot.core.matrix.attachments import (  # noqa: F401 - re-exported
@@ -1268,7 +1268,7 @@ class Store:
                 os.close(fd)
                 setattr(self, name, None)
 
-    def __enter__(self) -> Store:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:

@@ -92,27 +92,8 @@ disallow_incomplete_defs = true
 warn_return_any = true
 
 # #3004: mypy reads the source as the telegram_bot package (mypy_path above),
-# so cross-module types are no longer silently Any. The errors that surfaced
-# (239 at a3dcf97e: 238 here in 30 modules, plus bot_approvals' one
-# no-any-return in the former warn_return_any baseline; 124 in 29 after batch D1 cleared
-# danso_worker, 119 in 28 after D2 cleared bot_voice, 81 in 18 after D3
-# cleared the no-redef fallback imports, 72 in 18 after D4a declared the
-# port members the mixins call, 49 in 17 after D4b aligned the mixin
-# declarations with the real methods, 34 in 15 after D5a cleared
-# bot_commands and bot_delivery, 24 in 11 after D5c cleared the tests, 6 in 2
-# after D5b settled the Optional values) are a ratchet baseline:
-# each module disables
-# only the error codes it currently raises, every other check stays on. Drop
-# a code (or a module) once it is clean; never add one.
-[[tool.mypy.overrides]]
-module = [
-  "telegram_bot.core.matrix.bot",  # 5
-]
-disable_error_code = ["arg-type", "call-arg", "misc"]
-
-[[tool.mypy.overrides]]
-module = [
-  "telegram_bot.core.matrix.repin",  # 1
-]
-disable_error_code = ["attr-defined"]
+# so cross-module types are no longer silently Any. The 239 errors that
+# surfaced at a3dcf97e were a per-module error-code ratchet baseline, emptied
+# batch by batch (D1-D5d, see docs/quality-baseline.md); no core module
+# disables an error code any more.
 

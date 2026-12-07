@@ -11,7 +11,7 @@ this file records the *why* and the measured context.
 | --- | --- | --- |
 | Branch coverage floor | `fail_under = 72` | `bridge/pyproject.toml` `[tool.coverage.report]`, applied to the CI `--cov` run in `bridge-tests` |
 | Cyclomatic complexity | `C901`, `max-complexity = 15` | root `pyproject.toml` ruff config, `python-lint` job |
-| Type checking | all of `bridge/core` (`disallow_untyped_defs` + `check_untyped_defs` + `disallow_incomplete_defs` with no exemptions; `warn_return_any` with no exemptions since #3004 D5b, #2959; cross-module types checked since #3004, with a per-module error-code baseline) + contract tests + agent-cron schedule/schema/model/repository modules | root `pyproject.toml` `[tool.mypy]`, `python-lint` job |
+| Type checking | all of `bridge/core` (`disallow_untyped_defs` + `check_untyped_defs` + `disallow_incomplete_defs` with no exemptions; `warn_return_any` with no exemptions since #3004 D5b, #2959; cross-module types checked since #3004, with no error-code exemptions since batch D5d) + contract tests + agent-cron schedule/schema/model/repository modules | root `pyproject.toml` `[tool.mypy]`, `python-lint` job |
 
 ## Coverage
 
@@ -290,6 +290,19 @@ is gone and `warn_return_any` now holds for every core module.
   returns `None` when the registry write fails, so it returns `Optional[T]`.
   That made `register()` declare `Optional[str]`; its four CLI callers already
   treat a falsy id as `registry-error`.
+Batch D5d cleared the last 6 errors in `matrix/bot` and `matrix/repin`, so the
+#3004 per-module baseline is empty: no core module disables an error code.
+- `Store.__enter__` was declared `-> Store`, so `with MatrixStore(...) as store`
+  lost the subclass and `store.repin` looked missing. It now returns `Self`.
+- The two errors at `run_periodic_dead_session_recovery` (`call-arg`, `misc`)
+  were not real: `_dead_session_recovery_args()` returned `tuple[Any, ...]`, so
+  mypy could not see that the four splatted values leave `stop_event` and
+  `on_stats` free. The helper now declares its exact 4-tuple.
+- `_write_approval_audit` takes `event: ApprovalAuditEvent` (the `Literal` the
+  audit record expects) instead of `str`; both callers already pass a literal.
+- `DansoRecoveryMixin._auto_resume_retry_allowed` reads `current` only, so it
+  takes a `Mapping`; `_recover_danso_tasks` takes `Application | None` because
+  Matrix has no PTB application and the scan never reads it.
 
 ## Test time and flakiness baseline
 

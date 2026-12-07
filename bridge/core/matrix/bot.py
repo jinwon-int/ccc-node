@@ -55,7 +55,7 @@ from telegram_bot.core.skill_display import bounded_skills
 from telegram_bot.core.memory_distill import MemoryDistillMixin
 from telegram_bot.memory.distill_types import DistillTrigger
 from telegram_bot.core.agent_runtime import ApprovalDecision, ApprovalRequestEvent
-from telegram_bot.core.approval_audit import ApprovalAuditLedger, ApprovalAuditRecord
+from telegram_bot.core.approval_audit import ApprovalAuditEvent, ApprovalAuditLedger, ApprovalAuditRecord
 from telegram_bot.core.approval_contract import (
     ApprovalDisplaySnapshot,
     build_approval_snapshot,
@@ -1915,7 +1915,7 @@ class MatrixBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMixin):
 
     # -- dead-session recovery (#1825) ------------------------------------------
 
-    def _dead_session_recovery_args(self) -> tuple[Any, ...]:
+    def _dead_session_recovery_args(self) -> tuple[Any, Any, Any, Optional[Path]]:
         # Delivery rides the durable outbox through the same bot-shaped port
         # the Danso recovery offers use; the marker is written only after the
         # notice was accepted into the outbox (at-least-once, as on Telegram).
@@ -2322,7 +2322,9 @@ class MatrixBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMixin):
             ),
         )
 
-    def _write_approval_audit(self, asked: Mapping[str, Any], *, event: str, **terminal: Any) -> None:
+    def _write_approval_audit(
+        self, asked: Mapping[str, Any], *, event: ApprovalAuditEvent, **terminal: Any
+    ) -> None:
         ledger = self._approval_ledger()
         if ledger is None:
             return
