@@ -851,6 +851,12 @@ else
   err "doctor skill-usage telemetry verdict tests failed (empty ledger may read as non-use)"
   tail -10 "$TMP/doctor-usage-telemetry-test.out" 2>/dev/null
 fi
+if python3 scripts/ccc_doctor_hook_liveness_test.py >"$TMP/doctor-hook-liveness-test.out" 2>&1; then
+  say "  ok doctor bridge settings chain + hook liveness verdict tests (#3061)"
+else
+  err "doctor hook liveness tests failed (a bridge that drops settings hooks may go unseen)"
+  tail -10 "$TMP/doctor-hook-liveness-test.out" 2>/dev/null
+fi
 if python3 scripts/ccc_session_scope_audit_test.py >"$TMP/session-scope-audit-test.out" 2>&1 \
    && python3 scripts/ccc_doctor_session_scope_test.py >>"$TMP/session-scope-audit-test.out" 2>&1; then
   say "  ok legacy group-session audit tool + doctor row tests (#2075)"
