@@ -1,0 +1,1 @@
+- `scripts/ccc_ci_check_drift.py --repo` no longer passes `gh api --slurp`, which gh before 2.48 rejects (it was reported as an authentication/permission failure). The paginated rule pages are read back to back and joined in Python, so the check works on any gh with `--paginate` (#3050).
