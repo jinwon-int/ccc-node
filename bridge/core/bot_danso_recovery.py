@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Mapping, Protocol
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, ContextTypes
@@ -212,7 +212,8 @@ class DansoRecoveryMixin:
             key, user_id, chat_id, token, 'continue', epoch, route, report, auto=True)
         return True
 
-    async def _recover_danso_tasks(self, application: Application) -> None:
+    async def _recover_danso_tasks(self, application: Application | None) -> None:
+        # Matrix has no PTB Application and passes None; the scan never reads it.
         if not self._danso_recovery_enabled():
             return
         try:
@@ -422,7 +423,7 @@ class DansoRecoveryMixin:
 
     async def _auto_resume_retry_allowed(
         self, key: Any, user_id: int, chat_id: int, epoch: int, route: Route,
-        current: dict[str, Any], snapshot: RecoverySnapshot, response: ChatResponse,
+        current: Mapping[str, Any], snapshot: RecoverySnapshot, response: ChatResponse,
     ) -> bool:
         delay = self._danso_recovery_auto_resume_retry_delay()
         if (delay <= 0 or response.success
