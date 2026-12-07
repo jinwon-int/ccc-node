@@ -23,8 +23,15 @@ message or a comment body.
 CLI:
   ccc_issue_status.py format --waiting owner --node <node> --next "머지 승인"
   ccc_issue_status.py set --repo OWNER/REPO --issue N --waiting date --due 2026-11-29T20:00 \
-      [--node NODE] [--next TEXT] [--note TEXT] [--dry-run]
+      [--node NODE] [--next TEXT] [--note TEXT] [--replace] [--dry-run]
   ccc_issue_status.py show --repo OWNER/REPO --issue N
+
+``set --replace`` (#2955) edits the issue's current marker in place instead of
+adding a comment — the work-board rule "fix the old marker, do not add a new
+comment". It edits only when the newest marker comment on the issue was written
+by the account ``gh`` is logged in as, and it swaps only that comment's marker
+line; the rest of the comment is kept and never printed. If the newest marker
+belongs to someone else, or there is none, it posts a new comment as usual.
 """
 
 from __future__ import annotations
@@ -168,6 +175,29 @@ def _gh(gh_bin: str, args: Sequence[str], stdin: Optional[str] = None) -> str:
     return result.stdout
 
 
+def replace_marker(body: str, marker: str) -> str:
+    """``body`` with its LAST status marker line swapped for ``marker`` (the one
+    ``parse_body`` reads). Raises StatusError when the body has no marker."""
+    matches = list(_MARKER_RE.finditer(body or ""))
+    if not matches:
+        raise StatusError("comment has no status marker to replace")
+    m = matches[-1]
+    return body[:m.start()] + marker + body[m.end():]
+
+
+def own_marker_comment(comments: Iterable[dict], login: str) -> Optional[dict]:
+    """The newest comment (oldest-first input: {id, user, body}) carrying a status
+    marker, if it was written by ``login``; None when there is none or another
+    account wrote it (then a new comment is the only honest update)."""
+    newest = None
+    for comment in comments:
+        if _MARKER_RE.search(comment.get("body") or ""):
+            newest = comment
+    if newest is None or not login or (newest.get("user") or "") != login:
+        return None
+    return newest
+
+
 def _repo(value: str) -> str:
     if not re.match(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", value):
         raise argparse.ArgumentTypeError("want OWNER/REPO")
@@ -183,6 +213,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             p.add_argument("--repo", type=_repo, required=True)
             p.add_argument("--issue", type=int, required=True)
             p.add_argument("--note", default="", help="a short human line under the marker")
+            p.add_argument("--replace", action="store_true",
+                           help="edit this account's current marker comment instead of adding one (#2955)")
             p.add_argument("--dry-run", action="store_true")
             p.add_argument("--gh-bin", default="gh")
         p.add_argument("--waiting", required=True, choices=WAITING)
@@ -205,13 +237,34 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if "\n" in note or len(note) > 200:
                 raise StatusError("note must be one line of at most 200 characters")
             body = marker + ("\n" + note if note else "")
+            if args.replace:
+                if note:
+                    raise StatusError("--note cannot be combined with --replace (the comment keeps its own text)")
+                login = _gh(args.gh_bin, ["api", "user", "--jq", ".login"]).strip()
+                raw = _gh(args.gh_bin, ["api", "--paginate", f"repos/{args.repo}/issues/{args.issue}/comments",
+                                        "--jq", ".[] | {id, user: .user.login, body}"])
+                target = own_marker_comment(
+                    [json.loads(line) for line in raw.splitlines() if line.strip()], login)
+                if target is not None:
+                    new_body = replace_marker(target.get("body") or "", marker)
+                    if args.dry_run:
+                        print(json.dumps({"ok": True, "dry_run": True, "repo": args.repo, "issue": args.issue,
+                                          "mode": "edit", "comment_id": target.get("id"), "marker": marker},
+                                         ensure_ascii=False))
+                        return 0
+                    out = _gh(args.gh_bin, ["api", "-X", "PATCH",
+                                            f"repos/{args.repo}/issues/comments/{int(target['id'])}",
+                                            "-f", f"body={new_body}", "--jq", ".html_url"])
+                    print(json.dumps({"ok": True, "mode": "edit", "url": out.strip()}, ensure_ascii=False))
+                    return 0
             if args.dry_run:
                 print(json.dumps({"ok": True, "dry_run": True, "repo": args.repo, "issue": args.issue,
                                   "body": body}, ensure_ascii=False))
                 return 0
             out = _gh(args.gh_bin, ["api", f"repos/{args.repo}/issues/{args.issue}/comments",
                                     "-f", f"body={body}", "--jq", ".html_url"])
-            print(json.dumps({"ok": True, "url": out.strip()}, ensure_ascii=False))
+            print(json.dumps({"ok": True, **({"mode": "post"} if args.replace else {}), "url": out.strip()},
+                             ensure_ascii=False))
             return 0
         raw = _gh(args.gh_bin, ["api", "--paginate", f"repos/{args.repo}/issues/{args.issue}/comments",
                                 "--jq", ".[] | {created_at, body}"])

@@ -99,6 +99,87 @@ def test_cli_set_dry_run_and_refusal(capsys):
     assert "needs due" in json.loads(capsys.readouterr().out)["error"]
 
 
+def test_replace_marker_swaps_only_the_last_marker_line():
+    old = '<!-- status:v1 waiting=date node=a due=2026-11-01 next="x" -->\nreport ' + BODY + '\n' \
+          '<!-- status:v1 waiting=node node=a next="y" -->\ntail'
+    new = st.replace_marker(old, '<!-- status:v1 waiting=owner node=a next="z" -->')
+    assert new.startswith('<!-- status:v1 waiting=date node=a due=2026-11-01 next="x" -->\nreport ' + BODY)
+    assert new.endswith('<!-- status:v1 waiting=owner node=a next="z" -->\ntail')
+    assert st.parse_body(new)[0].waiting == "owner"
+    with pytest.raises(st.StatusError):
+        st.replace_marker("no marker here", "<!-- status:v1 waiting=owner -->")
+
+
+def test_own_marker_comment_only_when_newest_marker_is_ours():
+    mk = '<!-- status:v1 waiting=node node=a -->'
+    mine = {"id": 1, "user": "me", "body": mk}
+    theirs = {"id": 2, "user": "them", "body": mk}
+    plain = {"id": 3, "user": "them", "body": "result without marker"}
+    assert st.own_marker_comment([theirs, mine, plain], "me")["id"] == 1
+    assert st.own_marker_comment([mine, theirs], "me") is None
+    assert st.own_marker_comment([plain], "me") is None
+    assert st.own_marker_comment([mine], "") is None
+
+
+def _status_gh(tmp: Path, comments: list) -> Path:
+    """A gh stand-in for ccc_issue_status.py set --replace: answers `api user`
+    and the comment list, and records every write (PATCH or POST)."""
+    (tmp / "comments.json").write_text(json.dumps(comments), encoding="utf-8")
+    return _exe(tmp / "gh", f"""#!{sys.executable}
+import json, sys
+a = sys.argv[1:]
+log = open({str(tmp / "calls.jsonl")!r}, "a", encoding="utf-8")
+if a[:2] == ["api", "user"]:
+    print("me")
+elif a[:2] == ["api", "--paginate"]:
+    for c in json.load(open({str(tmp / "comments.json")!r}, encoding="utf-8")):
+        print(json.dumps(c))
+elif a[:3] == ["api", "-X", "PATCH"]:
+    log.write(json.dumps({{"op": "patch", "path": a[3], "body": a[5][5:]}}) + "\\n")
+    print("https://example.invalid/patch")
+else:
+    log.write(json.dumps({{"op": "post", "path": a[1], "body": a[3][5:]}}) + "\\n")
+    print("https://example.invalid/post")
+""")
+
+
+def _calls(tmp: Path) -> list:
+    f = tmp / "calls.jsonl"
+    return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+
+
+def test_cli_set_replace_edits_own_marker_and_keeps_text(tmp_path, capsys):
+    old = '<!-- status:v1 waiting=date node=alpha due=2026-11-29 next="wait" -->\n' + BODY
+    gh = _status_gh(tmp_path, [{"id": 5, "user": "them", "body": '<!-- status:v1 waiting=owner -->'},
+                               {"id": 9, "user": "me", "body": old},
+                               {"id": 11, "user": "them", "body": "a plain reply"}])
+    base = ["set", "--repo", "o/r", "--issue", "7", "--waiting", "owner", "--node", "alpha", "--next", "approve",
+            "--replace", "--gh-bin", str(gh)]
+    assert st.main(base + ["--dry-run"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "edit" and out["comment_id"] == 9 and BODY not in json.dumps(out)
+    assert _calls(tmp_path) == []
+    assert st.main(base) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "edit" and BODY not in json.dumps(out)
+    (call,) = _calls(tmp_path)
+    assert call["op"] == "patch" and call["path"].endswith("/issues/comments/9")
+    assert call["body"] == '<!-- status:v1 waiting=owner node=alpha next="approve" -->\n' + BODY
+
+
+def test_cli_set_replace_posts_when_newest_marker_is_not_ours(tmp_path, capsys):
+    gh = _status_gh(tmp_path, [{"id": 9, "user": "me", "body": '<!-- status:v1 waiting=node -->'},
+                               {"id": 10, "user": "them", "body": '<!-- status:v1 waiting=owner -->'}])
+    assert st.main(["set", "--repo", "o/r", "--issue", "7", "--waiting", "node", "--replace",
+                    "--gh-bin", str(gh)]) == 0
+    assert json.loads(capsys.readouterr().out)["mode"] == "post"
+    (call,) = _calls(tmp_path)
+    assert call["op"] == "post" and call["body"] == "<!-- status:v1 waiting=node -->"
+    assert st.main(["set", "--repo", "o/r", "--issue", "7", "--waiting", "node", "--replace", "--note", "x",
+                    "--gh-bin", str(gh)]) == 2
+    assert "--note cannot be combined" in json.loads(capsys.readouterr().out)["error"]
+
+
 # ---------------------------------------------------------------- stubbed GitHub
 
 def _exe(path: Path, text: str) -> Path:

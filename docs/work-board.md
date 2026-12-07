@@ -80,6 +80,12 @@ python3 scripts/ccc_issue_status.py set --repo OWNER/REPO --issue N \
 python3 scripts/ccc_issue_status.py show --repo OWNER/REPO --issue N
 ```
 
+To move an existing marker on instead of adding a comment (the brief rule
+"fix the old marker"), add `--replace` to `set`: when the newest marker comment
+on the issue was written by the account `gh` is logged in as, only its marker
+line is swapped and the rest of that comment is kept; otherwise a new comment
+is posted. `--replace` cannot be combined with `--note`.
+
 `gh-pr-flow` (approval requests) and `bridge-safe-detached-run` (scheduled
 checks) tell agents when to leave one.
 
@@ -235,9 +241,11 @@ settings may allow every shell command, so the brief's rule text alone does
 not. The wrapper refuses to start when the checkout's headless runner cannot
 load per-run settings (exit 4) and reports a run in which the hook was never
 observed as unguarded (exit 3). It honours the autonomy switches
-(`CCC_AUTONOMY=kill` skips, `dry-run` prints the brief only). Because the run
-cannot edit an existing comment, it leaves new markers with
-`ccc_issue_status.py set`.
+(`CCC_AUTONOMY=kill` skips, `dry-run` prints the brief only). The run cannot
+edit a comment directly (`gh api` stays refused); it moves its own newest
+marker with `ccc_issue_status.py set --replace`, which swaps only that marker
+line. The run cannot read the clock either, so the wrapper puts the current
+KST time into the prompt — a due time later that day is not "overdue".
 
 The run is isolated from the node: it loads no user, project or local
 settings (`--setting-sources ""`), no MCP servers (`--strict-mcp-config`), and
