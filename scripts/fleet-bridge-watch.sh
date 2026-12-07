@@ -67,6 +67,10 @@
 #                    ~/.claude/state/fleet-watch/memory-degraded.tsv; give each
 #                    scheduled task its own). off/optional (Termux) never page;
 #                    an unknown memory check never fails a node.
+#                    It also reduces the doctor's `bridge settings chain` and
+#                    `hook liveness` rows to HOOKS=ok|absent|warn:<chain,liveness>
+#                    (#3061): a dropped settings chain is `DRIFT <node>
+#                    hooks=<token>` at once; liveness alone is an OK-line note.
 #                    Nodes whose Telegram bridge is retired are swept too
 #                    (#2703): with no bridge account, the doctor and memory
 #                    check run as the probing account against its own
@@ -310,13 +314,28 @@ METADATA_PY
 doctor_sweep() {
   echo "DOCTOR_ROOT=$doctor_root"
   if [ "$(id -u)" = "$runuid" ]; then
-    CCC_DOCTOR_CLAUDE_DIR="$cdir" timeout 60 bash "$doctor_root/scripts/ccc-doctor.sh" >/dev/null 2>&1
+    dout=$(CCC_DOCTOR_CLAUDE_DIR="$cdir" timeout 60 bash "$doctor_root/scripts/ccc-doctor.sh" 2>/dev/null)
   elif [ "$(id -u)" != 0 ]; then
-    sudo -n -H -u "$runuser" -- env CCC_DOCTOR_CLAUDE_DIR="$cdir" timeout 60 bash "$doctor_root/scripts/ccc-doctor.sh" >/dev/null 2>&1
+    dout=$(sudo -n -H -u "$runuser" -- env CCC_DOCTOR_CLAUDE_DIR="$cdir" timeout 60 bash "$doctor_root/scripts/ccc-doctor.sh" 2>/dev/null)
   else
-    su - "$runuser" -c "CCC_DOCTOR_CLAUDE_DIR='$cdir' timeout 60 bash '$doctor_root/scripts/ccc-doctor.sh'" >/dev/null 2>&1
+    dout=$(su - "$runuser" -c "CCC_DOCTOR_CLAUDE_DIR='$cdir' timeout 60 bash '$doctor_root/scripts/ccc-doctor.sh'" 2>/dev/null)
   fi
   echo "DOCTOR=$?"
+  # Silent hook failures (#3061 D). The doctor reports a bridge that drops the
+  # settings chain (`bridge settings chain`) and attended prompts no input hook
+  # saw (`hook liveness`) as 경고, which leaves its exit code alone -- a bridge
+  # ran five months without its settings hooks behind passing sweeps. Reduce the
+  # two rows to one body-free token: ok, absent (no such rows: older doctor or no
+  # hande bridge) or warn:<chain|liveness>[,...].
+  hooks=absent
+  if printf '%s\n' "$dout" | grep -qE '`(bridge settings chain|hook liveness)`'; then
+    hooks=ok
+    hw=""
+    printf '%s\n' "$dout" | grep -qE '^\| *경고 *\| *`bridge settings chain`' && hw="chain"
+    printf '%s\n' "$dout" | grep -qE '^\| *경고 *\| *`hook liveness`' && hw="${hw:+$hw,}liveness"
+    [ -z "$hw" ] || hooks="warn:$hw"
+  fi
+  echo "HOOKS=$hooks"
   # Memory health (#2659). The doctor reports a degraded nunchi/MemPalace as
   # a 경고, which by contract leaves its exit code alone, so a node's index
   # sat diverged for nine days behind a passing sweep. Read the memory check
@@ -1099,6 +1118,18 @@ judge_node() {
 
   judge_memory "$node" " runtime=$runtime" || return
   [ -z "$mem_note" ] || ok_note="$ok_note, $mem_note"
+
+  # Silent hook failures (#3061 D). A bridge that starts sessions without the
+  # settings chain is a configuration state, not a blip: DRIFT at once (the
+  # --state-file mode then pages only when it appears or clears). Hook liveness
+  # alone can be a quiet window, so it rides on the OK line.
+  if [ "${CCC_FLEET_DOCTOR:-0}" = 1 ]; then
+    hooks=$(printf '%s\n' "$out" | sed -n 's/^HOOKS=//p' | head -1 | tr -cd 'a-z:,' | cut -c1-40)
+    case "$hooks" in
+      warn:*chain*) echo "DRIFT $node hooks=$hooks runtime=$runtime"; fail=1; return ;;
+      warn:*) ok_note="$ok_note, hooks:$hooks" ;;
+    esac
+  fi
 
   # The generation is shown for Danso nodes because nothing else identifies
   # which image is serving: two nodes at the same path can be running different

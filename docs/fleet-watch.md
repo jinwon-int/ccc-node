@@ -207,6 +207,16 @@ after the reviewed fix is integrated into the normal checkout.
   Read the worker cgroup, then check that system or user manager. A system unit
   with `User=gongmyoung` does not need a user unit or user-bus cron variables.
   Numeric systemd User values are compared as UIDs. Unknown domains alert.
+- **Silent hook failures (doctor sweep, #3061):** the doctor reports a hande
+  bridge whose sessions start with `setting_sources=[]` (`bridge settings
+  chain`) and attended prompts that no input hook recorded (`hook liveness`) as
+  non-fatal 경고 rows. The sweep keeps the doctor's table (its exit code is
+  unchanged) and reduces the two rows to `HOOKS=ok|absent|warn:<chain,liveness>`.
+  `warn:…chain…` fails the node at once as `DRIFT <node> hooks=<token>
+  runtime=<root>` — a configuration state, not a blip; liveness alone is a note
+  on the OK line (`OK <node> (…, hooks:warn:liveness)`); `ok`/`absent` (older
+  doctor, no hande bridge) are plain OK. With `--state-file` the DRIFT pages
+  only when it appears or clears.
 - **Memory health (doctor sweep, #2659):** the doctor reports a degraded
   nunchi/MemPalace as a non-fatal 경고, so the sweep also runs
   `ccc-memory-check.sh --json` as the runtime owner and reduces it to

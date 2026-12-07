@@ -361,6 +361,25 @@ CCC_FLEET_DOCTOR=1 CCC_FLEET_MEMORY_CONFIRM=1 run "mnow"
 ok "memory: CCC_FLEET_MEMORY_CONFIRM=1 pages on the first sweep" \
   'test "$RC" = 1 && grep -q "^DRIFT mnow memory=degraded:mempalace.index-diverged sweeps=1/1 " "$OUT"'
 ok "memory: CCC_FLEET_MEMORY_CONFIRM=1 keeps no streak file" '[ ! -e "$MEMSTATE" ]'
+# Silent hook failures (#3061 D): a dropped settings chain is a DRIFT at once;
+# liveness alone rides on the OK line; ok/absent are plain OK.
+reply_hooks() { # <node> <hooks>
+  printf 'RUNTIME=/opt/ccc-node\nAVAIL=yes\nUNIT=/opt/ccc-node\nDOCTOR=0\nDUALDOMAIN=-\nMEMORY=ok\nHOOKS=%s\n' "$2" > "$TMP/reply/$1"
+}
+reply_hooks hchain warn:chain,liveness
+reply_hooks hlive warn:liveness
+reply_hooks hok ok
+reply_hooks habs absent
+CCC_FLEET_DOCTOR=1 run "hchain hlive hok habs"
+okc "$RC" 1 "hooks: a dropped settings chain fails the sweep"
+ok "hooks: the chain node is a DRIFT row naming the token" \
+  'grep -q "^DRIFT hchain hooks=warn:chain,liveness runtime=/opt/ccc-node$" "$OUT" && ! grep -q "^OK hchain" "$OUT"'
+ok "hooks: liveness alone is a note on the OK line" 'grep -q "^OK hlive (/opt/ccc-node, hooks:warn:liveness)$" "$OUT"'
+ok "hooks: ok and absent are plain OK rows" \
+  'grep -q "^OK hok (/opt/ccc-node)$" "$OUT" && grep -q "^OK habs (/opt/ccc-node)$" "$OUT"'
+reply_hooks hlive2 warn:liveness
+CCC_FLEET_DOCTOR=1 run "hlive2"
+okc "$RC" 0 "hooks: liveness alone does not fail the sweep"
 # Unusable streak state must never make the sweep quieter: confirm at once.
 printf 'x' > "$TMP/mem-not-a-dir"
 OUT="$TMP/out"; RC=0; rm -f "$TMP"/reply/*.seen
@@ -754,7 +773,7 @@ cat > "$TMP/probe-bin/sudo" <<EOF
 printf '%s\n' "\$*" >> "$TMP/sudo-calls"
 [ "\$*" != "" ] || exit 99
 [ "\${PROBE_DENIED:-0}" = 0 ] || exit 1
-case "\$*" in *--status) printf '%s\n' "Bot status: \${PROBE_STATUS:-available}"; [ -z "\${PROBE_STATUS_BODY:-}" ] || printf '%b\n' "\$PROBE_STATUS_BODY" ;; *ccc-memory-check.sh*) [ -z "\${PROBE_MEMORY:-}" ] || cat "\$PROBE_MEMORY"; exit "\${PROBE_MEMORY_RC:-0}" ;; *) exit "\${PROBE_DOCTOR:-0}" ;; esac
+case "\$*" in *--status) printf '%s\n' "Bot status: \${PROBE_STATUS:-available}"; [ -z "\${PROBE_STATUS_BODY:-}" ] || printf '%b\n' "\$PROBE_STATUS_BODY" ;; *ccc-memory-check.sh*) [ -z "\${PROBE_MEMORY:-}" ] || cat "\$PROBE_MEMORY"; exit "\${PROBE_MEMORY_RC:-0}" ;; *ccc-doctor.sh*) [ -z "\${PROBE_DOCTOR_OUT:-}" ] || cat "\$PROBE_DOCTOR_OUT"; exit "\${PROBE_DOCTOR:-0}" ;; *) exit "\${PROBE_DOCTOR:-0}" ;; esac
 EOF
 cat > "$TMP/probe-bin/su" <<EOF
 #!$(command -v sh)
@@ -804,6 +823,19 @@ ok "memory probe: an index-diverged palace is MEMORY=degraded with its reason" \
   'grep -q "^MEMORY=degraded:mempalace.index-diverged$" "$TMP/mem-out" && grep -q "^PROBE_COMPLETE=1$" <<<"$(tail -1 "$TMP/mem-out")"'
 ok "memory probe: runs as the runtime owner with the doctor state dirs" \
   'grep -q -- "-n -H -u root -- env CCC_STATE_DIR=$TMP/probe-home/.claude/state CCC_MEMORY_CACHE_DIR=$TMP/probe-home/.claude/hooks/cache timeout 20 bash $TMP/probe-repo/scripts/ccc-memory-check.sh --json" "$TMP/sudo-calls"'
+# HOOKS column (#3061 D): the two silent-hook-failure rows of the doctor's own
+# table, reduced node-side to one token.
+printf '| 경고 | `bridge settings chain` | PID 1: CCC_BRIDGE_CLAUDE_UNRESTRICTED=true | fix |\n| 경고 | `hook liveness` | attended prompts 24h=9 but input-hook records=0 | x |\n' > "$TMP/doctor-warn.md"
+printf '| 정상 | `bridge settings chain` | settings chain loaded (PID: 1) | none |\n| 정상 | `hook liveness` | attended prompts 24h=9; input-hook records=9 | none |\n' > "$TMP/doctor-ok.md"
+printf '| 정상 | `skill-usage telemetry` | newest=1d | none |\n' > "$TMP/doctor-old.md"
+mem_probe diverged PROBE_DOCTOR_OUT="$TMP/doctor-warn.md"
+ok "hooks probe: both doctor warnings become HOOKS=warn:chain,liveness" 'grep -q "^HOOKS=warn:chain,liveness$" "$TMP/mem-out"'
+mem_probe diverged PROBE_DOCTOR_OUT="$TMP/doctor-ok.md"
+ok "hooks probe: both rows normal is HOOKS=ok" 'grep -q "^HOOKS=ok$" "$TMP/mem-out"'
+mem_probe diverged PROBE_DOCTOR_OUT="$TMP/doctor-old.md"
+ok "hooks probe: a doctor without the rows is HOOKS=absent" 'grep -q "^HOOKS=absent$" "$TMP/mem-out"'
+mem_probe diverged PROBE_DOCTOR_OUT="$TMP/doctor-warn.md" PROBE_DOCTOR=1
+ok "hooks probe: capturing the doctor table keeps its exit code" 'grep -q "^DOCTOR=1$" "$TMP/mem-out"'
 mem_fixture flushlag ok from-repair '[drawers]\nsqlite count: 303,009\nhnsw count: 302,895\ndivergence: 114\nstatus: OK\nnote: HNSW 302,895 / sqlite 303,009 (within flush-lag tolerance)\n[closets]'
 mem_probe flushlag
 ok "memory probe: modelled flush-lag (OK + small divergence, #2336) is MEMORY=ok" \

@@ -117,6 +117,40 @@ class UsageTelemetryCheck(unittest.TestCase):
         doctor = self.run_check(degraded=[f"{ago(0)} bump wrapper:python3_missing"])
         self.assertIn("python3_missing", doctor.rows[-1].status)
 
+    # --- #3061 C: old failures are history, every verdict is reported --------
+
+    def test_old_degraded_lines_are_history_not_a_live_defect(self) -> None:
+        """A months-old failure must not keep the row in 경고 over a fresh ledger."""
+        doctor = self.run_check(
+            rows=[{"skill": "a", "ts": ago(1)}],
+            degraded=[f"{ago(60)} bump curator:contract:skill_missing"],
+        )
+        self.assert_row(doctor, "정상", "newest=1d")
+        self.assertIn("old_degraded=1", doctor.rows[-1].status)
+
+    def test_old_degraded_lines_no_longer_hide_a_silent_ledger(self) -> None:
+        """The case #3061 was found by: old failures masked 38 silent days."""
+        doctor = self.run_check(
+            rows=[{"skill": "a", "ts": ago(38)}],
+            degraded=[f"{ago(84)} bump x", f"{ago(56)} bump y"],
+        )
+        self.assert_row(doctor, "경고", "newest=38d")
+        self.assertIn("old_degraded=2", doctor.rows[-1].status)
+        self.assertIn("bridge settings chain", doctor.rows[-1].action)
+
+    def test_recent_failure_leads_and_ledger_state_follows(self) -> None:
+        doctor = self.run_check(
+            rows=[{"skill": "a", "ts": ago(20)}],
+            degraded=[f"{ago(2)} bump wrapper:jq_missing", f"{ago(40)} bump old"],
+        )
+        status = doctor.rows[-1].status
+        self.assert_row(doctor, "경고", "degraded=1")
+        self.assertLess(status.index("degraded=1"), status.index("newest=20d"))
+        self.assertIn("old_degraded=1", status)
+
+    def test_untimed_degraded_line_still_counts_as_recent(self) -> None:
+        self.assert_row(self.run_check(degraded=["bump wrapper:no_stamp"]), "경고", "degraded=1")
+
     def test_empty_degraded_log_is_not_a_finding(self) -> None:
         self.assert_row(
             self.run_check(degraded=[], rows=[{"skill": "a", "ts": ago(0)}]),
