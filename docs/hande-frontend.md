@@ -120,6 +120,17 @@ prompt-level guard; tool use in the turn is still governed by the node's normal 
     The session record keeps the id the tool was declared for (`send_to_user_session`), so
     switching the knob on takes effect with each room's next new session (`/new`, or the
     automatic new session), and an older session resumed later stays as it was.
+- `moderated_rooms` (default empty, #3056) lists group rooms whose **moderator** bot may call this
+  agent (family-messenger #989 team discussions). A `turn` frame there carrying `"via": "moderator"`
+  is admitted from a non-owner sender (the moderator's bot) and runs **opinion-only**
+  (`core/hande/opinion.py`): one `claude -p` call with every tool off (`--safe-mode --tools ""
+  --disallowedTools mcp__* --strict-mcp-config --permission-mode dontAsk --no-session-persistence`),
+  an empty temporary working directory, and a fixed preface — never the owner's provider session,
+  which `owner-operator` refuses to any non-owner (#1955). The only effect another agent's message
+  can have on this node is a text reply. `via` outside a listed room is `room-not-allowed`; an
+  unknown `via` value is `invalid-turn`. Must be a subset of `rooms` and not a family room.
+  Optional with it: `agent_name` (the agent's name in the preface), `opinion_model` (passed as
+  `--model`), `opinion_timeout_s` (10–900, default 240).
 - `attachment_frames` (default off, #2606) accepts `turn.attachment` (see the mapping table).
   `attachment_spool_dir` is required with it: the **same absolute path** the bot writes
   decrypted attachments to — a frame `path` is accepted only as a direct child

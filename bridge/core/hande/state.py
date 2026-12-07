@@ -276,6 +276,37 @@ def _validate_spool_dir(config: Mapping[str, Any], enabled: bool) -> str | None:
     return normalised
 
 
+def _validate_moderation(
+    config: Mapping[str, Any], rooms: list[str], family_rooms: list[str]
+) -> dict[str, Any]:
+    """ccc-node#3056: group rooms whose moderator bot may call this agent.
+
+    A ``via: moderator`` turn there runs opinion-only (``core/hande/opinion.py``).
+    ``agent_name`` names this agent in the opinion preface, ``opinion_model`` and
+    ``opinion_timeout_s`` shape that one call. All optional; absent = feature off.
+    """
+
+    moderated_rooms = _string_list(config, "moderated_rooms")
+    if any(room not in rooms or room in family_rooms for room in moderated_rooms):
+        raise HandeConfigError(
+            "hande config 'moderated_rooms' must be a subset of 'rooms' and not a family room"
+        )
+    out: dict[str, Any] = {"moderated_rooms": moderated_rooms}
+    for key in ("agent_name", "opinion_model"):
+        value = config.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip() or len(value) > 64:
+            raise HandeConfigError(f"hande config {key!r} must be a short non-empty string")
+        out[key] = value
+    timeout = config.get("opinion_timeout_s")
+    if timeout is not None:
+        if type(timeout) is not int or not 10 <= timeout <= 900:
+            raise HandeConfigError("hande config 'opinion_timeout_s' must be 10..900")
+        out["opinion_timeout_s"] = timeout
+    return out
+
+
 def validate_config(config: Mapping[str, Any]) -> dict[str, Any]:
     """Return a normalised copy or raise :class:`HandeConfigError` (fail closed)."""
 
@@ -293,6 +324,7 @@ def validate_config(config: Mapping[str, Any]) -> dict[str, Any]:
         "socket_path": socket_path,
         "socket_mode": socket_mode,
         "socket_group": group,
+        **_validate_moderation(config, rooms, family_rooms),
         **_validate_knobs(config),
     }
 
