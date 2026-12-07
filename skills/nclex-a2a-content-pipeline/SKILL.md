@@ -140,9 +140,23 @@ T2 레인은 **역할마다 lineage 1개**에 묶는다(PR×역할). lineage는 
 2. manifest의 해당 역할 레인에 `"reviewLineageRecord": "lineage-pr<n>-<role>.json"`을
    적는다(상대 경로는 manifest 디렉터리 기준, 레인 1개 = record 1개). `a2a-dispatch-round.mjs --dry-run`이 binding 오류를
    provider 호출 전에 막는다.
-3. 저자 수정으로 **새 head**가 오면 lineage를 새로 만들지 않는다:
-   `review-lineage-client.mjs correct --record lineage-pr<n>-<role>.json --generation-ref <수정 ref>
-   --head <new head> --repo <nclex 체크아웃>` 후 재리뷰 레인에 같은 record를 적는다.
+3. 저자 수정으로 **새 head**가 오면 lineage를 새로 만들지 않는다. `correct`는 **그 lineage가
+   `correction_pending`일 때만** 받아들여진다(브로커 `review-lineage-observation-store.ts` `applyEvent`).
+   즉 그 역할 리뷰어가 BLOCK을 보고한 뒤에만 쓴다. 먼저 `GET /review-lineages/<lineageId>`로 `state`를 확인한다.
+   - `correction_pending`이면:
+     `review-lineage-client.mjs correct --record lineage-pr<n>-<role>.json --generation-ref <수정 sha>:<role>
+     --head <new head> --repo <nclex 체크아웃>` 후 재리뷰 레인에 같은 record를 적는다.
+     `--generation-ref`는 **역할마다 다르게** 준다. 브로커 source event ID가 `generationRef`로만 정해지고
+     lineageId를 포함하지 않아, 같은 ref를 두 lineage에 쓰면 두 번째가 `idempotency_conflict`가 된다
+     (`source-carrier.ts` `deriveSourceEventId`, a2a-nexus #2614). 허용 문자 `[A-Za-z0-9._:@/-]`라 `:<role>`을 붙인다.
+   - `passed`(PASS 뒤 저자가 minor를 고친 경우)·`reviewing_initial`(보고 없이 실패한 레인)·그 밖의 상태이면
+     `correct`는 `transition_rejected`로 거부된다. 그 레인은 **`reviewLineageRecord` 없이** 보낸다.
+   - 수정 세대 사이에 main을 merge·update-branch했으면, 상태와 상관없이 정정 diff에 PR 밖 경로가 섞여
+     scope drift로 거부된다(#2614 본문). 이때도 lineage 없이 보낸다.
+   - 거부·충돌로 record에 `pendingCorrection`이 남으면 `correct --generation-ref <그 ref> --abandon-pending`
+     (브로커 호출 없음, `--dry-run` 먼저)으로 정리한다. 남겨 두면 다음 `correct`가 「still unconfirmed」로 막힌다.
+   - 2026-12-07 nclex#1331에서 세 역할 모두에 같은 ref로 `correct`했다가 세 건 모두 거부됐다(`passed` 2·`reviewing_initial` 1).
+     lineage는 관측 전용이라 `a2a/receipts`·머지에는 영향이 없었다.
 4. **bind 금지**: 같은 (PR, head, 역할)에서 review-report가 이미 나간 뒤의 재실행
    (결과 보존 재실행 등). 다시 bind하면 reviewer run이 부풀어 #2274 예산 데이터가
    왜곡된다 — 그 레인은 `reviewLineageRecord` 없이 보낸다. 핸들러 크래시처럼 보고가
