@@ -22,12 +22,21 @@
 #      base Python major.minor), first 12 hex digits.
 #   2. `bridge/venv` already points at a ready `bridge/venvs/<key>` -> exit 0
 #      (a tick whose lock did not change costs well under a second).
-#   3. Otherwise build `bridge/venvs/<key>`: `python -m venv`, then
-#      `bridge/dependency_bootstrap.py` (the same hash-locked install start.sh
-#      uses; always LOCKED here). The serving venv is not touched, so a failed
-#      or interrupted install cannot break the running bridge.
-#   4. Verify the new venv: `pip check` and an import smoke of the bridge
-#      package. Only then write `<gen>/.ready`.
+#   3. Otherwise build `bridge/venvs/<key>` as a **copy of the serving venv**
+#      (`cp -a`, script shebangs rewritten to the copy), then run
+#      `bridge/dependency_bootstrap.py` on the copy (the same hash-locked sync
+#      start.sh does in place; always LOCKED here). Copying matters: a bridge
+#      venv holds far more than the lock — the Matrix extra (`matrix-nio`,
+#      `aiohttp`, `python-olm`) on a node that runs that frontend, and whatever
+#      agents installed for their work (2026-12-08: 37 to 63 distributions
+#      outside the 41 locked ones). A venv built from the lock alone would drop
+#      them all and the import smoke below would not notice. Without a serving
+#      venv the generation starts from `python -m venv`. The serving venv is
+#      never touched, so a failed or interrupted install cannot break the
+#      running bridge.
+#   4. Verify the new venv: no distribution of the serving venv is missing,
+#      `pip check` reports no conflict the serving venv did not already have,
+#      and the bridge package imports. Only then write `<gen>/.ready`.
 #   5. Switch: `bridge/venv` becomes a symlink to the generation (atomic rename
 #      of a temp symlink). On the first run the real `bridge/venv` directory is
 #      moved to `bridge/venvs/legacy-<UTC date>` first. The previous target is
@@ -67,7 +76,7 @@ while [ $# -gt 0 ]; do
     --repo) [ $# -ge 2 ] || die 2 "--repo needs a directory"; REPO="$2"; shift 2 ;;
     --status) MODE=status; shift ;;
     --rollback) MODE=rollback; shift ;;
-    -h|--help) sed -n '2,57p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die 2 "unknown argument: $1" ;;
   esac
 done
@@ -185,10 +194,39 @@ if [ "$(serving_target)" = "$GEN" ] && [ -f "$GEN/.ready" ]; then
   exit 0
 fi
 
+dist_names() { # <venv> — normalised distribution names, one per line
+  local sp
+  for sp in "$1"/lib/python*/site-packages; do
+    [ -d "$sp" ] || continue
+    find "$sp" -maxdepth 1 -name '*.dist-info' -printf '%f\n' 2>/dev/null
+  done | sed -E 's/-[^-]+\.dist-info$//' | tr 'A-Z_.' 'a-z--' | sort -u
+}
+
+pip_conflicts() { # <venv> — sorted `pip check` complaint lines (empty when consistent)
+  "$1/bin/python" -m pip check 2>/dev/null | grep -F ' requirement ' | sort -u || :
+}
+
 if [ ! -f "$GEN/.ready" ]; then
   rm -rf -- "$GEN"   # an interrupted earlier build is not reused
-  say "building $KEY with $PY"
-  "$PY" -m venv "$GEN" || { rm -rf -- "$GEN"; die 10 "python -m venv failed"; }
+  SERVING=""
+  if [ -x "$VENV/bin/python" ]; then SERVING="$(cd "$VENV" && pwd -P)"; fi
+  if [ -n "$SERVING" ]; then
+    say "building $KEY as a copy of $(basename "$SERVING")"
+    cp -a -- "$SERVING" "$GEN" || { rm -rf -- "$GEN"; die 10 "copying the serving venv failed"; }
+    rm -f "$GEN/.ready"
+    # Entry-point scripts carry the old venv's interpreter path; left alone,
+    # `<copy>/bin/pip` would run the SERVING venv's python and install into it.
+    for f in "$GEN"/bin/*; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      IFS= read -r first < "$f" || continue
+      case "$first" in
+        '#!'*/bin/python*) sed -i "1s|.*|#!$GEN/bin/python|" "$f" ;;
+      esac
+    done
+  else
+    say "building $KEY with $PY (no serving venv to copy)"
+    "$PY" -m venv "$GEN" || { rm -rf -- "$GEN"; die 10 "python -m venv failed"; }
+  fi
   BOOTSTRAP="${CCC_BRIDGE_VENV_BOOTSTRAP:-$BRIDGE/dependency_bootstrap.py}"
   # --project-env names a file that does not exist: the install mode stays LOCKED
   # whatever an operator's .env says about CCC_DEPS_UNLOCKED.
@@ -197,18 +235,29 @@ if [ ! -f "$GEN/.ready" ]; then
     rm -rf -- "$GEN"
     die 10 "dependency install failed; the serving venv is unchanged"
   fi
-  if [ "${CCC_BRIDGE_VENV_PIP_CHECK:-1}" = 1 ] && ! "$GEN/bin/python" -m pip check >/dev/null 2>"$GEN/.pip-check.err"; then
-    head -n 5 "$GEN/.pip-check.err" >&2 || :
-    rm -rf -- "$GEN"
-    die 11 "pip check failed; the serving venv is unchanged"
+  if [ -n "$SERVING" ]; then
+    lost="$(comm -23 <(dist_names "$SERVING") <(dist_names "$GEN") | tr '\n' ' ')"
+    if [ -n "$lost" ]; then
+      rm -rf -- "$GEN"
+      die 11 "the new venv lost distributions the serving one has: $lost"
+    fi
+  fi
+  if [ "${CCC_BRIDGE_VENV_PIP_CHECK:-1}" = 1 ]; then
+    before=""; [ -n "$SERVING" ] && before="$(pip_conflicts "$SERVING")"
+    fresh="$(comm -13 <(printf '%s\n' "$before") <(pip_conflicts "$GEN") | sed '/^$/d')"
+    if [ -n "$fresh" ]; then
+      printf '%s\n' "$fresh" | head -n 5 >&2
+      rm -rf -- "$GEN"
+      die 11 "pip check reports conflicts the serving venv did not have; the serving venv is unchanged"
+    fi
   fi
   if ! "$GEN/bin/python" -I -c "${CCC_BRIDGE_VENV_SMOKE:-import telegram_bot}" >/dev/null 2>"$GEN/.smoke.err"; then
     head -n 5 "$GEN/.smoke.err" >&2 || :
     rm -rf -- "$GEN"
     die 11 "import smoke failed; the serving venv is unchanged"
   fi
-  rm -f "$GEN/.pip-check.err" "$GEN/.smoke.err"
-  printf 'key=%s\nbuilt=%s\npython=%s\n' "$KEY" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$PY" > "$GEN/.ready"
+  rm -f "$GEN/.smoke.err"
+  printf 'key=%s\nbuilt=%s\npython=%s\nfrom=%s\n' "$KEY" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$PY" "${SERVING:-fresh}" > "$GEN/.ready"
 fi
 
 switch_to "$GEN" || die 12 "could not repoint bridge/venv; the serving venv is unchanged"
