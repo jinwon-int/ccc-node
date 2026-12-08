@@ -393,6 +393,12 @@ bridge appends one body-free `turn` span per terminal Claude result and one
 named by the **UTC** day of the write; one line is one JSON object. Attribute
 names follow the OpenTelemetry GenAI conventions so a later exporter needs no
 rename; no collector, OTLP exporter or trace propagation is involved.
+Adopted versions: `gen_ai.*` from `open-telemetry/semantic-conventions-genai`
+v0.1.0 (the GenAI conventions left the core repository in core v1.42.0 with
+the same names), `error.type` from core `semantic-conventions` v1.45.0 (stable).
+`bridge/tests/test_span_semconv_contract.py` pins those name lists, so a new
+`gen_ai.*` key or operation value outside them, or a retired name such as
+`gen_ai.prompt`/`gen_ai.system`, fails CI (#3073).
 
 | Key | Type | Meaning |
 |---|---|---|
