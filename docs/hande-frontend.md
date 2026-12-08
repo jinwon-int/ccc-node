@@ -325,13 +325,21 @@ through the spool, not through the task's failure alarm):
 scripts/agent-cron.sh add hande-bot-divergence-watch --schedule '*/5 * * * *' \
   --prompt "relay-divergence watch (5 min)" \
   --timezone Asia/Seoul --notify owner-on-failure --catch-up-policy skip \
-  --argv python3 --argv "$PWD/scripts/hande_bot_divergence_watch.py"
+  --argv python3 --argv "$PWD/scripts/hande_bot_divergence_watch.py" \
+  --argv --node=<node>
 scripts/agent-cron.sh run hande-bot-divergence-watch --dry-run
-python3 scripts/hande_bot_divergence_watch.py --dry-run   # what would be paged now
+python3 scripts/hande_bot_divergence_watch.py --node=<node> --dry-run   # what would be paged now
 ```
 
 `add` refuses a command task without `--prompt` (for `--argv` payloads it is
 only the human description).
+
+Always pass `--node=<node>` (the fleet node name the owner knows). Without it
+the watch takes `CCC_NODE`, then the host name — and neither the agent-cron
+systemd unit nor a crontab line sets `CCC_NODE`. Many hosts are named after the
+provider (`vps<N>`, `<provider>-<id>`) and every Termux host reports `localhost`, so
+the page would name a machine the owner cannot place, and two phones would be
+indistinguishable.
 
 The bot writes `health.json` `0640`; the task must run as root or in the bot's
 group, like doctor.
@@ -347,7 +355,7 @@ the bridge runs as a non-root user, that user's crontab, so the page lands in
 the spool the bridge reads):
 
 ```bash
-*/5 * * * * python3 /path/to/ccc-node/scripts/hande_bot_divergence_watch.py >> "$HOME/.claude/state/hande-bot-divergence-watch/cron.log" 2>&1
+*/5 * * * * python3 /path/to/ccc-node/scripts/hande_bot_divergence_watch.py --node=<node> >> "$HOME/.claude/state/hande-bot-divergence-watch/cron.log" 2>&1
 ```
 
 (Termux: give `python3` by its absolute path.) The systemd installer's tick has
