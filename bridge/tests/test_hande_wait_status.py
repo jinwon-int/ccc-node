@@ -219,6 +219,29 @@ async def test_nothing_monitored_sends_nothing_and_forgets_route() -> None:
     assert host._hande_wait_state() == {}
 
 
+async def test_notify_only_watches_do_not_keep_a_status_line_alive() -> None:
+    """#3079: two notify-only detached watches were ``monitoring`` (never
+    shown), so the loop kept re-sending a cancelled wait's line every interval
+    for the 30-minute terminal window — a finished turn looked busy."""
+    host = _Host()
+    now = time.time()
+    notify_only = dict(_wait(1), source="detached_job", unit="tomorrow", notify_only=True)
+    cancelled = dict(_wait(2), source="detached_job", unit="verify", state="owner-cancel",
+                     terminal_status="owner-cancel", completed_epoch=now)
+    host.registry.recs = [notify_only, cancelled]
+    await host._wait_status_turn_closed({"user": 7, "chat": 70})
+    await host._hande_wait_status_tick()
+    assert host._transport.sent == [], "nothing with a line is watched"
+    assert host._hande_wait_state() == {}
+
+    # A wait that does own a line still shows, together with the recent outcome.
+    host.registry.recs.append(_wait(603))
+    await host._hande_wait_status_tick()
+    assert len(host._transport.sent) == 1
+    text = host._transport.sent[0][1]
+    assert "PR #603" in text and "cancelled" in text and "tomorrow" not in text
+
+
 async def test_same_room_active_turn_owns_the_slot() -> None:
     host = _Host()
     host.registry.recs = [_wait(603), _wait(700, chat=71)]

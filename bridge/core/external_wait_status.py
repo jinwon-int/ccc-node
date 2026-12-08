@@ -420,6 +420,18 @@ def render_wait_status(
     return "\n".join(lines)
 
 
+def has_displayed_monitoring(records: Iterable[Dict[str, Any]]) -> bool:
+    """True while the route has a wait that owns a conversation-facing line.
+
+    A notify-only detached watch (#2636) is ``monitoring`` but never shown, so
+    it must not keep a status line alive either. The hande re-send loop used
+    its own ``any(state == monitoring)`` test and kept re-sending a cancelled
+    wait's line every interval for the 30-minute terminal window while two
+    notify-only watches were open — a finished turn looked busy (#3079).
+    """
+    return any(rec.get("state") == STATE_MONITORING and not rec.get("notify_only") for rec in records)
+
+
 # --- planning --------------------------------------------------------------------
 
 
@@ -452,9 +464,7 @@ def plan_status_update(
     text = render_wait_status(
         route_records, now_epoch, recent_terminal_seconds=recent_terminal_seconds
     )
-    monitoring = any(
-        rec.get("state") == STATE_MONITORING and not rec.get("notify_only") for rec in route_records
-    )
+    monitoring = has_displayed_monitoring(route_records)
     if not stored:
         if text is not None and monitoring:
             return "send", text

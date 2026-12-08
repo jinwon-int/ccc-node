@@ -395,10 +395,19 @@ def _register_detached_job(home: Path, args: dict[str, Any], route: dict[str, An
     if not wait_id:
         _emit({"ok": False, "code": "registry-error"})
         return RC_REGISTRY_ERROR
-    if notify_only:
+    # Report what the registry holds, not what was asked for (#3079): the same
+    # unit+log may already be watched, and that open wait decides the mode.
+    held = registry.get(wait_id) or {}
+    held_notify_only = bool(held.get("notify_only"))
+    if held_notify_only and notify_only:
         message = (
             f"timeout exceeds the wait budget ({int(DEFAULT_TIMEOUT_SECONDS)}s): watching notify-only — "
             f"no status line, no wake; the owner gets one notice when EXIT appears (wait_id={wait_id})"
+        )
+    elif held_notify_only:
+        message = (
+            "this unit is already watched notify-only (no status line, no wake); the existing "
+            f"watch is kept as it is — cancel it first to register a resumable wait (wait_id={wait_id})"
         )
     else:
         message = (
@@ -416,7 +425,7 @@ def _register_detached_job(home: Path, args: dict[str, Any], route: dict[str, An
             **({"scheduled_at": scheduled_at} if scheduled_at else {}),
             "timeout_seconds": int(timeout),
             "source": SOURCE_DETACHED_JOB,
-            "notify_only": notify_only,
+            "notify_only": held_notify_only,
             "superseded": [],
             "message": message,
         }

@@ -40,9 +40,10 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple
 
-from telegram_bot.core.external_wait import STATE_MONITORING, conversation_key_of
+from telegram_bot.core.external_wait import conversation_key_of
 from telegram_bot.core.external_wait_status import (
     MAX_RECONCILE_ROUTES,
+    has_displayed_monitoring,
     reconcile_routes,
     merge_background_records,
     records_for_route,
@@ -131,9 +132,10 @@ class HandeWaitStatusMixin:
             chat_id,
             now,
         )
-        if not any(rec.get("state") == STATE_MONITORING for rec in records):
-            # Nothing watched any more: the resume turn's reply carries the
-            # result, and the apps drop the old line on that reply.
+        if not has_displayed_monitoring(records):
+            # Nothing with a line is watched any more (a notify-only watch has
+            # none, #3079): the resume turn's reply carries the result, and
+            # the apps drop the old line on that reply.
             state.pop(key, None)
             return
         text = render_wait_status(records, now)

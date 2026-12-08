@@ -562,6 +562,40 @@ def test_cli_timeout_above_the_budget_registers_notify_only(tmp_path: Path, monk
     assert not registry.get(payload["wait_id"]).get("notify_only")
 
 
+def test_cli_registering_the_same_job_again_with_a_longer_budget_converts_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """#3079: the second register said "watching notify-only" while the open
+    wait stayed wake-capable and kept its status line. Now the open wait is
+    converted, and the reply reports what the registry holds."""
+    monkeypatch.setenv("CCC_EXTERNAL_WAIT_HOME", str(tmp_path))
+    publish_active_turn(tmp_path, user_id=7, chat_id=70, session_id="sess-1")
+    log = tmp_path / "state" / "job.log"
+    registry = ExternalWaitRegistry(default_registry_path(tmp_path))
+
+    def register(*flags: str) -> dict:
+        rc = external_wait_cli.main(["register", "--source", "detached-job", "--unit", "tomorrow", "--log", str(log), *flags])
+        assert rc == 0
+        return json.loads(capsys.readouterr().out.strip())
+
+    first = register("--summary", "check tomorrow")  # default budget: resumable, has a status line
+    assert first["notify_only"] is False and not registry.get(first["wait_id"]).get("notify_only")
+    assert render_wait_status(registry.records(), time.time()) is not None
+
+    second = register("--summary", "check tomorrow", "--timeout-seconds", str(25 * 3600))
+    assert second["wait_id"] == first["wait_id"], "same unit and log: one wait"
+    rec = registry.get(first["wait_id"])
+    assert second["notify_only"] is True and "notify-only" in second["message"]
+    assert rec["notify_only"] is True and rec["expires_epoch"] - rec["notify_only_since"] == 25 * 3600
+    assert render_wait_status(registry.records(), time.time()) is None, "no status line any more"
+
+    # Asking for a resumable wait on a job already watched notify-only changes nothing, and says so.
+    third = register("--summary", "check tomorrow", "--timeout-seconds", "3600")
+    assert third["wait_id"] == first["wait_id"] and third["notify_only"] is True
+    assert "already watched notify-only" in third["message"] and "resumes when" not in third["message"]
+    assert registry.get(first["wait_id"])["notify_only"] is True
+
+
 # --- #2728: unfired timers and --user units are alive, not lost --------------------------
 
 
