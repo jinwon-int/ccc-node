@@ -63,6 +63,16 @@ _MAX_DURATION_MS = 10**10  # ~115 days
 SPAN_KINDS = frozenset({"turn", "tool", "model", "a2a"})
 SPAN_STATUSES = frozenset({"ok", "error", "timeout"})
 
+#: Adopted OpenTelemetry semantic-convention versions (#3073). ``gen_ai.*``
+#: names follow the GenAI repository (moved out of the core repository in core
+#: v1.42.0 with unchanged names); ``error.type`` follows the core registry,
+#: where it is stable. ``tests/test_span_semconv_contract.py`` checks every
+#: OTel-namespaced key and operation value against the name lists of exactly
+#: these versions (``tests/fixtures/otel_semconv_names.json``). Bumping a
+#: version means regenerating that fixture in the same change.
+OTEL_GENAI_SEMCONV = "open-telemetry/semantic-conventions-genai@v0.1.0"
+OTEL_CORE_SEMCONV = "open-telemetry/semantic-conventions@v1.45.0"
+
 #: ``gen_ai.operation.name`` for a whole agent turn (OTel GenAI well-known value).
 OPERATION_INVOKE_AGENT = "invoke_agent"
 
