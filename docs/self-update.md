@@ -260,6 +260,46 @@ command succeeds. After a successful restart, a configured health command
 must also pass. Failure retains the recovery snapshot and notification;
 a later healthy tick can confirm recovery without erasing the failed attempt.
 
+## Bridge dependencies on systemd nodes (#3069)
+
+A systemd bridge unit starts `<checkout>/bridge/venv/bin/python -m telegram_bot`
+directly. Dependencies are synced only by `bridge/start.sh`, which such a unit
+never runs, and a self-update tick fast-forwards the checkout and restarts the
+services without a package step. A changed `bridge/requirements.lock.txt`
+therefore did **not** reach the venv: on 2026-12-08 nine of ten server nodes
+still ran the packages installed on 2026-10-12 while CI tested the current lock.
+
+`scripts/bridge-venv-generation.sh` closes that gap as the node's `prepare-cmd`
+(runs after `setup.sh`, before any restart; a failure skips the restart and the
+previous environment keeps serving — exit 15):
+
+```bash
+printf 'exec bash %s/scripts/bridge-venv-generation.sh\n' "<checkout>" \
+  > ~/.claude/self-update.prepare-cmd
+```
+
+- It builds `bridge/venvs/<key>` **next to** the serving venv with the same
+  hash-locked install `start.sh` uses (`dependency_bootstrap.py`, always
+  locked), runs `pip check` and an import smoke, and only then turns
+  `bridge/venv` into a symlink to the new generation. Unit files keep their
+  `ExecStart` path. The key is the sha256 of `requirements.txt`,
+  `requirements.lock.txt`, `pyproject.toml` and the base Python minor version,
+  so a tick whose lock did not change returns in well under a second.
+- A failed or interrupted install never touches the serving venv.
+- The first run moves the real `bridge/venv` directory to
+  `bridge/venvs/legacy-<date>`; the previous target is recorded in
+  `bridge/venv.prev`. Current + previous are kept, older generations pruned
+  (one venv is about 0.5 GB).
+- `--status` prints the wanted key, the serving generation and the previous
+  one. `--rollback` points `bridge/venv` back at `venv.prev`; restart the
+  bridge afterwards. A failed restart is not rolled back automatically yet.
+- Termux nodes are refused: they run prepared generations
+  (`scripts/termux-prepare-generation.sh`).
+
+The doctor's `bridge deps lock` row compares the serving venv's `*.dist-info`
+names with the lock (read-only) and warns when they differ, so a node that has
+no `prepare-cmd` yet is visible.
+
 ## Idle gate (don't restart mid-task)
 
 `systemctl restart` SIGTERMs the whole service cgroup. For the telegram bridge
