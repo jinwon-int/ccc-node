@@ -14,6 +14,15 @@ build/
 # Virtual environment
 venv/
 .venv/
+# #3069: scripts/bridge-venv-generation.sh turns venv into a symlink to
+# venvs/<key>. `venv/` only matches a directory, so the symlink, the
+# generations and the previous-target record need their own entries — an
+# untracked file here would make the managed checkout look dirty.
+venv
+venvs/
+venv.prev
+venv.prev.tmp.*
+.venv.switch.*
 env/
 
 # Bot runtime data

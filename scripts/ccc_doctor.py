@@ -1287,6 +1287,7 @@ class Doctor:
         self.check_hande_bot_health()
         self.check_hande_bridge_status()
         self.check_bridge_boot_path()
+        self.check_bridge_deps_lock()
         self.check_bridge_memory_guard()
         self.check_continuation_state()
         self.check_session_scope_rows()
@@ -4669,6 +4670,105 @@ class Doctor:
                 continue
             klass, status, action = self.hande_bot_health_verdict(data, now, stale)
             self.add(klass, label, status, action)
+
+    # --- bridge dependency lock (#3069) ------------------------------------------
+    _BRIDGE_LOCK_READ_LIMIT = 4 * 1024 * 1024
+    _LOCK_PIN_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;\\]+)\s*(;[^\\]*)?\\?\s*$")
+
+    @staticmethod
+    def _dist_key(name: str) -> str:
+        return re.sub(r"[-_.]+", "-", name).lower()
+
+    @classmethod
+    def bridge_lock_pins(cls, text: str) -> dict[str, tuple[str, bool]]:
+        """``{normalised name: (version, has environment marker)}`` per ``name==version`` line."""
+        pins: dict[str, tuple[str, bool]] = {}
+        for line in text.splitlines():
+            match = cls._LOCK_PIN_RE.match(line)
+            if match:
+                pins[cls._dist_key(match.group(1))] = (match.group(2), bool(match.group(3)))
+        return pins
+
+    @classmethod
+    def bridge_installed_dists(cls, site_packages: Path) -> dict[str, set[str]]:
+        """``{normalised name: {installed versions}}`` from ``*.dist-info`` names (no subprocess)."""
+        found: dict[str, set[str]] = {}
+        try:
+            names = [entry.name for entry in site_packages.iterdir()]
+        except OSError:
+            return found
+        for name in names:
+            if not name.endswith(".dist-info"):
+                continue
+            dist, sep, version = name[: -len(".dist-info")].rpartition("-")
+            if sep and dist and version:
+                found.setdefault(cls._dist_key(dist), set()).add(version)
+        return found
+
+    @classmethod
+    def bridge_deps_verdict(
+        cls, pins: dict[str, tuple[str, bool]], installed: dict[str, set[str]]
+    ) -> tuple[str, str, str]:
+        """Classify a venv against the lock: (class, status, action)."""
+        differ = sorted(
+            (name, "/".join(sorted(installed[name])), want)
+            for name, (want, _marker) in pins.items()
+            if name in installed and want not in installed[name]
+        )
+        # A pin with an environment marker may legitimately not apply to this host.
+        missing = sorted(name for name, (_want, marker) in pins.items() if name not in installed and not marker)
+        if not differ and not missing:
+            return "정상", f"{len(pins)} pins match the lock", "none"
+        parts = []
+        if differ:
+            sample = ", ".join(f"{name} {have} -> {want}" for name, have, want in differ[:3])
+            parts.append(f"{len(differ)} of {len(pins)} pins differ from the lock ({sample}{', ...' if len(differ) > 3 else ''})")
+        if missing:
+            parts.append(f"{len(missing)} locked package(s) not installed ({', '.join(missing[:3])}{', ...' if len(missing) > 3 else ''})")
+        return (
+            "경고",
+            "; ".join(parts),
+            "the serving venv does not follow bridge/requirements.lock.txt (CI tests the lock, this node runs "
+            "something else): set ~/.claude/self-update.prepare-cmd to scripts/bridge-venv-generation.sh so the "
+            "next self-update builds and switches the venv before the restart (#3069)",
+        )
+
+    def check_bridge_deps_lock(self) -> None:
+        """The serving bridge venv must hold what ``requirements.lock.txt`` pins (#3069).
+
+        Units that start ``bridge/venv/bin/python -m telegram_bot`` never run
+        ``start.sh``, the only place dependencies were synced, so a lock change
+        did not reach the venv (2026-12-08: nine server nodes five lock
+        regenerations behind). Read-only: dist-info directory names against the
+        lock's ``name==version`` lines. ``CCC_DOCTOR_BRIDGE_ROOT`` overrides the
+        checkout (test seam). Hosts without ``bridge/venv`` site-packages
+        (prepared generations) report not-applicable.
+        """
+        item = "bridge deps lock"
+        root = os.environ.get("CCC_DOCTOR_BRIDGE_ROOT", "").strip() or self.running_bridge_root()
+        if not root:
+            self.add("정상", item, "no bridge process; nothing to compare", "none")
+            return
+        bridge = Path(root) / "bridge"
+        site = sorted((bridge / "venv").glob("lib/python*/site-packages"))
+        if not site:
+            self.add("정상", item, "해당 없음 (no bridge/venv site-packages)", "none")
+            return
+        try:
+            payload = _read_regular_bounded(bridge / "requirements.lock.txt", self._BRIDGE_LOCK_READ_LIMIT)
+        except OSError:
+            payload = None
+        pins = self.bridge_lock_pins(payload.decode("utf-8", "replace")) if payload else {}
+        if not pins:
+            self.add("경고", item, "unreadable or empty requirements.lock.txt",
+                     "restore bridge/requirements.lock.txt from the checkout (scripts/ccc-deps-lock.sh regenerates it)")
+            return
+        installed: dict[str, set[str]] = {}
+        for path in site:
+            for name, versions in self.bridge_installed_dists(path).items():
+                installed.setdefault(name, set()).update(versions)
+        klass, status, action = self.bridge_deps_verdict(pins, installed)
+        self.add(klass, item, status, action)
 
     def check_dns_resolver_mode(self) -> None:
         """Warn when a reboot would leave tailscaled with no upstream DNS (#2207).
