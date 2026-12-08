@@ -705,3 +705,15 @@ def test_store_keeps_optional_placement_facts(tmp_path: Path) -> None:
     assert entry["tail"] == "$a-edit" and entry["posted_epoch"] == NOW - 30
     store.put(7, 70, message_id="$a", text_hash="abcd", tail=None, posted_epoch=None)
     assert "tail" not in store.get(7, 70) and "posted_epoch" not in store.get(7, 70)
+
+
+def test_has_displayed_monitoring_ignores_notify_only_and_terminal_waits() -> None:
+    """#3079: one helper for "does this route still own a status line"."""
+    from telegram_bot.core.external_wait_status import has_displayed_monitoring
+
+    shown = {"state": "monitoring"}
+    hidden = {"state": "monitoring", "notify_only": True}
+    done = {"state": "success"}
+    assert has_displayed_monitoring([shown]) and has_displayed_monitoring([hidden, done, shown])
+    assert not has_displayed_monitoring([hidden]) and not has_displayed_monitoring([hidden, done])
+    assert not has_displayed_monitoring([])

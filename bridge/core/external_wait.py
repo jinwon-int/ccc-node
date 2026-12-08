@@ -337,6 +337,20 @@ def detached_liveness_fields(unit_scope: Any, scheduled_at: Any) -> Dict[str, An
     return fields
 
 
+def _adopt_notify_only(rec: Dict[str, Any], requested: bool, now: float, timeout_seconds: float) -> None:
+    """An open wait registered again with a budget the conversation cannot wait on (#3079).
+
+    The caller is told "notify-only", so the open wait must become one: before
+    this the old record stayed wake-capable and kept its ⏳ line. Idempotent.
+    """
+    if not requested or rec.get("notify_only"):
+        return
+    rec["notify_only"] = True
+    rec["notify_only_since"] = now
+    rec["expires_epoch"] = now + max(60.0, float(timeout_seconds))
+    rec["updated_at"] = _utc_now_iso()
+
+
 def _adopt_liveness_fields(rec: Dict[str, Any], fields: Dict[str, Any]) -> None:
     """Give an open wait the liveness fields a repeated registration carries (#2728)."""
     if fields:
@@ -640,6 +654,7 @@ class ExternalWaitRegistry:
                     continue
                 if _natural_of(rec) == natural:
                     _adopt_liveness_fields(rec, liveness)
+                    _adopt_notify_only(rec, notify_only, now, timeout_seconds)
                     return wait_id
             wait_id = uuid.uuid4().hex[:12]
             records[wait_id] = {
