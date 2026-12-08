@@ -278,13 +278,22 @@ printf 'exec bash %s/scripts/bridge-venv-generation.sh\n' "<checkout>" \
   > ~/.claude/self-update.prepare-cmd
 ```
 
-- It builds `bridge/venvs/<key>` **next to** the serving venv with the same
-  hash-locked install `start.sh` uses (`dependency_bootstrap.py`, always
-  locked), runs `pip check` and an import smoke, and only then turns
-  `bridge/venv` into a symlink to the new generation. Unit files keep their
-  `ExecStart` path. The key is the sha256 of `requirements.txt`,
-  `requirements.lock.txt`, `pyproject.toml` and the base Python minor version,
-  so a tick whose lock did not change returns in well under a second.
+- It builds `bridge/venvs/<key>` **next to** the serving venv as a **copy of
+  it** (`cp -a`, entry-point shebangs rewritten to the copy), runs the same
+  hash-locked sync `start.sh` does (`dependency_bootstrap.py`, always locked)
+  on the copy, verifies it, and only then turns `bridge/venv` into a symlink to
+  the new generation. Unit files keep their `ExecStart` path. The key is the
+  sha256 of `requirements.txt`, `requirements.lock.txt`, `pyproject.toml` and
+  the base Python minor version, so a tick whose lock did not change returns in
+  well under a second.
+- Why a copy and not a fresh venv: a bridge venv holds far more than the lock
+  names — the Matrix extra (`matrix-nio`, `aiohttp`, `python-olm`) where that
+  frontend runs, and whatever agents installed for their work (2026-12-08: 37
+  to 63 distributions outside the 41 locked ones). A venv built from the lock
+  alone would drop them and break the Matrix bridge without failing the smoke.
+- Verification before the switch: no distribution of the serving venv is
+  missing in the new one, `pip check` reports no conflict the serving venv did
+  not already have, and the bridge package imports.
 - A failed or interrupted install never touches the serving venv.
 - The first run moves the real `bridge/venv` directory to
   `bridge/venvs/legacy-<date>`; the previous target is recorded in
