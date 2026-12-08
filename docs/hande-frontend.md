@@ -323,14 +323,35 @@ through the spool, not through the task's failure alarm):
 
 ```bash
 scripts/agent-cron.sh add hande-bot-divergence-watch --schedule '*/5 * * * *' \
+  --prompt "relay-divergence watch (5 min)" \
   --timezone Asia/Seoul --notify owner-on-failure --catch-up-policy skip \
   --argv python3 --argv "$PWD/scripts/hande_bot_divergence_watch.py"
 scripts/agent-cron.sh run hande-bot-divergence-watch --dry-run
 python3 scripts/hande_bot_divergence_watch.py --dry-run   # what would be paged now
 ```
 
+`add` refuses a command task without `--prompt` (for `--argv` payloads it is
+only the human description).
+
 The bot writes `health.json` `0640`; the task must run as root or in the bot's
 group, like doctor.
+
+Check how the host's agent-cron scheduler is driven before adding the task.
+`scheduler --execute` runs due tasks in store order (append order) and stops
+after `--max-runs`. On a host whose scheduler tick is `--max-runs 1` (some
+Termux crontab installs), this task is due on every tick, so any task added
+after it would never get the slot — and a `skip` catch-up task would lose its
+window. On such a host, and on hosts with no agent-cron scheduler, use a plain
+crontab line instead, as the user that can read `health.json` (on a host where
+the bridge runs as a non-root user, that user's crontab, so the page lands in
+the spool the bridge reads):
+
+```bash
+*/5 * * * * python3 /path/to/ccc-node/scripts/hande_bot_divergence_watch.py >> "$HOME/.claude/state/hande-bot-divergence-watch/cron.log" 2>&1
+```
+
+(Termux: give `python3` by its absolute path.) The systemd installer's tick has
+no `--max-runs`, so it takes the default of 10 and is not affected.
 
 ## Doctor: `hande bridge status`
 
