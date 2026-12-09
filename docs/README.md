@@ -23,6 +23,7 @@ Living operator docs stay at the top level of `docs/`; historical closeouts and 
 | [`skill-validate.md`](skill-validate.md) | Read-only skill pre-validation: name == directory, description + banned measurement words, core-skill trigger lines, SKILL.md `scripts/` refs + py_compile, hooks schema; repo and node (`--root`) modes (#2386). |
 | [`skill-graduation.md`](skill-graduation.md) | fleet-skills → ccc-node graduation: criteria, procedure, precedence contract across the skill tools (#1344). |
 | [`skill-usage-report.md`](skill-usage-report.md) | Read-only per-node skill usage report + fleet aggregation (archive/graduation/retire/unused candidates); `ccc-skill-retire.py` fleet retirement PR generator; two-stage curator archive opt-in; `fleet-managed` ownership class (#2239). |
+| [`outcome-metrics.md`](outcome-metrics.md) | Read-only outcome metrics for the fleet roadmap: owner wait rebuilt from `status:v1` marker edit history, issue lifetime, rework rate (pushes after a green head); counts and durations only (#3071). |
 | [`codex-managed-skills.md`](codex-managed-skills.md) | Static Codex operating-skill catalog, safe provisioning, collision policy, and rollback. |
 | [`lifecycle-observability.md`](lifecycle-observability.md) | Provider-neutral lifecycle observation contract, shared redaction, owner-only audit ledger (#645). |
 | [`approval-audit.md`](approval-audit.md) | Provider-neutral approval snapshots, request/display binding, and body-free owner audit metrics (#870). |

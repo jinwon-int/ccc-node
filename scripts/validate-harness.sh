@@ -900,6 +900,12 @@ else
   err "fleet inventory descriptor offline validator tests failed"
   tail -10 "$TMP/fleet-topology-test.out" 2>/dev/null
 fi
+if python3 scripts/ccc_outcome_metrics_test.py >"$TMP/outcome-metrics-test.out" 2>&1; then
+  say "  ok read-only outcome metrics tests (owner wait / issue lifetime / rework, #3071)"
+else
+  err "outcome metrics tests failed (the monthly roadmap numbers would change meaning)"
+  tail -10 "$TMP/outcome-metrics-test.out" 2>/dev/null
+fi
 if quick_skips scripts/ccc_skill_usage_report_test.py; then
   say "  quick: skipped scripts/ccc_skill_usage_report_test.py (slow; the static phase / CI runs it)"
 else
