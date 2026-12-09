@@ -87,7 +87,7 @@ args=(
 "${runner[@]}" "${args[@]}" "$PROMPT" >"$EVENTS" 2>"$ERR"
 rc=$?
 if [ "$rc" -eq 124 ]; then
-  echo "ccc-codex-headless: codex exceeded CCC_HEADLESS_TIMEOUT=${TMO}s and was killed" >&2
+  echo "ccc-codex-headless: codex exceeded the ${TMO}s limit (CCC_HEADLESS_TIMEOUT) and was killed" >&2
   cat "$ERR" >&2
   exit 124
 fi

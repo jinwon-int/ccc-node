@@ -29,7 +29,7 @@ import hashlib
 import re
 from typing import Any
 
-FAILURE_CLASSES = ('auth_failed', 'cli_missing', 'timeout', 'other')
+FAILURE_CLASSES = ('auth_failed', 'cli_missing', 'timeout', 'lingering_background', 'other')
 DEFAULT_FAILURE_ALERT_AFTER = 3
 FAILURE_ALERT_AFTER_MAX = 1000
 # A class change re-alerts only when it escalates to a class that needs a human
@@ -73,6 +73,20 @@ _AUTH_JSON_FIELD = re.compile(
     r'(?<!\\)"(?:error|type)"\s*:\s*"authentication_(?:failed|error)"'
 )
 _SCAN_CHARS = 16384
+# #3076: ccc-headless opens its stderr with this line when the run it killed at
+# the wall-clock cap had already printed a completed non-error result — the work
+# finished and only the process did not exit (leftover background work). It is
+# matched at the very start of stderr only: that is where the runner itself
+# writes, ahead of the provider's stderr and of the echoed stdout, both of which
+# can carry text the task or the model chose. Keep in step with
+# claude/headless.sh.
+LINGERING_RESULT_MARKER = 'ccc-headless: result was complete (is_error=false) but '
+
+
+def lingering_result(exit_code: Any, stderr: Any) -> bool:
+    """True when a 124 run reported a completed result that never exited."""
+    return exit_code == 124 and str(stderr or '').startswith(LINGERING_RESULT_MARKER)
+
 
 TASK_HINTS = {
     'auth_failed': (
@@ -84,6 +98,12 @@ TASK_HINTS = {
         'claude CLI and the PATH seen by the agent-cron unit, for a command task its argv'
     ),
     'timeout': 'runs are hitting their timeout',
+    'lingering_background': (
+        'the runs finished their work and reported a result, but the process did '
+        'not exit and was killed at the timeout: the task leaves a background job '
+        'running (often a wait loop that never ends); the work itself is done, so '
+        'check for duplicates before re-running it by hand'
+    ),
     'other': 'inspect `agent-cron.sh status` and the task runHistory',
 }
 NODE_HINTS = {
@@ -96,6 +116,10 @@ NODE_HINTS = {
         'the PATH seen by the agent-cron unit'
     ),
     'timeout': 'several prompt tasks are timing out',
+    'lingering_background': (
+        'several prompt tasks finish their work but the process does not exit and '
+        'is killed at the timeout: look for background jobs the tasks leave running'
+    ),
     'other': 'several prompt tasks are failing; inspect `agent-cron.sh status`',
 }
 
@@ -108,6 +132,10 @@ def classify_failure(status: Any, exit_code: Any, stderr: Any = '',
     """
     if status == 'success':
         return None
+    # Status `timeout` is this scheduler's own outer wait expiring, where the
+    # runner never got to report; only the runner's 124 can carry the marker.
+    if status != 'timeout' and lingering_result(exit_code, stderr):
+        return 'lingering_background'
     if status == 'timeout' or exit_code == 124:
         return 'timeout'
     if hint in FAILURE_CLASSES:

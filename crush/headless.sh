@@ -94,7 +94,7 @@ fi
 "${runner[@]}" run -q --cwd "$WORKDIR" -m "$MODEL" --small-model "$SMALL_MODEL" "$PROMPT" 2>"$ERR"
 rc=$?
 if [ "$rc" -eq 124 ]; then
-  echo "ccc-crush-headless: crush exceeded CCC_HEADLESS_TIMEOUT=${TMO}s and was killed" >&2
+  echo "ccc-crush-headless: crush exceeded the ${TMO}s limit (CCC_HEADLESS_TIMEOUT) and was killed" >&2
   cat "$ERR" >&2
   exit 124
 fi

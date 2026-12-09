@@ -110,6 +110,40 @@ class FullOutputTest(unittest.TestCase):
         self.assertNotIn("full redacted copy", text)
         self.assertLessEqual(len(text.split("stdout:\n", 1)[1]), agent_cron.OWNER_BODY_STREAM_LIMIT)
 
+    def test_first_line_says_when_a_killed_run_had_finished_its_work(self):
+        # #3076: the standard wording stays in front; the note follows it.
+        from agent_cron_alarm import LINGERING_RESULT_MARKER
+        stderr = (LINGERING_RESULT_MARKER + "claude did not exit; killed at the 3000s limit "
+                  "(CCC_HEADLESS_TIMEOUT). Leftover background work is the usual cause.\n"
+                  "ccc-headless: stdout (first 2000B of 60B):\n"
+                  '{"type":"result","is_error":false,"result":"posted"}')
+        text = agent_cron.build_owner_text(
+            "task", "run", None, "failed", {"exitCode": 124, "stdout": "", "stderr": stderr})
+        first = text.splitlines()[0]
+        self.assertTrue(first.startswith("agent-cron task task finished with execution status=failed"))
+        self.assertIn("result was complete; the process did not exit", first)
+        # The cap is readable in the body: no NAME=value run for the masker to hide.
+        self.assertIn("3000s limit (CCC_HEADLESS_TIMEOUT)", text)
+        self.assertNotIn("REDACTED", text)
+
+    def test_first_line_is_unchanged_for_other_failures(self):
+        from agent_cron_alarm import LINGERING_RESULT_MARKER
+        plain = "ccc-headless: claude exceeded the 3000s limit (CCC_HEADLESS_TIMEOUT) and was killed"
+        cases = (
+            ("failed", {"exitCode": 124, "stdout": "", "stderr": plain}),
+            ("timeout", {"exitCode": 124, "stdout": "", "stderr": "prompt run timed out after 3000s"}),
+            # The runner line anywhere but first, or on another exit code.
+            ("failed", {"exitCode": 124, "stdout": "", "stderr": "x\n" + LINGERING_RESULT_MARKER}),
+            ("failed", {"exitCode": 1, "stdout": "", "stderr": LINGERING_RESULT_MARKER}),
+        )
+        for status, headless in cases:
+            with self.subTest(status=status, headless=headless):
+                first = agent_cron.build_owner_text("task", "run", None, status, headless).splitlines()[0]
+                self.assertEqual(first, f"agent-cron task task finished with execution status={status}")
+        text = agent_cron.build_owner_text("task", "run", None, "failed", cases[0][1])
+        self.assertIn("3000s limit (CCC_HEADLESS_TIMEOUT)", text)
+        self.assertNotIn("REDACTED", text)
+
     def test_symlinked_directory_is_not_followed(self):
         target = self.tmp / "elsewhere"
         target.mkdir()

@@ -115,6 +115,77 @@ ok "settings file and strict MCP are passed through" \
 CCC_HEADLESS_SETTING_SOURCES="user" CCC_CLAUDE_BIN="$FAKE_ARGS" bash "$RUNNER" 'probe' >/dev/null 2>&1 </dev/null
 ok "a named source list is passed as given" '[ "$(grep -x -A1 -- "--setting-sources" "$ARGS_OUT" | tail -1)" = "user" ]'
 
+# #3076: 결과는 이미 나왔는데 프로세스가 끝나지 않아 시간 제한에 걸린 실행.
+# 일은 끝난 것이므로 "일을 못 끝낸 시간 초과"와 첫 줄에서 구분돼야 한다.
+# `exec sleep` 으로 자식이 표준 출력을 쥔 채 남지 않게 한다 — 남으면 러너의
+# 명령 치환이 자식이 끝날 때까지 돌아오지 않는다.
+FAKE_LINGER="$TMP/claude-linger"
+cat > "$FAKE_LINGER" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"posted"}'
+exec sleep 30
+SH
+chmod +x "$FAKE_LINGER"
+# shellcheck disable=SC2034 # consumed through eval in ok()
+errlinger="$(CCC_HEADLESS_TIMEOUT=1 CCC_CLAUDE_BIN="$FAKE_LINGER" bash "$RUNNER" 'probe' 2>&1 >/dev/null)"
+# shellcheck disable=SC2034 # consumed through eval in ok()
+rclinger=$?
+# shellcheck disable=SC2034 # consumed through eval in ok()
+firstlinger="$(printf '%s\n' "$errlinger" | head -n 1)"
+ok "a finished run that never exited still exits 124" '[ "$rclinger" = 124 ]'
+ok "its first stderr line says the result was complete" \
+  '[ "${firstlinger#ccc-headless: result was complete (is_error=false) but }" != "$firstlinger" ]'
+ok "that line carries the cap as a readable number" 'grep -q "killed at the 1s limit (CCC_HEADLESS_TIMEOUT)" <<<"$firstlinger"'
+ok "the captured result is still echoed for diagnosis" 'grep -q "\"result\":\"posted\"" <<<"$errlinger"'
+ok "a finished run that never exited prints nothing on stdout" \
+  '[ -z "$(CCC_HEADLESS_TIMEOUT=1 CCC_CLAUDE_BIN="$FAKE_LINGER" bash "$RUNNER" "probe" 2>/dev/null)" ]'
+
+# 결과가 없거나 오류 결과면 그대로 시간 초과다.
+FAKE_HANG="$TMP/claude-hang"
+cat > "$FAKE_HANG" <<'SH'
+#!/usr/bin/env bash
+exec sleep 30
+SH
+chmod +x "$FAKE_HANG"
+# shellcheck disable=SC2034 # consumed through eval in ok()
+errhang="$(CCC_HEADLESS_TIMEOUT=1 CCC_CLAUDE_BIN="$FAKE_HANG" bash "$RUNNER" 'probe' 2>&1 >/dev/null)"
+# shellcheck disable=SC2034 # consumed through eval in ok()
+rchang=$?
+ok "a run with no result is a plain timeout" \
+  '[ "$rchang" = 124 ] && grep -q "exceeded the 1s limit (CCC_HEADLESS_TIMEOUT) and was killed" <<<"$errhang"'
+ok "a plain timeout does not claim a complete result" '! grep -q "result was complete" <<<"$errhang"'
+# 오너 알림의 가림 규칙은 긴 NAME=value 를 자격 증명으로 가린다 — 숫자가 사라진다.
+ok "no timeout line spells the cap as NAME=value" \
+  '! grep -q "CCC_HEADLESS_TIMEOUT=" <<<"$errhang" && ! grep -q "CCC_HEADLESS_TIMEOUT=" <<<"$firstlinger"'
+
+FAKE_LINGER_ERR="$TMP/claude-linger-err"
+cat > "$FAKE_LINGER_ERR" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"half done"}'
+exec sleep 30
+SH
+chmod +x "$FAKE_LINGER_ERR"
+# shellcheck disable=SC2034 # consumed through eval in ok()
+errlingerr="$(CCC_HEADLESS_TIMEOUT=1 CCC_CLAUDE_BIN="$FAKE_LINGER_ERR" bash "$RUNNER" 'probe' 2>&1 >/dev/null)"
+ok "an error result that never exited is a plain timeout" \
+  'grep -q "exceeded the 1s limit" <<<"$errlingerr" && ! grep -q "result was complete" <<<"$errlingerr"'
+
+# 종료 전 백그라운드 작업 정리 지침은 Bash 를 쓸 수 있는 실행에만 붙는다.
+CCC_CLAUDE_BIN="$FAKE_ARGS" bash "$RUNNER" 'probe' >/dev/null 2>&1 </dev/null
+ok "a read-only run gets no system-prompt note" '! grep -qx -- "--append-system-prompt" "$ARGS_OUT"'
+CCC_ALLOWED_TOOLS="Read,Bash" CCC_CLAUDE_BIN="$FAKE_ARGS" bash "$RUNNER" 'probe' >/dev/null 2>&1 </dev/null
+ok "a run that may use Bash gets the background-task note" \
+  'grep -qx -- "--append-system-prompt" "$ARGS_OUT" && grep -q "stop or wait for every background task" "$ARGS_OUT"'
+ok "the note warns about a self-matching wait loop" 'grep -q "pgrep -f PATTERN" "$ARGS_OUT"'
+CCC_ALLOWED_TOOLS="Read,Bash(git status:*)" CCC_CLAUDE_BIN="$FAKE_ARGS" bash "$RUNNER" 'probe' >/dev/null 2>&1 </dev/null
+ok "a scoped Bash allowance gets the note too" 'grep -qx -- "--append-system-prompt" "$ARGS_OUT"'
+CCC_PERMISSION_MODE=bypassPermissions CCC_CLAUDE_BIN="$FAKE_ARGS" bash "$RUNNER" 'probe' >/dev/null 2>&1 </dev/null
+ok "bypassPermissions gets the note without Bash being listed" 'grep -qx -- "--append-system-prompt" "$ARGS_OUT"'
+CCC_PERMISSION_MODE=dontAsk CCC_CLAUDE_BIN="$FAKE_ARGS" bash "$RUNNER" 'probe' >/dev/null 2>&1 </dev/null
+ok "another permission mode alone does not add the note" '! grep -qx -- "--append-system-prompt" "$ARGS_OUT"'
+CCC_HEADLESS_EXIT_NOTE=0 CCC_ALLOWED_TOOLS="Read,Bash" CCC_CLAUDE_BIN="$FAKE_ARGS" bash "$RUNNER" 'probe' >/dev/null 2>&1 </dev/null
+ok "CCC_HEADLESS_EXIT_NOTE=0 turns the note off" '! grep -qx -- "--append-system-prompt" "$ARGS_OUT"'
+
 # validate-harness.sh 는 이 형식의 요약 줄을 스위트 성공의 증거로 읽는다.
 # 소문자로 내면 테스트가 전부 통과해도 "no 'PASS=<n> FAIL=<n>' summary line"
 # 으로 실패한다.
