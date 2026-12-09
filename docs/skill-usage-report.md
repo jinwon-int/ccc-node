@@ -161,6 +161,14 @@ node's uses from the result:
 one with skills. On that day the miscounted collection named one skill more as
 unused-since-publication than the corrected one did.
 
+The aggregate makes both visible (#3086) — `superseded_reports` (`{node: N}`,
+N older reports replaced under that node name) and `empty_reports` (nodes
+whose report has no skills); the text report prints a `measurement check`
+block when either is non-empty. A superseded report is not an error by itself:
+re-collecting one node later produces the same picture as two nodes sharing a
+name, and the aggregate cannot tell them apart. The check that decides is the
+operator's count — `ccc-skill-retire.py --expect-nodes N` (below).
+
 | Output | Rule | Flag (default) |
 |---|---|---|
 | `archive_candidates` | autosave-origin skill whose last use (or creation, or fleet install time) is at least the threshold old on every node that holds the name, under any origin. Shows `curator_state` and `stale_marked_at` per node. | `--stale-days` (30, the curator's `STALE_AFTER_DAYS`) |
@@ -223,8 +231,20 @@ python3 scripts/ccc-skill-retire.py plan --aggregate /tmp/aggregate.json
 python3 scripts/ccc-skill-retire.py plan --aggregate /tmp/aggregate.json --fleet-skills-dir ~/work/fleet-skills
 # the PR (dry run without --yes)
 python3 scripts/ccc-skill-retire.py pr --aggregate /tmp/aggregate.json
-python3 scripts/ccc-skill-retire.py pr --aggregate /tmp/aggregate.json --yes
+python3 scripts/ccc-skill-retire.py pr --aggregate /tmp/aggregate.json --yes --expect-nodes 12
 ```
+
+**`--expect-nodes N` — required by `pr --yes` (#3086).** N is the number of
+nodes you collected reports from. Before anything is cloned, the aggregate
+must count exactly N nodes (`nodes_measured_mismatch`, with `expected`,
+`measured` and any node name reported twice) and hold no report without
+skills (`empty_node_reports`, naming the nodes); an aggregate from a report
+tool older than #3086 cannot show the latter (`aggregate_missing_empty_reports`).
+`plan` and the dry run accept the flag and run without it — their result
+always carries `measurement: {nodes, empty_reports?, superseded_reports?}` —
+but `pr --yes` without it stops with `expect_nodes_required`: a node that
+dropped out of the collection would read as "not used there", and the
+retirement would prune a skill that node was using.
 
 Selection, in order, per candidate (names sorted): `--exclude NAME` →
 `excluded`; a directory already under `retired/*/NAME` → `already_retired`;

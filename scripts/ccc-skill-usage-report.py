@@ -28,7 +28,9 @@ input of the retire rule ``post-publish-idle`` — #3084), never-used skills and
 per-origin totals. Missing or unreadable usage telemetry never reads as
 non-use: a node whose ledgers cannot back an idleness judgement disqualifies
 the skills it holds from the archive/unused lists and is listed under
-``evidence_gaps``.
+``evidence_gaps``. A node that drops out of the collection without an error is
+made visible as ``superseded_reports`` (a node name reported more than once)
+and ``empty_reports`` (a report with no skills) — #3086.
 
 Strictly read-only: nothing is moved, deleted or written; the output carries
 counters, timestamps and classification labels only — never SKILL.md bodies
@@ -797,6 +799,28 @@ def _fleet_use_fact(
     }
 
 
+def _measurement_gaps(
+    reports: list[dict[str, Any]], latest: dict[str, dict[str, Any]]
+) -> tuple[dict[str, int], list[str]]:
+    """(superseded_reports, empty_reports): ways a node can drop out unseen (#3086).
+
+    Every "used nowhere" list is only as complete as the node set behind it,
+    and two collection slips shrink that set without an error (both seen on
+    2026-12-09): two nodes reporting the same name collapse into the newer
+    report, and a report run under an account that holds no skills is an
+    empty list. Neither can be told from a legitimate case here — a node
+    re-collected later also supersedes its older report — so these are facts
+    for the reader and for ``ccc-skill-retire.py --expect-nodes``, which
+    compares the node count with what the operator collected.
+    """
+    counts: dict[str, int] = {}
+    for report in reports:
+        counts[report["node"]] = counts.get(report["node"], 0) + 1
+    superseded = {node: count - 1 for node, count in sorted(counts.items()) if count > 1}
+    empty = sorted(node for node, report in latest.items() if not report.get("skills"))
+    return superseded, empty
+
+
 def _origin_totals(by_skill: dict[str, dict[str, dict[str, Any]]]) -> dict[str, dict[str, int]]:
     totals: dict[str, dict[str, int]] = {
         origin: {"skills": 0, "installs": 0, "used_installs": 0} for origin in ORIGIN_ORDER
@@ -896,6 +920,7 @@ def build_aggregate(
     # deterministic; idle days are measured against it.
     now = _latest(_parse_ts(r.get("generated_at")) for r in latest.values()) or _now()
     by_skill, evidence_gaps = _index_skills(latest)
+    superseded_reports, empty_reports = _measurement_gaps(reports, latest)
     archive_candidates: list[dict[str, Any]] = []
     graduation_candidates: list[dict[str, Any]] = []
     retire_candidates: list[dict[str, Any]] = []
@@ -959,6 +984,8 @@ def build_aggregate(
             **_unknown_reason_totals(latest),
         },
         "evidence_gaps": evidence_gaps,
+        "superseded_reports": superseded_reports,
+        "empty_reports": empty_reports,
         "lifecycle": _lifecycle_aggregate(latest),
     }
 
@@ -1096,6 +1123,20 @@ def render_aggregate(agg: dict[str, Any]) -> str:
         out += ["", "evidence gaps (these nodes' skills are excluded from archive/unused lists):"]
         for gap in agg["evidence_gaps"]:
             out.append(f"  {gap['node']}/{gap['provider']}: {json.dumps(gap['status'], sort_keys=True)}")
+    superseded = agg.get("superseded_reports") or {}
+    empty = agg.get("empty_reports") or []
+    if superseded or empty:
+        out += ["", f"measurement check — {agg['totals']['nodes']} node(s) counted; compare with the number you collected from:"]
+    if superseded:
+        out.append(
+            "  replaced by a newer report with the same node name (a re-collection, or two nodes sharing a name): "
+            + ", ".join(f"{node}({count})" for node, count in superseded.items())
+        )
+    if empty:
+        out.append(
+            "  reports with no skills (wrong account or roots? this node's uses are missing from every list): "
+            + ", ".join(empty)
+        )
     return "\n".join(out) + "\n"
 
 

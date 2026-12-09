@@ -82,6 +82,7 @@ cat > "$AGG" <<'JSON'
 {"schema_version":1,"kind":"ccc-skill-usage-aggregate","generated_at":"2026-10-22T00:00:00Z",
  "nodes":{"a":"2026-10-22T00:00:00Z","b":"2026-10-22T00:00:00Z","c":"2026-10-22T00:00:00Z"},
  "thresholds":{"retire_min_nodes":3},
+ "superseded_reports":{},"empty_reports":[],
  "retire_candidates":[
    {"name":"gamma","nodes":["a","b","c"],"holder_count":3},
    {"name":"alpha","nodes":["a","b","c"],"holder_count":3},
@@ -124,11 +125,11 @@ out="$(run_tool pr --aggregate "$AGG")"; rc=$?
 ok "pr without --yes is a dry run" '[ "$rc" = 0 ] && jq -e ".ok and .mode == \"pr-dry-run\" and ([.selected[].name] == [\"alpha\",\"beta\",\"gamma\"])" >/dev/null <<<"$out"'
 ok "dry run pushes nothing and calls no gh" \
   '[ "$(git -C "$BARE" branch --list "retire/*" | wc -l)" = 0 ] && [ ! -e "$GH_STATE/calls" ]'
-out="$(run_tool pr --aggregate "$AGG" --yes --fleet-skills-dir "$CLONE")"; rc=$?
+out="$(run_tool pr --aggregate "$AGG" --yes --expect-nodes 3 --fleet-skills-dir "$CLONE")"; rc=$?
 ok "pr --yes refuses to mutate an operator clone" '[ "$rc" = 2 ] && jq -e ".code == \"pr_requires_fresh_clone\"" >/dev/null <<<"$out"'
 
 # --- pr --yes -----------------------------------------------------------------
-out="$(run_tool pr --aggregate "$AGG" --yes --max 2)"; rc=$?
+out="$(run_tool pr --aggregate "$AGG" --yes --expect-nodes 3 --max 2)"; rc=$?
 ok "pr --yes opens the PR" '[ "$rc" = 0 ] && jq -e ".ok and .mode == \"pr\" and .pr_url == \"https://github.com/test/fleet-skills/pull/77\"" >/dev/null <<<"$out"'
 branch="$(jq -r .branch <<<"$out")"
 head="$(jq -r .head <<<"$out")"
@@ -162,12 +163,12 @@ out="$(run_tool plan --aggregate "$TMP/missing.json")"; rc=$?
 ok "a missing aggregate fails closed" '[ "$rc" = 2 ] && jq -e ".code == \"aggregate_unreadable\"" >/dev/null <<<"$out"'
 : > "$TMP/empty-list.json"
 jq '.retire_candidates = []' "$AGG" > "$TMP/empty-list.json"
-out="$(run_tool pr --aggregate "$TMP/empty-list.json" --yes)"; rc=$?
+out="$(run_tool pr --aggregate "$TMP/empty-list.json" --yes --expect-nodes 3)"; rc=$?
 ok "pr --yes with nothing selected opens no PR" '[ "$rc" = 0 ] && jq -e ".ok and .code == \"nothing_to_retire\" and .selected == []" >/dev/null <<<"$out" && [ "$(grep -c "^pr create" "$GH_STATE/calls")" = 1 ]'
 
 # --- command failures carry a redacted, body-free detail block ---------------
 jq '.generated_at = "2026-10-23T00:00:00Z"' "$AGG" > "$TMP/agg-fail.json"
-out="$(GH_TEST_FAIL_PR=1 run_tool pr --aggregate "$TMP/agg-fail.json" --yes --max 1)"; rc=$?
+out="$(GH_TEST_FAIL_PR=1 run_tool pr --aggregate "$TMP/agg-fail.json" --yes --expect-nodes 3 --max 1)"; rc=$?
 ok "a failing step keeps the exit code and code" '[ "$rc" = 2 ] && jq -e ".ok == false and .code == \"command_failed\"" >/dev/null <<<"$out"'
 ok "detail names the step (2 argv tokens), rc and a stderr tail" \
   'jq -e ".detail.argv == [\"gh\",\"pr\"] and .detail.rc == 3 and (.detail.stderr_tail | type) == \"string\" and (.detail.stderr_tail | length) <= 400 and (.detail.stderr_tail | test(\"tail-marker\")) and (.detail.stderr_tail | test(\"HTTP 422\"))" >/dev/null <<<"$out"'
@@ -238,7 +239,7 @@ calls_before="$(grep -c "^pr create" "$GH_STATE/calls")"
 out="$(run_tool pr --aggregate "$IDLE" --rule post-publish-idle)"; rc=$?
 ok "post-publish-idle pr without --yes is a dry run" \
   '[ "$rc" = 0 ] && jq -e ".mode == \"pr-dry-run\" and ([.selected[].name] == [\"alpha\",\"beta\"])" >/dev/null <<<"$out" && [ "$(grep -c "^pr create" "$GH_STATE/calls")" = "$calls_before" ] && [ "$(git -C "$BARE" branch --list "retire/idle-*" | wc -l)" = 0 ]'
-out="$(run_tool pr --aggregate "$IDLE" --rule post-publish-idle --yes)"; rc=$?
+out="$(run_tool pr --aggregate "$IDLE" --rule post-publish-idle --yes --expect-nodes 3)"; rc=$?
 ok "post-publish-idle pr --yes opens the PR" '[ "$rc" = 0 ] && jq -e ".ok and .mode == \"pr\" and .rule == \"post-publish-idle\"" >/dev/null <<<"$out"'
 branch="$(jq -r .branch <<<"$out")"
 ok "its branch is retire/idle-<date>-<8hex>, apart from the default rule's" \
@@ -256,6 +257,55 @@ ok "PR body shows the rule, the use facts and the thresholds" \
   'grep -q "unused since publication" "$GH_STATE/last-body.md" && grep -qF "| name | holders | approved_at | idle_days | uses | used nodes | last_used_at | audience |" "$GH_STATE/last-body.md" && grep -qE "^\| beta \| 4 \| 2026-02-01T00:00:00Z \| [0-9]+ \| 3 \| 2 \| 2026-02-01T20:00:00Z \| shared \|$" "$GH_STATE/last-body.md" && grep -q "rule=post-publish-idle · min_idle_days=60 · publish_grace_days=1" "$GH_STATE/last-body.md"'
 ok "PR body carries no SKILL.md body" '! grep -q "Use when testing" "$GH_STATE/last-body.md"'
 ok "gh still never approved, merged or enqueued" '! grep -qE "pr (merge|review)|graphql" "$GH_STATE/calls"'
+
+# --- measurement check: --expect-nodes (#3086) --------------------------------
+# A node that drops out of the collection takes its uses with it. The fixture
+# aggregate counts 3 nodes (a, b, c).
+calls_before="$(grep -c "^pr create" "$GH_STATE/calls")"
+branches_before="$(git -C "$BARE" branch --list "retire/*" | wc -l)"
+jq '.generated_at = "2026-10-24T00:00:00Z"' "$AGG" > "$TMP/agg-m.json"
+out="$(run_tool plan --aggregate "$TMP/agg-m.json")"; rc=$?
+ok "plan reports what it measured without the flag" \
+  '[ "$rc" = 0 ] && jq -e ".measurement == {nodes: 3, empty_reports: [], superseded_reports: []}" >/dev/null <<<"$out"'
+out="$(run_tool plan --aggregate "$TMP/agg-m.json" --expect-nodes 3)"; rc=$?
+ok "--expect-nodes passes when the count matches and no report is empty" \
+  '[ "$rc" = 0 ] && jq -e ".measurement.expected == 3 and ([.selected[].name] == [\"alpha\",\"beta\",\"gamma\"])" >/dev/null <<<"$out"'
+out="$(run_tool plan --aggregate "$TMP/agg-m.json" --expect-nodes 4)"; rc=$?
+ok "a node missing from the aggregate fails closed" \
+  '[ "$rc" = 2 ] && jq -e ".ok == false and .code == \"nodes_measured_mismatch\" and .detail == {expected: 4, measured: 3}" >/dev/null <<<"$out"'
+jq '.superseded_reports = {"b": 1}' "$TMP/agg-m.json" > "$TMP/agg-m-dup.json"
+out="$(run_tool plan --aggregate "$TMP/agg-m-dup.json" --expect-nodes 4)"; rc=$?
+ok "the mismatch names a node name that was reported twice" \
+  '[ "$rc" = 2 ] && jq -e ".code == \"nodes_measured_mismatch\" and .detail.superseded_reports == [\"b\"]" >/dev/null <<<"$out"'
+out="$(run_tool plan --aggregate "$TMP/agg-m-dup.json" --expect-nodes 3)"; rc=$?
+ok "a re-collected node is fine when the count still matches" '[ "$rc" = 0 ] && jq -e ".measurement.superseded_reports == [\"b\"]" >/dev/null <<<"$out"'
+jq '.empty_reports = ["c"]' "$TMP/agg-m.json" > "$TMP/agg-m-empty.json"
+out="$(run_tool plan --aggregate "$TMP/agg-m-empty.json" --expect-nodes 3)"; rc=$?
+ok "a report with no skills fails closed even when the count matches" \
+  '[ "$rc" = 2 ] && jq -e ".code == \"empty_node_reports\" and .detail.nodes == [\"c\"]" >/dev/null <<<"$out"'
+out="$(run_tool plan --aggregate "$TMP/agg-m-empty.json")"; rc=$?
+ok "without the flag plan still runs and shows the empty report" \
+  '[ "$rc" = 0 ] && jq -e ".measurement.empty_reports == [\"c\"]" >/dev/null <<<"$out"'
+jq 'del(.empty_reports, .superseded_reports)' "$TMP/agg-m.json" > "$TMP/agg-m-old.json"
+out="$(run_tool plan --aggregate "$TMP/agg-m-old.json")"; rc=$?
+ok "an aggregate from before #3086 still plans without the flag" '[ "$rc" = 0 ] && jq -e ".measurement == {nodes: 3}" >/dev/null <<<"$out"'
+out="$(run_tool plan --aggregate "$TMP/agg-m-old.json" --expect-nodes 3)"; rc=$?
+ok "but cannot prove that no report was empty" '[ "$rc" = 2 ] && jq -e ".code == \"aggregate_missing_empty_reports\"" >/dev/null <<<"$out"'
+jq '.empty_reports = "none"' "$TMP/agg-m.json" > "$TMP/agg-m-bad.json"
+out="$(run_tool plan --aggregate "$TMP/agg-m-bad.json")"; rc=$?
+ok "a malformed empty_reports fails closed" '[ "$rc" = 2 ] && jq -e ".code == \"aggregate_invalid\"" >/dev/null <<<"$out"'
+out="$(run_tool pr --aggregate "$TMP/agg-m.json")"; rc=$?
+ok "the dry run does not need the flag" '[ "$rc" = 0 ] && jq -e ".mode == \"pr-dry-run\"" >/dev/null <<<"$out"'
+out="$(run_tool pr --aggregate "$TMP/agg-m.json" --yes)"; rc=$?
+ok "pr --yes refuses to run without --expect-nodes" '[ "$rc" = 2 ] && jq -e ".code == \"expect_nodes_required\"" >/dev/null <<<"$out"'
+out="$(run_tool pr --aggregate "$IDLE" --yes --rule post-publish-idle)"; rc=$?
+ok "under either rule" '[ "$rc" = 2 ] && jq -e ".code == \"expect_nodes_required\"" >/dev/null <<<"$out"'
+out="$(run_tool pr --aggregate "$TMP/agg-m.json" --yes --expect-nodes 12)"; rc=$?
+ok "pr --yes with a wrong count fails closed" '[ "$rc" = 2 ] && jq -e ".code == \"nodes_measured_mismatch\"" >/dev/null <<<"$out"'
+out="$(run_tool pr --aggregate "$TMP/agg-m-empty.json" --yes --expect-nodes 3)"; rc=$?
+ok "pr --yes with an empty report fails closed" '[ "$rc" = 2 ] && jq -e ".code == \"empty_node_reports\"" >/dev/null <<<"$out"'
+ok "none of the refused runs pushed a branch or called gh" \
+  '[ "$(grep -c "^pr create" "$GH_STATE/calls")" = "$calls_before" ] && [ "$(git -C "$BARE" branch --list "retire/*" | wc -l)" = "$branches_before" ]'
 
 echo "PASS=$pass FAIL=$fail"
 [ "$fail" -eq 0 ]

@@ -674,6 +674,71 @@ class FleetUseFactTests(unittest.TestCase):
         self.assertNotIn("fleet-viewed", out.getvalue())
 
 
+class MeasurementGapTests(unittest.TestCase):
+    """#3086: a node that drops out of the collection must be visible.
+
+    Seen on 2026-12-09: 12 collected reports aggregated as 11 nodes (two nodes
+    reported the same default node name) and one report was an empty list (run
+    under an account that holds no skills). The miscounted aggregate named one
+    skill more as retirable than the corrected one.
+    """
+
+    def aggregate(self, reports: list[dict]) -> dict:
+        return report_mod.build_aggregate(reports, stale_days=30, min_nodes=2, min_uses=3, dwell_days=14)
+
+    def test_a_clean_collection_has_no_gaps(self) -> None:
+        agg = self.aggregate(retire_reports())
+        self.assertEqual(agg["superseded_reports"], {})
+        self.assertEqual(agg["empty_reports"], [])
+        self.assertEqual(agg["totals"]["nodes"], 4)
+
+    def test_two_nodes_sharing_a_name_are_counted_once_and_named(self) -> None:
+        def fleet(name: str, **fields: object) -> dict:
+            return entry(name, "fleet-managed", created_at=None, installed_at=iso(1), **fields)
+
+        reports = [
+            node_report("node-a", [fleet("s")]),
+            node_report("node-b", [fleet("s")]),
+            # Two different nodes that both reported the default host name:
+            # the first one used the skill, and its report is the one replaced.
+            node_report("localhost", [fleet("s", use_count=4, last_used_at=iso(2))]),
+            node_report("localhost", [fleet("s")]),
+        ]
+        agg = self.aggregate(reports)
+        self.assertEqual(agg["totals"]["nodes"], 3)
+        self.assertEqual(agg["superseded_reports"], {"localhost": 1})
+        self.assertEqual(
+            [c["name"] for c in agg["retire_candidates"]], ["s"],
+            "the lost report's uses are gone — which is why the gap has to be visible",
+        )
+
+    def test_a_report_with_no_skills_is_named(self) -> None:
+        reports = retire_reports() + [node_report("node-e", [])]
+        agg = self.aggregate(reports)
+        self.assertEqual(agg["empty_reports"], ["node-e"])
+        self.assertEqual(agg["totals"]["nodes"], 5)
+        self.assertEqual(agg["superseded_reports"], {})
+
+    def test_an_older_snapshot_of_the_same_node_is_also_reported(self) -> None:
+        # fleet_reports() carries an older node-a snapshot on purpose: it is
+        # legitimate, and indistinguishable here from a shared name.
+        self.assertEqual(self.aggregate(fleet_reports())["superseded_reports"], {"node-a": 1})
+
+    def test_text_rendering_names_the_gaps_only_when_present(self) -> None:
+        def render(reports: list[dict]) -> str:
+            lines = "\n".join(json.dumps(r) for r in reports) + "\n"
+            with patch("sys.stdin", io.StringIO(lines)), patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(report_mod.main(["aggregate"]), 0)
+            return out.getvalue()
+
+        self.assertNotIn("measurement check", render(retire_reports()))
+        text = render(retire_reports() + [node_report("node-e", []), node_report("node-a", [])])
+        self.assertIn("measurement check — 5 node(s) counted", text)
+        self.assertIn("node-a(1)", text)
+        self.assertIn("reports with no skills", text)
+        self.assertIn("node-e", text)
+
+
 class LifecycleTableTests(unittest.TestCase):
     """#2283 (DOC-3903 TM-3906): node lifecycle counters + fleet lifecycle table."""
 
