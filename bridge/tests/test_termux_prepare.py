@@ -57,6 +57,25 @@ def test_native_lock_stays_buildable_with_reviewed_maturin():
             f"maturin {prep.MATURIN_VERSION}; keep the cap in bridge-ci.in")
 
 
+# First pyromark release whose sdist Cargo.toml carries `[lints.cargo]` deny
+# groups. The Termux cargo rejects that manifest (`cargo::manual_readme`), so
+# `native-wheels` fails on every Termux node while glibc CI, which installs the
+# published wheel, stays green (2026-12-08, 5a58dd17, #3082).
+PYROMARK_CARGO_LINT_FLOOR = (0, 10, 7)
+
+
+def test_native_lock_keeps_pyromark_below_the_cargo_lint_floor():
+    source = Path(prep.__file__).resolve().parent
+    native = prep.lock_subset(source / "requirements.lock.txt", prep.NATIVE)
+    version = next(line.split("==", 1)[1].split()[0]
+                   for line in native.splitlines() if line.startswith("pyromark=="))
+    release = tuple(int(part) for part in version.split(".")[:3])
+    assert release < PYROMARK_CARGO_LINT_FLOOR, (
+        f"pyromark=={version} denies cargo manifest lints and does not build on "
+        "Termux; keep the pyromark cap in bridge-ci.in until a Termux node has "
+        "built the newer sdist")
+
+
 @pytest.mark.parametrize("content", [
     "thing>=1", "thing==1", "-r other.txt", "--index-url https://invalid.example",
     pin("thing") + pin("thing"), pin("thing") + "--extra-index-url https://invalid.example",
