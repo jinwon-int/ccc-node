@@ -258,9 +258,18 @@ formatting applies to existing command tasks such as `adapter-fleet-watch` and
 ## Failure classes and the consecutive-failure alarm (#1821)
 
 Every non-success run gets a bounded `failureClass` — `auth_failed`,
-`cli_missing`, `timeout`, or `other` — from the exit code, the runner spawn
-error, and stderr only (never stdout or the model's result text). `timeout` is
-status `timeout` or exit 124; `cli_missing` is exit 126/127 or a runner that
+`cli_missing`, `timeout`, `lingering_background`, or `other` — from the exit
+code, the runner spawn error, and stderr only (never stdout or the model's
+result text). `timeout` is status `timeout` or exit 124.
+`lingering_background` (#3076) is the exit-124 case where `ccc-headless` found
+a completed non-error result in the output it had captured: the work finished
+and reported, but `claude -p` did not exit — it does not while a background
+task it started is still running — and was killed at the wall-clock cap. The
+runner says so on its first stderr line, and that line is all the classifier
+reads. The run is still a failed run (status, exit code, retry and the
+consecutive-failure count are unchanged); the class and the first line of the
+owner notice only say that the work itself was done, so nobody has to re-check
+it or re-run it by hand and duplicate it. `cli_missing` is exit 126/127 or a runner that
 could not be spawned; `auth_failed` matches provider login errors on the
 runner's own stderr (`authentication_failed`, `Not logged in`, invalid/expired
 key, `401 … Unauthorized`), and inside the stdout block that `ccc-headless`
@@ -442,6 +451,13 @@ Two independent caps exist:
   only cap on Termux nodes, which have no systemd. agent-cron prompt tasks set
   it to their `timeoutSec` and wait `timeoutSec + 60s` themselves, so the
   runner's kill grace (`-k 30`) fires first and reports the timeout.
+- `claude -p` does not exit while a background task it started is still
+  running. `ccc-headless` therefore appends a short system-prompt note to runs
+  that can use Bash (allow-listed, or `bypassPermissions`) — stop or wait for
+  background tasks before the final answer, no wait loop that matches its own
+  command line — and reports a run killed after it had already printed a
+  completed result as `lingering_background`, not `timeout` (#3076; see
+  "Failure classes" above). `CCC_HEADLESS_EXIT_NOTE=0` turns the note off.
 
 The two caps interact: the unit cap (1800 s) is shorter than a prompt task's
 default `timeoutSec` (3600 s), and one tick runs its due tasks one after

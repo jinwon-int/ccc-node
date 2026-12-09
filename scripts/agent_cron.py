@@ -98,6 +98,7 @@ from agent_cron_alarm import (  # noqa: E402
     alarm_text,
     classify_failure,
     condition_marker,
+    lingering_result,
     dead_lock_text,
     dead_lock_transition,
     node_transition,
@@ -1690,8 +1691,15 @@ def _owner_text_parts(task_id, run_id, scheduled_at, status, headless):
     stderr = stderr.strip()
     full_stdout = full_stdout.strip()
     full_stderr = title_stderr.strip()
+    headline = f"agent-cron task {task_id} finished with execution status={status}"
+    # #3076: say on the first line that the work itself finished, so the owner
+    # does not have to re-check whether a killed run did its job. The standard
+    # wording stays in front: alert consumers read "execution status=".
+    if status != 'success' and lingering_result((headless or {}).get('exitCode'), raw_stderr):
+        headline += (' (result was complete; the process did not exit and was killed '
+                     'at the timeout)')
     lines = [
-        title or f"agent-cron task {task_id} finished with execution status={status}",
+        title or headline,
         f"scheduledAt={scheduled_at or ''}",
         f"runId={run_id}",
         f"exitCode={(headless or {}).get('exitCode', '')}",

@@ -27,6 +27,13 @@
 #   CCC_HEADLESS_TIMEOUT wall-clock cap in seconds (default: 1500; 0 disables).
 #                       Guards against a run that never returns (e.g. an unbounded
 #                       polling loop in generated Bash). Exit 124 on timeout.
+#                       When the captured output already holds a completed result
+#                       (is_error=false), the first stderr line says so: the work
+#                       finished and only the process did not exit (#3076). The
+#                       exit code stays 124 either way.
+#   CCC_HEADLESS_EXIT_NOTE  0 = do not append the "stop your background tasks before
+#                       the final answer" system-prompt note. It is added only when
+#                       the run can use Bash (allow-listed, or bypassPermissions).
 #   CCC_HEADLESS_FAIL_STDOUT_BYTES  on a failed run, how many bytes of the captured
 #                       stdout to echo to stderr for diagnosis (default: 2000; 0 disables).
 set -uo pipefail
@@ -53,6 +60,18 @@ args=(-p "$PROMPT" --output-format json --allowedTools "$ALLOWED")
 [ -n "${CCC_HEADLESS_SETTINGS:-}" ] && args+=(--settings "$CCC_HEADLESS_SETTINGS")
 [ -n "${CCC_HEADLESS_SETTING_SOURCES+x}" ] && args+=(--setting-sources "$CCC_HEADLESS_SETTING_SOURCES")
 [ "${CCC_HEADLESS_STRICT_MCP:-}" = 1 ] && args+=(--strict-mcp-config)
+
+# #3076: `claude -p` does not exit while a background task it started is still
+# running, so a finished run sat until the wall-clock cap and was recorded as a
+# timeout. The note only matters where Bash can run, so read-only callers
+# (distill, judges) keep an unchanged command line.
+EXIT_NOTE='This is a non-interactive run: the process must exit when you give your final answer. Before the final answer, stop or wait for every background task you started (background Bash, monitors) and leave none running. Never write a wait loop that matches its own command line, such as `while pgrep -f PATTERN; do sleep N; done`: the shell running the loop contains PATTERN, so it never ends. Wait on a PID or on a bounded number of iterations instead.'
+bash_usable=0
+case "$ALLOWED" in *Bash*) bash_usable=1 ;; esac
+[ "${CCC_PERMISSION_MODE:-}" = bypassPermissions ] && bash_usable=1
+if [ "$bash_usable" = 1 ] && [ "${CCC_HEADLESS_EXIT_NOTE:-1}" != 0 ]; then
+  args+=(--append-system-prompt "$EXIT_NOTE")
+fi
 
 ERRF="$(mktemp "${TMPDIR:-/tmp}"/ccc-headless.XXXXXX.err)"
 trap 'rm -f "$ERRF"' EXIT
@@ -95,8 +114,28 @@ emit_failure_context() {
   fi
 }
 
+# #3076: the captured output of a killed run can already hold the finished
+# result. That is "the work is done, the process did not exit" (leftover
+# background work), not "the work did not finish". Without jq, or with anything
+# but a completed non-error result, this is false and the run reads as a plain
+# timeout.
+result_complete() {
+  [ -n "$RESP" ] || return 1
+  printf '%s' "$RESP" | jq -e '
+    (if type == "array" then (map(select(type == "object" and .type == "result")) | last) else . end)
+    | type == "object" and .type == "result" and .is_error == false' >/dev/null 2>&1
+}
+
 if [ "$rc" -eq 124 ]; then
-  echo "ccc-headless: $BIN exceeded CCC_HEADLESS_TIMEOUT=${TMO}s and was killed" >&2
+  # Neither line spells the cap as NAME=value: the owner notice masks a long
+  # NAME=value run as a credential, which hid the number needed for diagnosis.
+  # agent-cron classifies on the start of the first line; keep it in step with
+  # LINGERING_RESULT_MARKER in scripts/agent_cron_alarm.py.
+  if result_complete; then
+    echo "ccc-headless: result was complete (is_error=false) but $BIN did not exit; killed at the ${TMO}s limit (CCC_HEADLESS_TIMEOUT). Leftover background work is the usual cause." >&2
+  else
+    echo "ccc-headless: $BIN exceeded the ${TMO}s limit (CCC_HEADLESS_TIMEOUT) and was killed" >&2
+  fi
   emit_failure_context
   exit 124
 fi

@@ -27,6 +27,9 @@ sys.path.insert(0, str(HERE))
 
 from agent_cron_alarm import (  # noqa: E402
     FAILURE_CLASSES,
+    LINGERING_RESULT_MARKER,
+    TASK_HINTS,
+    NODE_HINTS,
     alarm_text,
     classify_failure,
     condition_marker,
@@ -83,6 +86,35 @@ class ClassifyFailure(unittest.TestCase):
         self.assertEqual(classify_failure('timeout', 124, AUTH_STDERR), 'timeout')
         self.assertEqual(classify_failure('failed', 124, ''), 'timeout')
 
+    def test_completed_result_that_never_exited_is_not_a_plain_timeout(self) -> None:
+        # #3076: the runner's first stderr line, then the provider stderr and
+        # the echoed stdout that follow it on a failed run.
+        stderr = (LINGERING_RESULT_MARKER + 'claude did not exit; killed at the 3000s limit '
+                  '(CCC_HEADLESS_TIMEOUT). Leftover background work is the usual cause.\n'
+                  'ccc-headless: stdout (first 2000B of 300B):\n'
+                  '{"type":"result","subtype":"success","is_error":false,"result":"posted"}\n')
+        self.assertEqual(classify_failure('failed', 124, stderr), 'lingering_background')
+
+    def test_lingering_needs_the_runner_line_first_and_exit_124(self) -> None:
+        line = LINGERING_RESULT_MARKER + 'claude did not exit'
+        # Anywhere but the very start is text the task or the model could have
+        # produced (provider stderr, echoed stdout): it stays a plain timeout.
+        self.assertEqual(classify_failure('failed', 124, 'banner\n' + line), 'timeout')
+        self.assertEqual(classify_failure('failed', 124,
+                                          'ccc-headless: stdout (first 2000B of 9B):\n' + line),
+                         'timeout')
+        # The scheduler's own outer wait expiring never carries a runner report.
+        self.assertEqual(classify_failure('timeout', 124, line), 'timeout')
+        # The line on any other exit code is not this case.
+        self.assertEqual(classify_failure('failed', 1, line), 'other')
+        self.assertEqual(classify_failure('success', 0, line), None)
+
+    def test_every_class_has_a_task_and_a_node_hint(self) -> None:
+        for cls in FAILURE_CLASSES:
+            with self.subTest(cls=cls):
+                self.assertIn(cls, TASK_HINTS)
+                self.assertIn(cls, NODE_HINTS)
+
     def test_result_is_always_bounded_enum(self) -> None:
         for args in (('failed', None, None), ('failed', 'x', object()),
                      ('weird', 2, 'b' * 100000)):
@@ -131,6 +163,17 @@ class TaskTransition(unittest.TestCase):
         self.assertEqual([r for r in reasons if r], ['threshold'])
         _state, reasons = self.drive(['timeout', 'other'] * 5, start=3000, prev=state)
         self.assertEqual([r for r in reasons if r], [])
+
+    def test_lingering_background_counts_as_a_failure_and_never_realerts(self) -> None:
+        # #3076: the run is still a failed run, so the streak and the single
+        # threshold alarm are the same as for a timeout; moving between
+        # timeout and lingering_background is not an escalation.
+        state, reasons = self.drive(['lingering_background'] * 4)
+        self.assertEqual(reasons, [None, None, 'threshold', None])
+        self.assertEqual(state['consecutiveFailures'], 4)
+        self.assertEqual(state['failureClass'], 'lingering_background')
+        _state, reasons = self.drive(['timeout', 'lingering_background'] * 5)
+        self.assertEqual([r for r in reasons if r], ['threshold'])
 
     def test_escalation_to_auth_realerts_at_most_once_per_24h(self) -> None:
         state, reasons = self.drive(['other'] * 3 + ['auth_failed'])
@@ -283,6 +326,14 @@ class AlarmText(unittest.TestCase):
         text = alarm_text('probe', event, None, None)
         self.assertIn('task probe failed 3 consecutive runs, class=auth_failed', text)
         self.assertNotIn('every prompt task', text)
+
+    def test_lingering_hint_says_the_work_was_done(self) -> None:
+        event = {'reason': 'threshold', 'consecutiveFailures': 3,
+                 'failureClass': 'lingering_background'}
+        text = alarm_text('post', event, None, None)
+        self.assertIn('class=lingering_background', text)
+        self.assertIn('the work itself is done', text)
+        self.assertNotIn('hitting their timeout', text)
 
     def test_node_text_names_tasks(self) -> None:
         event = {'reason': 'threshold', 'consecutiveFailures': 3, 'failureClass': 'auth_failed',
