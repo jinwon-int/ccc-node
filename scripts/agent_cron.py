@@ -88,6 +88,7 @@ from agent_cron_lib import (  # noqa: E402
     parse_schedule,
     retry_view,
     apply_retry_transition,
+    IMMEDIATE_ALERT_FAILURE_CLASSES,
     success_exit_codes,
     schedule_occurrences,
     next_after,
@@ -2252,7 +2253,9 @@ def record_failure_alarm(task_id, task, run_id, status, failure_class, at, immed
     task with ``failureAlertAfter: 0`` or node-wide with
     ``CCC_AGENT_CRON_FAILURE_ALERT_AFTER=0``. ``immediate`` (a prompt run whose
     auth_failed/cli_missing failure skipped its backoff retry) alerts the task
-    on this run instead of waiting for the threshold. Nothing is written to the
+    on this run instead of waiting for the threshold; a ``lingering_background``
+    run also skips its retry but keeps the threshold (#3076: its work was
+    done). Nothing is written to the
     task store. Never raises: the run itself has already happened and been
     recorded.
     """
@@ -2497,7 +2500,9 @@ def run_execute(data, task_id, at_value, as_json, plan_row=None, plan_at=None): 
         # Only a prompt task's auth/CLI class is trusted to be permanent: a
         # command task's own stderr (a 401 from a restarting service) or a
         # momentarily missing cwd also maps to auth_failed/cli_missing and
-        # must keep its backoff retry (#1821 review F2).
+        # must keep its backoff retry (#1821 review F2). The same gate keeps
+        # `lingering_background` (#3076, the run's work was done) from a
+        # retry that would repeat it, for prompt tasks only.
         is_prompt = task_payload(task)['kind'] == 'prompt'
         retry = apply_retry_transition(task, scheduled_at, attempt, run_id, status, at,
                                        failure_class=failure_class if is_prompt else None)
@@ -2533,8 +2538,9 @@ def run_execute(data, task_id, at_value, as_json, plan_row=None, plan_at=None): 
             persisted = bool(commit_run_state(task_id, task, disable=task.get('enabled') is False))
         except Exception as e:
             persist_error = short_text(str(e))
-        failure_alarm = record_failure_alarm(task_id, task, run_id, status, failure_class, at,
-                                             immediate=bool(retry.get('notRetryable')))
+        failure_alarm = record_failure_alarm(
+            task_id, task, run_id, status, failure_class, at,
+            immediate=retry.get('notRetryable') in IMMEDIATE_ALERT_FAILURE_CLASSES)
     finally:
         if persist_error is None:
             release = release_for_run(task_id, run_id)

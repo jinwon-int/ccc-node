@@ -273,7 +273,18 @@ def retry_view(task, at):
 # missing/non-executable CLI fails the same way minutes later, so retrying only
 # burns attempts and delays the consecutive-failure alarm. The next regular
 # schedule occurrence still runs; only the backoff retry is skipped.
-NON_RETRYABLE_FAILURE_CLASSES = frozenset({'auth_failed', 'cli_missing'})
+#
+# `lingering_background` (#3076) is the opposite case with the same answer: the
+# run finished its work and reported its result, and only the process did not
+# exit. A retry cannot improve on that; it repeats work that was already done
+# (a second post, a second message).
+NON_RETRYABLE_FAILURE_CLASSES = frozenset({'auth_failed', 'cli_missing', 'lingering_background'})
+# The non-retryable classes whose task does no work until someone repairs it.
+# Skipping their retry must not delay the alarm, so their first failure alerts
+# at once. `lingering_background` is left out on purpose: its work was done,
+# so it waits for the ordinary consecutive-failure threshold like any other
+# failure instead of paging on a run that succeeded in substance.
+IMMEDIATE_ALERT_FAILURE_CLASSES = frozenset({'auth_failed', 'cli_missing'})
 
 
 def apply_retry_transition(task, scheduled_at, attempt, run_id, status, at, failure_class=None):

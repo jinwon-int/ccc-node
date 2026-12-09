@@ -354,6 +354,25 @@ class ApplyRetryTransitionTest(unittest.TestCase):
             self.assertFalse(view['ready'])
             self.assertTrue(view['exhausted'])
 
+    def test_a_finished_run_that_never_exited_schedules_no_retry(self):
+        # #3076: the work was done and reported; a retry would only repeat it.
+        task = {'retryPolicy': {'maxAttempts': 3, 'backoffSec': 60}}
+        res = lib.apply_retry_transition(task, '2026-06-28T00:00:00Z', 1, 'run1', 'failed',
+                                         _dt(2026, 6, 28, 0, 0),
+                                         failure_class='lingering_background')
+        self.assertTrue(res['exhausted'])
+        self.assertEqual(res['notRetryable'], 'lingering_background')
+        self.assertIsNone(res['retryEligibleAt'])
+        self.assertEqual(task['retryState']['lastStatus'], 'not-retryable')
+        view = lib.retry_view(task, _dt(2026, 6, 28, 0, 5))
+        self.assertFalse(view['ready'])
+        # It does not page on the first run: only classes whose task does no
+        # work until repaired do.
+        self.assertIn('lingering_background', lib.NON_RETRYABLE_FAILURE_CLASSES)
+        self.assertNotIn('lingering_background', lib.IMMEDIATE_ALERT_FAILURE_CLASSES)
+        self.assertEqual(lib.IMMEDIATE_ALERT_FAILURE_CLASSES, {'auth_failed', 'cli_missing'})
+        self.assertLessEqual(lib.IMMEDIATE_ALERT_FAILURE_CLASSES, lib.NON_RETRYABLE_FAILURE_CLASSES)
+
     def test_timeout_and_other_failures_still_retry(self):
         for klass in ('timeout', 'other', None):
             task = {'retryPolicy': {'maxAttempts': 3, 'backoffSec': 60}}
