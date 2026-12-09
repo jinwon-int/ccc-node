@@ -266,10 +266,17 @@ a completed non-error result in the output it had captured: the work finished
 and reported, but `claude -p` did not exit — it does not while a background
 task it started is still running — and was killed at the wall-clock cap. The
 runner says so on its first stderr line, and that line is all the classifier
-reads. The run is still a failed run (status, exit code, retry and the
+reads. The run is still a failed run (status, exit code and the
 consecutive-failure count are unchanged); the class and the first line of the
-owner notice only say that the work itself was done, so nobody has to re-check
-it or re-run it by hand and duplicate it. `cli_missing` is exit 126/127 or a runner that
+owner notice say that the work itself was done, so nobody has to re-check
+it or re-run it by hand and duplicate it. For the same reason a prompt task's
+`lingering_background` run schedules **no backoff retry** even with attempts
+left (`retryState.lastStatus: not-retryable`): a retry would repeat work that
+was already done, such as a second post. The next regular occurrence still
+runs. Unlike `auth_failed` / `cli_missing`, whose skipped retry alerts on the
+first failure, it keeps the ordinary consecutive-failure threshold — the run
+succeeded in substance, and the task's own notice already says what happened.
+`cli_missing` is exit 126/127 or a runner that
 could not be spawned; `auth_failed` matches provider login errors on the
 runner's own stderr (`authentication_failed`, `Not logged in`, invalid/expired
 key, `401 … Unauthorized`), and inside the stdout block that `ccc-headless`

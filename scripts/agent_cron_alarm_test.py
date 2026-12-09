@@ -51,6 +51,14 @@ AUTH_STDERR = (
     'ccc-headless: stdout (first 2000B of 70B):\n'
     '{"type":"result","is_error":true,"error":"authentication_failed"}\n'
 )
+# What ccc-headless writes when the run it killed at the cap had already
+# printed a completed result (#3076).
+LINGER_STDERR = (
+    LINGERING_RESULT_MARKER + 'claude did not exit; killed at the 3000s limit '
+    '(CCC_HEADLESS_TIMEOUT). Leftover background work is the usual cause.\n'
+    'ccc-headless: stdout (first 2000B of 60B):\n'
+    '{"type":"result","is_error":false,"result":"posted"}\n'
+)
 
 
 class ClassifyFailure(unittest.TestCase):
@@ -351,9 +359,11 @@ FAKE_RUNNER = textwrap.dedent('''
         print("fine"); sys.exit(0)
     if mode == "auth":
         sys.stderr.write(%r); sys.exit(1)
+    if mode == "linger":
+        sys.stderr.write(%r); sys.exit(124)
     codes = {"exit1": 1, "exit127": 127, "exit124": 124}
     sys.stderr.write("boom\\n"); sys.exit(codes[mode])
-''') % AUTH_STDERR
+''') % (AUTH_STDERR, LINGER_STDERR)
 
 
 class Sandbox:
@@ -468,6 +478,42 @@ class Integration(unittest.TestCase):
         task_alarms = [a for a in box.alarms()
                        if a['taskId'] == 'daily' and 'task=threshold' in a['reasons']]
         self.assertEqual(len(task_alarms), 1)
+
+    def test_finished_run_that_never_exited_skips_retry_without_paging(self) -> None:
+        # #3076: the work was done, so no backoff retry repeats it (a second
+        # post). Unlike auth/CLI it does not alert on the first run; the
+        # ordinary three-run threshold still applies.
+        box = self.sandbox([], extra_tasks=[
+            self._no_retry_task('poster', '0 0 * * *', lastRunAt='2025-12-31T00:00:00Z')])
+
+        def task_alarms() -> list[dict]:
+            return [a for a in box.alarms()
+                    if a['taskId'] == 'poster' and 'task=threshold' in a['reasons']]
+
+        first = box.run('poster', 'linger', advance=0)
+        self.assertEqual(first['status'], 'failed')
+        self.assertEqual(first['retry'].get('notRetryable'), 'lingering_background')
+        self.assertIsNone(first['retry']['retryEligibleAt'])
+        state = json.loads(box.store.read_text())['tasks'][0]['retryState']
+        self.assertEqual(state['lastStatus'], 'not-retryable')
+        self.assertIsNone(state['retryEligibleAt'])
+        self.assertEqual(box.alarm_state()['tasks']['poster']['failureClass'], 'lingering_background')
+        self.assertEqual(box.alarms(), [], 'a finished run must not page on its first occurrence')
+        # The third consecutive occurrence reaches the ordinary threshold.
+        box.run('poster', 'linger', advance=1440)
+        self.assertEqual(task_alarms(), [])
+        box.run('poster', 'linger', advance=1440)
+        self.assertEqual(len(task_alarms()), 1)
+        self.assertEqual(box.alarm_state()['tasks']['poster']['alertedClass'], 'lingering_background')
+
+    def test_plain_timeout_keeps_its_retry(self) -> None:
+        # The work did not finish: unlike lingering_background, retrying helps.
+        box = self.sandbox([], extra_tasks=[
+            self._no_retry_task('slow', '0 0 * * *', lastRunAt='2025-12-31T00:00:00Z')])
+        result = box.run('slow', 'exit124', advance=0)
+        self.assertIsNone(result['retry'].get('notRetryable'))
+        self.assertIsNotNone(result['retry']['retryEligibleAt'])
+        self.assertEqual(box.alarm_state()['tasks']['slow']['failureClass'], 'timeout')
 
     def test_opted_out_task_stays_silent_even_without_retry(self) -> None:
         extra = [self._no_retry_task('quiet', '* * * * *', lastRunAt='2026-01-01T00:00:00Z',
