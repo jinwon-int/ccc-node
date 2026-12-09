@@ -212,6 +212,11 @@ canonical module cannot be loaded, task execution and history remain intact but
 notification delivery reports `blocked-redaction-unavailable` and writes no
 captured output to the spool.
 
+The time on a notice is when the run **finished**: the notice `ts` and the history
+entry's `finishedAt` are the tick the run started for plus the elapsed whole seconds
+(#3076 — they used to repeat the tick, so the notice of a 50-minute run showed the
+scheduled time and read as delivered late). `scheduledAt` and `startedAt` keep the tick.
+
 Full copy of a cut body (#2324): the spool text keeps at most 900 characters
 per shown stream. When an owner notice (`recipient: owner`) has to cut a stream,
 the same notice with every shown stream uncut, under the same redaction, is first

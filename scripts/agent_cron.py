@@ -76,6 +76,7 @@ import socket
 import stat as _stat
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1834,6 +1835,8 @@ def canonical_notify(value):
 
 # ccc-side-effect: agent_cron.spool_notify
 def write_owner_spool(task, task_id, run_id, scheduled_at, status, headless, at):
+    # `at` is when the run finished (#3076): it becomes the notice's `ts`, the
+    # time the owner sees. The scheduled tick travels separately as scheduledAt.
     base = notification_base(task)
     notify = canonical_notify(task.get('notify', 'none'))
     if notify not in OWNER_NOTIFY + CHAT_NOTIFY:
@@ -2424,6 +2427,11 @@ def run_execute(data, task_id, at_value, as_json, plan_row=None, plan_at=None): 
     persist_error = None
     persisted = False
     terminated = None
+    # #3076: `at` is the tick the run was started for. A notice stamped with it
+    # read as if a run that took 50 minutes had been reported 50 minutes late.
+    # The elapsed time is measured on the monotonic clock and added to `at`, so
+    # an explicit --at (tests, replays) still yields deterministic stamps.
+    work_started = time.monotonic()
     try:
         try:
             headless = run_headless_interruptible(task)
@@ -2472,7 +2480,9 @@ def run_execute(data, task_id, at_value, as_json, plan_row=None, plan_at=None): 
             ok = False
             status = 'failed'
             rc = 1
-        notification = write_owner_spool(task, task_id, run_id, scheduled_at, status, headless, at)
+        finished_at = at + timedelta(seconds=int(max(0.0, time.monotonic() - work_started)))
+        notification = write_owner_spool(task, task_id, run_id, scheduled_at, status, headless,
+                                         finished_at)
         notify_state = notification.get('delivery') or 'none'
         if task.get('notify', 'none') == 'none':
             notify_state = 'none'
@@ -2481,7 +2491,7 @@ def run_execute(data, task_id, at_value, as_json, plan_row=None, plan_at=None): 
             'runId': run_id,
             'scheduledAt': scheduled_at,
             'startedAt': fmt_dt(at),
-            'finishedAt': fmt_dt(at),
+            'finishedAt': fmt_dt(finished_at),
             'status': status,
             'exitCode': headless.get('exitCode') if isinstance(headless, dict) else None,
             'attempt': attempt,
