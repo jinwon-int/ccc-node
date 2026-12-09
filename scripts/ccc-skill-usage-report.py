@@ -22,8 +22,10 @@ report can never disagree with the lifecycle about what "unused" means.
 ``ssh <node> python3 <checkout>/scripts/ccc-skill-usage-report.py node --json``)
 into archive candidates, graduation candidates, retirement candidates
 (fleet-managed, never used on any of enough nodes — #2239 L1; the age rule is
-applied by scripts/ccc-skill-retire.py from fleet-skills approval.json),
-never-used skills and per-origin totals. Missing or unreadable usage telemetry never reads as
+applied by scripts/ccc-skill-retire.py from fleet-skills approval.json), use
+facts for fleet skills that were used somewhere (``fleet_use_facts``, the
+input of the retire rule ``post-publish-idle`` — #3084), never-used skills and
+per-origin totals. Missing or unreadable usage telemetry never reads as
 non-use: a node whose ledgers cannot back an idleness judgement disqualifies
 the skills it holds from the archive/unused lists and is listed under
 ``evidence_gaps``.
@@ -758,6 +760,43 @@ def _retire_candidate(
     return {"name": name, "nodes": sorted(nodes), "holder_count": len(nodes)}
 
 
+def _fleet_use_fact(
+    name: str,
+    nodes: dict[str, dict[str, Any]],
+    *,
+    min_nodes: int,
+) -> dict[str, Any] | None:
+    """Fleet-managed on every holder, enough holders, used somewhere (#3084).
+
+    The mirror image of ``_retire_candidate``: same holder rules, but at least
+    one holder has a use on record. A promoted skill is always in this set —
+    the call that cleared the promotion gate stays in the origin node's usage
+    record, and after the first sync that node's copy reads ``fleet-managed``
+    like every other holder's, so the origin node cannot be told apart here.
+    Usage facts only: whether the latest use predates distribution is judged
+    by ccc-skill-retire.py ``--rule post-publish-idle`` from the canon repo's
+    ``approved_at``. ``last_used_at`` is the newest use on any holder, and
+    null when a used holder has a count but no timestamp — an unknown latest
+    use is never read as an old one.
+    """
+    if len(nodes) < min_nodes:
+        return None
+    if any(v["origin"] != "fleet-managed" or not v["evidence_ok"] for v in nodes.values()):
+        return None
+    used = {node: v for node, v in nodes.items() if _used(v)}
+    if not used:
+        return None
+    stamps = [v["last_used_at"] for v in used.values()]
+    return {
+        "name": name,
+        "nodes": sorted(nodes),
+        "holder_count": len(nodes),
+        "used_nodes": sorted(used),
+        "use_count": sum(v["use_count"] for v in used.values()),
+        "last_used_at": None if any(stamp is None for stamp in stamps) else _ts(max(stamps)),
+    }
+
+
 def _origin_totals(by_skill: dict[str, dict[str, dict[str, Any]]]) -> dict[str, dict[str, int]]:
     totals: dict[str, dict[str, int]] = {
         origin: {"skills": 0, "installs": 0, "used_installs": 0} for origin in ORIGIN_ORDER
@@ -860,6 +899,7 @@ def build_aggregate(
     archive_candidates: list[dict[str, Any]] = []
     graduation_candidates: list[dict[str, Any]] = []
     retire_candidates: list[dict[str, Any]] = []
+    fleet_use_facts: list[dict[str, Any]] = []
     unused: list[dict[str, Any]] = []
     for name, nodes in sorted(by_skill.items()):
         graduation = _graduation_candidate(
@@ -879,6 +919,9 @@ def build_aggregate(
             retire = _retire_candidate(name, nodes, min_nodes=retire_min_nodes)
             if retire is not None:
                 retire_candidates.append(retire)
+            use_fact = _fleet_use_fact(name, nodes, min_nodes=retire_min_nodes)
+            if use_fact is not None:
+                fleet_use_facts.append(use_fact)
         if not any(_used(view) for view in nodes.values()):
             unused.append(
                 {
@@ -907,6 +950,7 @@ def build_aggregate(
         "archive_candidates": archive_candidates,
         "graduation_candidates": graduation_candidates,
         "retire_candidates": retire_candidates,
+        "fleet_use_facts": fleet_use_facts,
         "unused": unused,
         "totals": {
             "by_origin": _origin_totals(by_skill),
@@ -1008,6 +1052,9 @@ def render_aggregate(agg: dict[str, Any]) -> str:
     ]
     if retire:
         out.append(_table(["name", "holders"], [[c["name"], c["holder_count"]] for c in retire]))
+    # Count only: most of these are skills in active use. Which of them went
+    # unused after distribution is ccc-skill-retire.py --rule post-publish-idle.
+    out += ["", f"fleet-managed everywhere and used somewhere (post-publish-idle input): {len(agg.get('fleet_use_facts') or [])}"]
     out += ["", f"never used anywhere: {len(agg['unused'])}"]
     if agg["unused"]:
         out.append(

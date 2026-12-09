@@ -134,7 +134,7 @@ aggregate:
 ```bash
 # NODES: your ssh aliases, e.g. read from the node-local topology config
 for n in $NODES; do
-  ssh "$n" 'python3 ~/ccc-node/scripts/ccc-skill-usage-report.py node --json'
+  ssh "$n" "CCC_NODE=$n python3 ~/ccc-node/scripts/ccc-skill-usage-report.py node --json"
 done > /tmp/skill-usage.jsonl
 python3 scripts/ccc-skill-usage-report.py aggregate /tmp/skill-usage.jsonl
 python3 scripts/ccc-skill-usage-report.py aggregate --json < /tmp/skill-usage.jsonl
@@ -146,11 +146,27 @@ for one node, the newest `generated_at` wins. Idle days are measured against
 the newest report time, so re-running over the same files gives the same
 result.
 
+**Check the node count before trusting an "unused" list.** Two things made a
+12-node collection read as fewer on 2026-12-09 (#3084), and either one drops a
+node's uses from the result:
+
+- *Same node name.* Without `CCC_NODE` the name is the hostname, and two nodes
+  that both report a default hostname collapse into one report (the newer
+  wins). Pass `CCC_NODE=<name>` per node, as above.
+- *Wrong account.* The report reads the skills and usage ledgers of the
+  account it runs as. On a node whose agent runs under a dedicated user, run
+  it as that user; as root it returns an empty skill list with no error.
+
+`aggregate --json` `.nodes` must list every node you collected from, and each
+one with skills. On that day the miscounted collection named one skill more as
+unused-since-publication than the corrected one did.
+
 | Output | Rule | Flag (default) |
 |---|---|---|
 | `archive_candidates` | autosave-origin skill whose last use (or creation, or fleet install time) is at least the threshold old on every node that holds the name, under any origin. Shows `curator_state` and `stale_marked_at` per node. | `--stale-days` (30, the curator's `STALE_AFTER_DAYS`) |
 | `graduation_candidates` | fleet-managed skill used on at least N nodes inside the window, or with at least M windowed uses summed across nodes. `dwell` is `met` when the earliest install is at least the dwell age old. `unconfirmed` is not a failure; check the intake PR merge date. | `--graduation-min-nodes` (2), `--graduation-min-uses` (3), `--dwell-days` (14) |
 | `retire_candidates` | fleet-managed on **every** holder, never used on **any** node, held by at least N nodes, every holder with `ok` evidence, not a graduation candidate (#2239 L1, owner decision 2026-10-22, Wiki DOC-3903 P9). Usage facts only: `{name, nodes, holder_count}`. The age rule is applied by `ccc-skill-retire.py` (below), not here. | `--retire-min-nodes` (3) |
+| `fleet_use_facts` | the same holder rules as `retire_candidates` (fleet-managed on **every** holder, at least N holders, every holder with `ok` evidence, not a graduation candidate) but **used on at least one node** (#3084). Usage facts only: `{name, nodes, holder_count, used_nodes, use_count, last_used_at}` — `last_used_at` is the newest use on any holder, `null` when a used holder has a count but no timestamp. Most entries are skills in active use; the text report prints the count only. Whether the newest use predates distribution is judged by `ccc-skill-retire.py --rule post-publish-idle` (below). | `--retire-min-nodes` (3) |
 | `unused` | installed on at least one node and never used on any node. Every holder must have `ok` evidence. | none |
 | `totals.by_origin` | distinct `skills`, `installs` (node × skill) and `used_installs` per origin | none |
 | `evidence_gaps` | node/provider pairs whose ledgers cannot support idleness | none |
@@ -255,6 +271,61 @@ fleet-skills backups); restoring is a reverse-move PR. Output is one JSON
 object `{ok, mode, selected, skipped, pr_url?, branch?, head?}` with names
 and counters only; `pr --yes` refuses `--fleet-skills-dir` (it always works
 in a fresh 0700 clone) and reports `nothing_to_retire` when nothing qualifies.
+
+### Rule `post-publish-idle`: unused since publication (#3084)
+
+The default rule (`--rule never-used`, everything above) never reaches a
+**promoted** skill: the Skill call that cleared the promotion gate stays in
+the origin node's usage record, so the skill is not "never used". Measured on
+2026-12-09 over 12 nodes: of 12 skills promoted 11-11..11-24, three had that
+one call as their only use, 15–27 days after publication. The origin node
+cannot be singled out either — after the first sync its copy reads
+`fleet-managed` like every other holder's.
+
+`--rule post-publish-idle` therefore asks an origin-free question: **has any
+node used the skill since distribution started?**
+
+```bash
+python3 scripts/ccc-skill-retire.py plan --aggregate /tmp/aggregate.json --rule post-publish-idle
+python3 scripts/ccc-skill-retire.py pr   --aggregate /tmp/aggregate.json --rule post-publish-idle        # dry run
+python3 scripts/ccc-skill-retire.py pr   --aggregate /tmp/aggregate.json --rule post-publish-idle --yes
+```
+
+It reads `fleet_use_facts` instead of `retire_candidates` (an aggregate from a
+report tool older than #3084 has no such list → `aggregate_missing_fleet_use_facts`;
+re-run the aggregate, it is not an empty result). Selection, in order:
+`excluded` → `already_retired` → `not_in_approved` as above, then
+
+- `last_use_unknown` — `last_used_at` is `null`; an unknown newest use is
+  never read as an old one;
+- `used_after_publish` — the newest use on any node is later than
+  `approved_at` + `--publish-grace-days` (default 1; `0..30`). The grace day
+  covers the gate-clearing call and one more made in the same piece of work.
+  The flag is refused with the default rule
+  (`publish_grace_days_needs_post_publish_idle`);
+- `approved_too_recent` — fewer than `--min-idle-days` (default 60, owner
+  decision 2026-12-09) since `approved_at`; then `over_max`.
+
+Selected rows add `use_count`, `used_nodes` (a count) and `last_used_at` — the
+uses on record from before publication. The PR is titled `retire: N fleet
+skills unused since publication (…)`, lives on `retire/idle-<date>-<8hex>` (so
+both rules can run on one aggregate the same day) and its table is `name |
+holders | approved_at | idle_days | uses | used nodes | last_used_at |
+audience`. `retirement.json` is the **same record** as above (`reason:
+"unused"`): the fleet-skills validator pins its keys exactly, so the rule and
+the pre-publication uses are recorded in the PR body and the commit message.
+
+What merging does is unchanged, and it applies to **every** holder including
+the node the skill came from — that node's copy is the fleet install, not a
+separate original (the sync keeps a backup). A skill that is used again there
+goes back through the ordinary promotion path. Out of scope: a skill still
+used on its origin node but nowhere else is *not* idle under this rule and
+stays installed everywhere.
+
+Why 60 days: the promoted skills that did spread were first used on another
+node 1–28 days after publication, and the most widely used one had no
+cross-node use in its first 14 days. Read-only plan on 2026-12-09: 51 use
+facts → 7 unused since publication, of which 1 is past 60 days.
 
 ## Two-stage curation with archive enabled
 

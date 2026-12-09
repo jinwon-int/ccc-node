@@ -601,6 +601,79 @@ class RetireCandidateTests(unittest.TestCase):
         self.assertIn("fleet-old", out.getvalue())
 
 
+class FleetUseFactTests(unittest.TestCase):
+    """#3084: usage facts for the retire rule ``post-publish-idle``.
+
+    Fleet-managed on every holder and used somewhere. A promoted skill is
+    always here — the gate-clearing call stays on record and the origin node's
+    copy reads fleet-managed after the first sync (12 nodes read 2026-12-09) —
+    so the list cannot name an origin node; ccc-skill-retire.py compares the
+    newest use with approval.json ``approved_at`` instead.
+    """
+
+    def aggregate(self, reports: list[dict] | None = None, **overrides: int) -> dict:
+        kwargs = {"stale_days": 30, "min_nodes": 2, "min_uses": 3, "dwell_days": 14}
+        kwargs.update(overrides)
+        return report_mod.build_aggregate(retire_reports() if reports is None else reports, **kwargs)
+
+    def test_lists_used_fleet_skills_with_the_newest_use(self) -> None:
+        self.assertEqual(self.aggregate()["fleet_use_facts"], [
+            {
+                "name": "fleet-used", "nodes": ["node-a", "node-b", "node-c"], "holder_count": 3,
+                "used_nodes": ["node-a"], "use_count": 1, "last_used_at": iso(30),
+            },
+            {
+                "name": "fleet-viewed", "nodes": ["node-a", "node-b", "node-c"], "holder_count": 3,
+                "used_nodes": ["node-b"], "use_count": 0, "last_used_at": iso(3),
+            },
+        ])
+
+    def test_exclusions_mirror_the_retire_candidates(self) -> None:
+        agg = self.aggregate()
+        names = {fact["name"] for fact in agg["fleet_use_facts"]}
+        self.assertNotIn("fleet-old", names, "never used: that is a retire candidate, not a use fact")
+        self.assertNotIn("fleet-mixed", names, "an autosave original on one node keeps the name out")
+        self.assertNotIn("fleet-gap", names, "a telemetry gap never reads as non-use")
+        self.assertFalse(names & {c["name"] for c in agg["retire_candidates"]})
+        self.assertEqual(self.aggregate(retire_min_nodes=4)["fleet_use_facts"], [])
+
+    def test_newest_use_spans_holders_and_an_unstamped_use_is_unknown(self) -> None:
+        def fleet(name: str, **fields: object) -> dict:
+            return entry(name, "fleet-managed", created_at=None, installed_at=iso(1), **fields)
+
+        reports = [
+            node_report("node-a", [
+                fleet("two-users", use_count=1, last_used_at=iso(50)),
+                fleet("unstamped", use_count=2, last_used_at=iso(50)),
+            ]),
+            node_report("node-b", [
+                fleet("two-users", use_count=2, last_used_at=iso(20)),
+                fleet("unstamped", use_count=1),
+            ]),
+            node_report("node-c", [fleet("two-users"), fleet("unstamped")]),
+        ]
+        facts = {fact["name"]: fact for fact in self.aggregate(reports)["fleet_use_facts"]}
+        self.assertEqual(facts["two-users"]["used_nodes"], ["node-a", "node-b"])
+        self.assertEqual(facts["two-users"]["use_count"], 3)
+        self.assertEqual(facts["two-users"]["last_used_at"], iso(20), "the newest use on any holder")
+        self.assertEqual(facts["unstamped"]["use_count"], 3)
+        self.assertIsNone(facts["unstamped"]["last_used_at"], "a count without a timestamp is never read as an old use")
+
+    def test_graduation_candidates_are_left_out(self) -> None:
+        agg = report_mod.build_aggregate(fleet_reports(), stale_days=30, min_nodes=2, min_uses=3, dwell_days=14)
+        grads = {g["name"] for g in agg["graduation_candidates"]}
+        self.assertTrue(grads)
+        self.assertFalse(grads & {fact["name"] for fact in agg["fleet_use_facts"]})
+
+    def test_text_rendering_shows_the_count_only(self) -> None:
+        lines = "\n".join(json.dumps(r) for r in retire_reports()) + "\n"
+        with patch("sys.stdin", io.StringIO(lines)), patch("sys.stdout", new_callable=io.StringIO) as out:
+            rc = report_mod.main(["aggregate"])
+        self.assertEqual(rc, 0)
+        self.assertIn("fleet-managed everywhere and used somewhere (post-publish-idle input): 2", out.getvalue())
+        self.assertNotIn("fleet-viewed", out.getvalue())
+
+
 class LifecycleTableTests(unittest.TestCase):
     """#2283 (DOC-3903 TM-3906): node lifecycle counters + fleet lifecycle table."""
 

@@ -38,6 +38,12 @@ case "${1:-} ${2:-}" in
       printf 'gh: HTTP 422 boom token=ghp_abcdefghijklmnopqrstuvwxyz0123456789 Authorization: Bearer ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ tail-marker\n' >&2
       exit 3
     fi
+    prev=""
+    for arg in "$@"; do
+      [ "$prev" = "--body-file" ] && cp "$arg" "$GH_TEST_STATE/last-body.md"
+      [ "$prev" = "--title" ] && printf '%s\n' "$arg" > "$GH_TEST_STATE/last-title"
+      prev="$arg"
+    done
     printf 'https://github.com/test/fleet-skills/pull/77\n' ;;
   *) exit 9 ;;
 esac
@@ -62,6 +68,7 @@ add_skill shared alpha 2026-01-01T00:00:00Z
 add_skill shared beta 2026-02-01T00:00:00Z
 add_skill claude gamma 2026-03-01T00:00:00Z
 add_skill shared recent "$(date -u -d '10 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+add_skill shared epsilon 2026-01-15T00:00:00Z
 mkdir -p "$SEED/retired/shared/old-one"
 printf '{"schema_version":1}\n' > "$SEED/retired/shared/old-one/retirement.json"
 git -C "$SEED" add -A
@@ -169,6 +176,86 @@ ok "detail redacts token-like and credential-like substrings" \
 ok "detail carries no paths, refs or repository names" '! grep -qE "retire/auto|/tmp/|fleet-skills" <<<"$(jq -c .detail <<<"$out")"'
 out="$(run_tool plan --aggregate "$AGG" --fleet-skills-dir "$CLONE")"
 ok "a successful run has no detail block" 'jq -e "has(\"detail\") | not" >/dev/null <<<"$out"'
+
+# --- rule post-publish-idle (#3084) -------------------------------------------
+# alpha: last use before approved_at. beta: 20h after (inside the 1-day grace).
+# gamma: 4 days after. recent: old use, young approval. epsilon: a count with
+# no timestamp. delta: not in approved/. retire_candidates stays as above so
+# the default rule can be shown to ignore fleet_use_facts.
+IDLE="$TMP/aggregate-idle.json"
+jq '.fleet_use_facts = [
+  {"name":"gamma","nodes":["a","b","c"],"holder_count":3,"used_nodes":["a"],"use_count":2,"last_used_at":"2026-03-05T00:00:00Z"},
+  {"name":"alpha","nodes":["a","b","c"],"holder_count":3,"used_nodes":["a"],"use_count":1,"last_used_at":"2025-12-31T12:00:00Z"},
+  {"name":"beta","nodes":["a","b","c"],"holder_count":4,"used_nodes":["a","b"],"use_count":3,"last_used_at":"2026-02-01T20:00:00Z"},
+  {"name":"recent","nodes":["a","b","c"],"holder_count":3,"used_nodes":["a"],"use_count":1,"last_used_at":"2026-01-01T00:00:00Z"},
+  {"name":"epsilon","nodes":["a","b","c"],"holder_count":3,"used_nodes":["b"],"use_count":1,"last_used_at":null},
+  {"name":"delta","nodes":["a","b","c"],"holder_count":3,"used_nodes":["a"],"use_count":1,"last_used_at":"2026-01-01T00:00:00Z"}
+] | .retire_candidates = [{"name":"gamma","nodes":["a","b","c"],"holder_count":3}]' "$AGG" > "$IDLE"
+idle_sha="$(sha256sum "$IDLE" | awk '{print $1}')"
+reason_of() { jq -r --arg n "$1" '[.skipped[] | select(.name == $n) | .reason] | join(",")' <<<"$out"; }
+
+out="$(run_tool plan --aggregate "$IDLE" --rule post-publish-idle)"; rc=$?
+ok "post-publish-idle plan succeeds and names its rule" \
+  '[ "$rc" = 0 ] && jq -e ".ok and .mode == \"plan\" and .rule == \"post-publish-idle\" and .thresholds.publish_grace_days == 1" >/dev/null <<<"$out"'
+ok "selects skills whose newest use is not after approved_at + grace" \
+  'jq -e "[.selected[].name] == [\"alpha\",\"beta\"]" >/dev/null <<<"$out"'
+ok "selected rows carry the pre-publication use facts as counts" \
+  'jq -e ".selected[1] | .use_count == 3 and .used_nodes == 2 and .last_used_at == \"2026-02-01T20:00:00Z\" and .holders == 4 and .audience == \"shared\" and .idle_days >= 290" >/dev/null <<<"$out"'
+ok "a use after publication keeps the skill" '[ "$(reason_of gamma)" = used_after_publish ]'
+ok "a use count without a timestamp is never read as an old use" '[ "$(reason_of epsilon)" = last_use_unknown ]'
+ok "the age rule still applies" '[ "$(reason_of recent)" = approved_too_recent ]'
+ok "a name outside approved/ is skipped as before" '[ "$(reason_of delta)" = not_in_approved ]'
+ok "post-publish-idle plan output carries no SKILL.md body" '! grep -q "Use when testing" <<<"$out"'
+out="$(run_tool plan --aggregate "$IDLE" --rule post-publish-idle --publish-grace-days 0)"
+ok "--publish-grace-days 0 drops the use made 20h after approval" \
+  'jq -e "[.selected[].name] == [\"alpha\"]" >/dev/null <<<"$out" && [ "$(reason_of beta)" = used_after_publish ]'
+out="$(run_tool plan --aggregate "$IDLE" --rule post-publish-idle --publish-grace-days 5)"
+ok "--publish-grace-days 5 admits the use made 4 days after approval" \
+  'jq -e "[.selected[].name] == [\"alpha\",\"beta\",\"gamma\"] and .thresholds.publish_grace_days == 5" >/dev/null <<<"$out"'
+out="$(run_tool plan --aggregate "$IDLE" --rule post-publish-idle --min-idle-days 5)"
+ok "--min-idle-days admits the recent approval under the new rule too" \
+  'jq -e "[.selected[].name] | index(\"recent\") != null" >/dev/null <<<"$out"'
+
+out="$(run_tool plan --aggregate "$IDLE")"; rc=$?
+ok "the default rule is never-used and ignores fleet_use_facts" \
+  '[ "$rc" = 0 ] && jq -e ".rule == \"never-used\" and ([.selected[].name] == [\"gamma\"]) and (.thresholds | has(\"publish_grace_days\") | not)" >/dev/null <<<"$out"'
+ok "default-rule rows keep their shape (no use fields)" \
+  'jq -e ".selected[0] | keys == [\"approved_at\",\"audience\",\"holders\",\"idle_days\",\"name\"]" >/dev/null <<<"$out"'
+out="$(run_tool plan --aggregate "$IDLE" --publish-grace-days 3)"; rc=$?
+ok "--publish-grace-days without the new rule fails closed" \
+  '[ "$rc" = 2 ] && jq -e ".code == \"publish_grace_days_needs_post_publish_idle\"" >/dev/null <<<"$out"'
+out="$(run_tool plan --aggregate "$AGG" --rule post-publish-idle)"; rc=$?
+ok "an aggregate from before #3084 is not an empty result" \
+  '[ "$rc" = 2 ] && jq -e ".code == \"aggregate_missing_fleet_use_facts\"" >/dev/null <<<"$out"'
+jq '.fleet_use_facts[0].last_used_at = "yesterday"' "$IDLE" > "$TMP/idle-bad-ts.json"
+out="$(run_tool plan --aggregate "$TMP/idle-bad-ts.json" --rule post-publish-idle)"; rc=$?
+ok "an unparseable last_used_at fails closed" '[ "$rc" = 2 ] && jq -e ".code == \"aggregate_invalid\"" >/dev/null <<<"$out"'
+jq '.fleet_use_facts[0].used_nodes = []' "$IDLE" > "$TMP/idle-bad-nodes.json"
+out="$(run_tool plan --aggregate "$TMP/idle-bad-nodes.json" --rule post-publish-idle)"; rc=$?
+ok "a use fact with no used node fails closed" '[ "$rc" = 2 ] && jq -e ".code == \"aggregate_invalid\"" >/dev/null <<<"$out"'
+
+calls_before="$(grep -c "^pr create" "$GH_STATE/calls")"
+out="$(run_tool pr --aggregate "$IDLE" --rule post-publish-idle)"; rc=$?
+ok "post-publish-idle pr without --yes is a dry run" \
+  '[ "$rc" = 0 ] && jq -e ".mode == \"pr-dry-run\" and ([.selected[].name] == [\"alpha\",\"beta\"])" >/dev/null <<<"$out" && [ "$(grep -c "^pr create" "$GH_STATE/calls")" = "$calls_before" ] && [ "$(git -C "$BARE" branch --list "retire/idle-*" | wc -l)" = 0 ]'
+out="$(run_tool pr --aggregate "$IDLE" --rule post-publish-idle --yes)"; rc=$?
+ok "post-publish-idle pr --yes opens the PR" '[ "$rc" = 0 ] && jq -e ".ok and .mode == \"pr\" and .rule == \"post-publish-idle\"" >/dev/null <<<"$out"'
+branch="$(jq -r .branch <<<"$out")"
+ok "its branch is retire/idle-<date>-<8hex>, apart from the default rule's" \
+  '[ "$branch" = "retire/idle-$(date -u +%Y%m%d)-${idle_sha:0:8}" ] && [ "$(git -C "$BARE" rev-parse "refs/heads/$branch")" = "$(jq -r .head <<<"$out")" ]'
+tree="$(git -C "$BARE" ls-tree -r --name-only "$branch")"
+ok "only the selected skills moved" \
+  'grep -q "^retired/shared/alpha/SKILL.md$" <<<"$tree" && grep -q "^retired/shared/beta/approval.json$" <<<"$tree" && grep -q "^approved/claude/gamma/SKILL.md$" <<<"$tree" && grep -q "^approved/shared/epsilon/SKILL.md$" <<<"$tree" && ! grep -q "^approved/shared/alpha/" <<<"$tree"'
+rec="$(git -C "$BARE" show "$branch:retired/shared/beta/retirement.json")"
+ok "retirement.json keeps the validator's exact keys under the new rule" \
+  'jq -e "keys == [\"evidence\",\"reason\",\"retired_at\",\"schema_version\",\"source_commit\"] and (.evidence | keys) == [\"aggregate_sha256\",\"min_idle_days\",\"nodes_measured\",\"report_generated_at\"] and .reason == \"unused\" and .evidence.aggregate_sha256 == \"$idle_sha\"" >/dev/null <<<"$rec"'
+msg="$(git -C "$BARE" log -1 --format=%B "$branch")"
+ok "title and commit name the rule" \
+  'grep -q "^retire: 2 fleet skills unused since publication" "$GH_STATE/last-title" && grep -q "^retire: 2 fleet skills unused since publication" <<<"$msg" && grep -q "Rule post-publish-idle (ccc-node#3084), publish grace 1d" <<<"$msg"'
+ok "PR body shows the rule, the use facts and the thresholds" \
+  'grep -q "unused since publication" "$GH_STATE/last-body.md" && grep -qF "| name | holders | approved_at | idle_days | uses | used nodes | last_used_at | audience |" "$GH_STATE/last-body.md" && grep -qE "^\| beta \| 4 \| 2026-02-01T00:00:00Z \| [0-9]+ \| 3 \| 2 \| 2026-02-01T20:00:00Z \| shared \|$" "$GH_STATE/last-body.md" && grep -q "rule=post-publish-idle · min_idle_days=60 · publish_grace_days=1" "$GH_STATE/last-body.md"'
+ok "PR body carries no SKILL.md body" '! grep -q "Use when testing" "$GH_STATE/last-body.md"'
+ok "gh still never approved, merged or enqueued" '! grep -qE "pr (merge|review)|graphql" "$GH_STATE/calls"'
 
 echo "PASS=$pass FAIL=$fail"
 [ "$fail" -eq 0 ]
