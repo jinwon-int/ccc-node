@@ -13,6 +13,14 @@ when distribution started, and a candidate qualifies only when at least
 ``installed_at`` cannot anchor that rule — it is the fleet marker's mtime,
 rewritten by every sync ref change.
 
+``--rule post-publish-idle`` (#3084) reads the aggregate's ``fleet_use_facts``
+instead — fleet-managed on every holder, used somewhere — and selects a skill
+only when its newest use on any node is no later than ``approved_at`` +
+``--publish-grace-days`` (default 1): nothing used it since distribution
+started. A promoted skill never reaches the default rule, because the call
+that cleared the promotion gate stays on record; this rule is its post-hoc
+cleanup. The default rule (``never-used``) is unchanged.
+
 ``plan`` is read-only. It resolves ages from ``--fleet-skills-dir`` (an
 existing clone) or, when absent, from a fresh read-only clone in a 0700
 temporary directory. ``pr`` without ``--yes`` is the same dry run; with
@@ -33,7 +41,7 @@ Failures are closed-vocabulary codes (exit 2), never tracebacks with paths.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -51,6 +59,12 @@ RETIREMENT_SCHEMA = 1
 DEFAULT_REPO = "jinwon-int/fleet-skills"
 DEFAULT_BASE = "main"
 DEFAULT_MIN_IDLE_DAYS = 60
+RULE_NEVER_USED = "never-used"
+RULE_POST_PUBLISH_IDLE = "post-publish-idle"
+RULES = (RULE_NEVER_USED, RULE_POST_PUBLISH_IDLE)
+# A use within this many days of approved_at is still the publication's own
+# trail: the gate-clearing call, or one more in the same piece of work.
+DEFAULT_PUBLISH_GRACE_DAYS = 1
 DEFAULT_MAX = 50
 MAX_AGGREGATE_BYTES = 16 * 1024 * 1024
 MAX_APPROVAL_BYTES = 64 * 1024
@@ -149,20 +163,54 @@ def _load_aggregate(path: Path) -> tuple[dict[str, Any], str]:
     return value, hashlib.sha256(payload).hexdigest()
 
 
-def _candidates(aggregate: dict[str, Any]) -> list[dict[str, Any]]:
+def _count(value: Any, *, low: int) -> int:
+    # bool is an int subclass; a JSON true is not a count.
+    if not isinstance(value, int) or isinstance(value, bool) or value < low:
+        raise RetireError("aggregate_invalid")
+    return value
+
+
+def _use_facts(item: dict[str, Any], holders: int) -> dict[str, Any]:
+    """The post-publish-idle fields of one ``fleet_use_facts`` row (#3084)."""
+    used_nodes = item.get("used_nodes")
+    if not isinstance(used_nodes, list) or not 1 <= len(used_nodes) <= holders:
+        raise RetireError("aggregate_invalid")
+    raw_last = item.get("last_used_at")
+    last_used_at = _parse_ts(raw_last)
+    # null = a used holder without a timestamp (kept, and skipped at selection);
+    # anything else that does not parse is a malformed aggregate.
+    if raw_last is not None and last_used_at is None:
+        raise RetireError("aggregate_invalid")
+    return {
+        "use_count": _count(item.get("use_count"), low=0),
+        "used_nodes": len(used_nodes),
+        "last_used_at": last_used_at,
+    }
+
+
+def _candidates(aggregate: dict[str, Any], rule: str = RULE_NEVER_USED) -> list[dict[str, Any]]:
+    if rule == RULE_POST_PUBLISH_IDLE:
+        # An aggregate from before #3084 has no such list. It is not an empty
+        # result — the measurement has to be re-run with a current report tool.
+        source = aggregate.get("fleet_use_facts")
+        if not isinstance(source, list):
+            raise RetireError("aggregate_missing_fleet_use_facts")
+    else:
+        source = aggregate["retire_candidates"]
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for item in aggregate["retire_candidates"]:
+    for item in source:
         if not isinstance(item, dict):
             raise RetireError("aggregate_invalid")
         name = item.get("name")
-        holders = item.get("holder_count")
         if not isinstance(name, str) or not NAME_RE.fullmatch(name) or name in seen:
             raise RetireError("aggregate_invalid")
-        if not isinstance(holders, int) or holders < 1:
-            raise RetireError("aggregate_invalid")
+        holders = _count(item.get("holder_count"), low=1)
         seen.add(name)
-        rows.append({"name": name, "holders": holders})
+        row: dict[str, Any] = {"name": name, "holders": holders}
+        if rule == RULE_POST_PUBLISH_IDLE:
+            row.update(_use_facts(item, holders))
+        rows.append(row)
     return sorted(rows, key=lambda row: row["name"])
 
 
@@ -264,6 +312,16 @@ def _approved_at(skill_dir: Path) -> datetime:
     return when
 
 
+def _post_publish_skip(row: dict[str, Any], approved_at: datetime, grace_days: int) -> str | None:
+    """Why a used fleet skill is NOT idle since publication, or None when it is."""
+    last_used_at = row["last_used_at"]
+    if last_used_at is None:
+        return "last_use_unknown"
+    if last_used_at > approved_at + timedelta(days=grace_days):
+        return "used_after_publish"
+    return None
+
+
 def _select(
     repo_dir: Path,
     candidates: list[dict[str, Any]],
@@ -272,6 +330,8 @@ def _select(
     min_idle_days: int,
     limit: int,
     exclude: set[str],
+    rule: str = RULE_NEVER_USED,
+    grace_days: int = DEFAULT_PUBLISH_GRACE_DAYS,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     selected: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -290,6 +350,11 @@ def _select(
         audience, skill_dir = located
         approved_at = _approved_at(skill_dir)
         idle_days = max(0, (now - approved_at).days)
+        if rule == RULE_POST_PUBLISH_IDLE:
+            reason = _post_publish_skip(row, approved_at, grace_days)
+            if reason is not None:
+                skipped.append({"name": name, "reason": reason, "audience": audience})
+                continue
         if idle_days < min_idle_days:
             skipped.append({
                 "name": name, "reason": "approved_too_recent", "audience": audience,
@@ -299,10 +364,16 @@ def _select(
         if len(selected) >= limit:
             skipped.append({"name": name, "reason": "over_max"})
             continue
-        selected.append({
+        item = {
             "name": name, "holders": row["holders"], "audience": audience,
             "approved_at": _ts(approved_at), "idle_days": idle_days,
-        })
+        }
+        if rule == RULE_POST_PUBLISH_IDLE:
+            item.update({
+                "use_count": row["use_count"], "used_nodes": row["used_nodes"],
+                "last_used_at": _ts(row["last_used_at"]),
+            })
+        selected.append(item)
     return selected, skipped
 
 
@@ -314,6 +385,9 @@ def _select(
 def _retirement_record(
     item: dict[str, Any], *, now: datetime, source_commit: str, aggregate: dict[str, Any], aggregate_sha: str
 ) -> dict[str, Any]:
+    # The same record for both rules: the fleet-skills validator pins these
+    # keys exactly (RETIREMENT_KEYS / RETIREMENT_EVIDENCE_KEYS), so the rule
+    # and the pre-publication uses go in the PR body and the commit message.
     return {
         "schema_version": RETIREMENT_SCHEMA,
         "retired_at": _ts(now),
@@ -328,22 +402,51 @@ def _retirement_record(
     }
 
 
-def _pr_body(selected: list[dict[str, Any]], *, min_idle_days: int, min_nodes: Any, aggregate_sha: str, aggregate: dict[str, Any]) -> str:
-    lines = [
-        "## Unused fleet skills → `retired/`",
-        "",
-        f"Owner decision 2026-10-22 (ccc-node#2239 L1, Wiki DOC-3903 P9): fleet-managed skills with **0 Skill calls on every node** "
-        f"that holds them (≥{min_nodes} nodes, telemetry present on each) and **≥{min_idle_days} days since `approved_at`** are moved "
-        "from `approved/` to `retired/` (history preserved, `retirement.json` beside each).",
-        "",
-        "| name | holders | approved_at | idle_days | audience |",
-        "|---|---|---|---|---|",
-    ]
-    for item in selected:
-        lines.append(f"| {item['name']} | {item['holders']} | {item['approved_at']} | {item['idle_days']} | {item['audience']} |")
+def _title(count: int, *, min_idle_days: int, rule: str) -> str:
+    if rule == RULE_POST_PUBLISH_IDLE:
+        return f"retire: {count} fleet skills unused since publication (≥{min_idle_days}d, no use on any node after approved_at)"
+    return f"retire: {count} unused fleet skills (≥{min_idle_days}d idle on all nodes, 0 Skill calls)"
+
+
+def _pr_body(
+    selected: list[dict[str, Any]], *, min_idle_days: int, min_nodes: Any, aggregate_sha: str, aggregate: dict[str, Any],
+    rule: str = RULE_NEVER_USED, grace_days: int = DEFAULT_PUBLISH_GRACE_DAYS,
+) -> str:
+    if rule == RULE_POST_PUBLISH_IDLE:
+        lines = [
+            "## Fleet skills unused since publication → `retired/`",
+            "",
+            f"Rule `{RULE_POST_PUBLISH_IDLE}` (ccc-node#3084, owner decision 2026-12-09): fleet-managed skills whose "
+            f"**newest use on any node is no later than `approved_at` + {grace_days} day(s)** — nothing used them since distribution "
+            f"started — on ≥{min_nodes} nodes (telemetry present on each) and **≥{min_idle_days} days since `approved_at`** are moved "
+            "from `approved/` to `retired/` (history preserved, `retirement.json` beside each). The uses listed below are the ones "
+            "on record from before publication (for a promoted skill, the call that cleared the promotion gate).",
+            "",
+            "| name | holders | approved_at | idle_days | uses | used nodes | last_used_at | audience |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        for item in selected:
+            lines.append(
+                f"| {item['name']} | {item['holders']} | {item['approved_at']} | {item['idle_days']} | {item['use_count']} "
+                f"| {item['used_nodes']} | {item['last_used_at']} | {item['audience']} |"
+            )
+    else:
+        lines = [
+            "## Unused fleet skills → `retired/`",
+            "",
+            f"Owner decision 2026-10-22 (ccc-node#2239 L1, Wiki DOC-3903 P9): fleet-managed skills with **0 Skill calls on every node** "
+            f"that holds them (≥{min_nodes} nodes, telemetry present on each) and **≥{min_idle_days} days since `approved_at`** are moved "
+            "from `approved/` to `retired/` (history preserved, `retirement.json` beside each).",
+            "",
+            "| name | holders | approved_at | idle_days | audience |",
+            "|---|---|---|---|---|",
+        ]
+        for item in selected:
+            lines.append(f"| {item['name']} | {item['holders']} | {item['approved_at']} | {item['idle_days']} | {item['audience']} |")
+    grace = f" · publish_grace_days={grace_days}" if rule == RULE_POST_PUBLISH_IDLE else ""
     lines += [
         "",
-        f"- thresholds: min_idle_days={min_idle_days} · retire_min_nodes={min_nodes} · nodes measured={len(aggregate['nodes'])} · report generated_at={aggregate['generated_at']}",
+        f"- thresholds: rule={rule} · min_idle_days={min_idle_days}{grace} · retire_min_nodes={min_nodes} · nodes measured={len(aggregate['nodes'])} · report generated_at={aggregate['generated_at']}",
         f"- aggregate sha256: `{aggregate_sha}`",
         "- Merging this PR removes the listed skills from every node on its next fleet-skills sync "
         "(`ccc-fleet-skills-sync.py` RETIRE_PRUNE — the node keeps a backup copy). Restore = reverse-move PR "
@@ -365,9 +468,13 @@ def _open_pr(
     aggregate: dict[str, Any],
     aggregate_sha: str,
     min_idle_days: int,
+    rule: str = RULE_NEVER_USED,
+    grace_days: int = DEFAULT_PUBLISH_GRACE_DAYS,
 ) -> dict[str, Any]:
     source_commit = _head_sha(repo_dir)
-    branch = f"retire/auto-{now.strftime('%Y%m%d')}-{aggregate_sha[:8]}"
+    # Same aggregate, same day, both rules: the two PRs must not share a branch.
+    lane = "idle" if rule == RULE_POST_PUBLISH_IDLE else "auto"
+    branch = f"retire/{lane}-{now.strftime('%Y%m%d')}-{aggregate_sha[:8]}"
     if not BRANCH_RE.fullmatch(branch):
         raise RetireError("branch_invalid")
     _run(["git", "checkout", "--quiet", "-b", branch], cwd=repo_dir)
@@ -384,9 +491,14 @@ def _open_pr(
         _run(["git", "add", str(dst / "retirement.json")], cwd=repo_dir)
     user, email = _gh_identity()
     names = ", ".join(item["name"] for item in selected)
-    title = f"retire: {len(selected)} unused fleet skills (≥{min_idle_days}d idle on all nodes, 0 Skill calls)"
+    title = _title(len(selected), min_idle_days=min_idle_days, rule=rule)
+    decision = (
+        f"Rule {RULE_POST_PUBLISH_IDLE} (ccc-node#3084), publish grace {grace_days}d."
+        if rule == RULE_POST_PUBLISH_IDLE
+        else "Owner decision 2026-10-22 (ccc-node#2239 L1)."
+    )
     message = (
-        f"{title}\n\n{names}\n\nOwner decision 2026-10-22 (ccc-node#2239 L1). aggregate sha256 {aggregate_sha}.\n\n"
+        f"{title}\n\n{names}\n\n{decision} aggregate sha256 {aggregate_sha}.\n\n"
         "Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>\n"
     )
     _run(["git", "-c", f"user.name={user}", "-c", f"user.email={email}", "commit", "--quiet", "-m", message], cwd=repo_dir)
@@ -396,7 +508,7 @@ def _open_pr(
     try:
         body_path.write_text(
             _pr_body(selected, min_idle_days=min_idle_days, min_nodes=(aggregate.get("thresholds") or {}).get("retire_min_nodes"),
-                     aggregate_sha=aggregate_sha, aggregate=aggregate),
+                     aggregate_sha=aggregate_sha, aggregate=aggregate, rule=rule, grace_days=grace_days),
             encoding="utf-8",
         )
     except OSError:
@@ -441,8 +553,14 @@ def _parser() -> argparse.ArgumentParser:
         p = sub.add_parser(command, help=help_text)
         p.add_argument("--aggregate", required=True, help="ccc-skill-usage-report.py aggregate --json output")
         p.add_argument("--fleet-skills-dir", help="existing fleet-skills clone (default: fresh clone in a 0700 temp dir)")
+        p.add_argument("--rule", choices=RULES, default=RULE_NEVER_USED,
+                       help=f"{RULE_NEVER_USED}: no use on any node (default). {RULE_POST_PUBLISH_IDLE}: no use on any node "
+                            "since distribution started (#3084)")
         p.add_argument("--min-idle-days", type=_bounded(1, 3650), default=DEFAULT_MIN_IDLE_DAYS,
                        help=f"days since approval.json approved_at (default {DEFAULT_MIN_IDLE_DAYS})")
+        p.add_argument("--publish-grace-days", type=_bounded(0, 30), default=None,
+                       help=f"{RULE_POST_PUBLISH_IDLE} only: a use up to N days after approved_at still counts as "
+                            f"pre-publication (default {DEFAULT_PUBLISH_GRACE_DAYS})")
         p.add_argument("--max", type=_bounded(1, 500), default=DEFAULT_MAX, help=f"at most N skills per PR (default {DEFAULT_MAX})")
         p.add_argument("--exclude", type=_name, action="append", default=[], help="skill name to leave out (repeatable)")
         if command == "pr":
@@ -459,8 +577,12 @@ def _execute(args: argparse.Namespace) -> dict[str, Any]:
     base = getattr(args, "base", DEFAULT_BASE)
     if not BRANCH_RE.fullmatch(base):
         raise RetireError("base_invalid")
+    rule = args.rule
+    if args.publish_grace_days is not None and rule != RULE_POST_PUBLISH_IDLE:
+        raise RetireError("publish_grace_days_needs_post_publish_idle")
+    grace_days = DEFAULT_PUBLISH_GRACE_DAYS if args.publish_grace_days is None else args.publish_grace_days
     aggregate, aggregate_sha = _load_aggregate(Path(args.aggregate))
-    candidates = _candidates(aggregate)
+    candidates = _candidates(aggregate, rule)
     now = _utc_now()
     apply = args.command == "pr" and bool(getattr(args, "yes", False))
     mode = "plan" if args.command == "plan" else ("pr" if apply else "pr-dry-run")
@@ -475,6 +597,7 @@ def _execute(args: argparse.Namespace) -> dict[str, Any]:
             repo_dir = _clone(remote, base, tmp)
         selected, skipped = _select(
             repo_dir, candidates, now=now, min_idle_days=args.min_idle_days, limit=args.max, exclude=set(args.exclude),
+            rule=rule, grace_days=grace_days,
         )
         result: dict[str, Any] = {
             "ok": True,
@@ -482,9 +605,12 @@ def _execute(args: argparse.Namespace) -> dict[str, Any]:
             "repo": repo,
             "aggregate_sha256": aggregate_sha,
             "thresholds": {"min_idle_days": args.min_idle_days, "max": args.max},
+            "rule": rule,
             "selected": selected,
             "skipped": skipped,
         }
+        if rule == RULE_POST_PUBLISH_IDLE:
+            result["thresholds"]["publish_grace_days"] = grace_days
         if not apply:
             return result
         if not selected:
@@ -492,7 +618,7 @@ def _execute(args: argparse.Namespace) -> dict[str, Any]:
             return result
         result.update(_open_pr(
             repo_dir, selected, repo=repo, base=base, now=now, aggregate=aggregate,
-            aggregate_sha=aggregate_sha, min_idle_days=args.min_idle_days,
+            aggregate_sha=aggregate_sha, min_idle_days=args.min_idle_days, rule=rule, grace_days=grace_days,
         ))
         return result
     finally:
