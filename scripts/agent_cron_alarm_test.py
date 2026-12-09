@@ -13,6 +13,7 @@ store and push spool, so no run can reach a node's live spool or state.
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -361,6 +362,8 @@ FAKE_RUNNER = textwrap.dedent('''
         sys.stderr.write(%r); sys.exit(1)
     if mode == "linger":
         sys.stderr.write(%r); sys.exit(124)
+    if mode == "slow":
+        import time; time.sleep(2.2); sys.stderr.write("late\\n"); sys.exit(1)
     codes = {"exit1": 1, "exit127": 127, "exit124": 124}
     sys.stderr.write("boom\\n"); sys.exit(codes[mode])
 ''') % (AUTH_STDERR, LINGER_STDERR)
@@ -514,6 +517,38 @@ class Integration(unittest.TestCase):
         self.assertIsNone(result['retry'].get('notRetryable'))
         self.assertIsNotNone(result['retry']['retryEligibleAt'])
         self.assertEqual(box.alarm_state()['tasks']['slow']['failureClass'], 'timeout')
+
+    def test_notice_and_history_carry_the_finish_time_not_the_tick(self) -> None:
+        # #3076: a run that took a while was stamped with the tick it started
+        # for, so its notice looked late. startedAt/scheduledAt keep the tick.
+        task = {'id': 'slowjob', 'schedule': '* * * * *', 'prompt': 'slowjob', 'enabled': True,
+                'notify': 'owner', 'lastRunAt': '2026-01-01T00:00:00Z'}
+        box = self.sandbox([], extra_tasks=[task])
+        box.run('slowjob', 'slow')
+        entry = json.loads(box.store.read_text())['tasks'][0]['runHistory'][-1]
+        started = datetime.fromisoformat(entry['startedAt'].replace('Z', '+00:00'))
+        finished = datetime.fromisoformat(entry['finishedAt'].replace('Z', '+00:00'))
+        self.assertEqual(entry['startedAt'], stamp(box.minute))
+        self.assertEqual(finished.microsecond, 0)
+        self.assertGreaterEqual((finished - started).total_seconds(), 2)
+        self.assertLess((finished - started).total_seconds(), 60)
+        notices = [json.loads(p.read_text()) for p in sorted(box.spool.glob('*.json'))
+                   if not p.name.endswith('-alarm.json')]
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0]['ts'], entry['finishedAt'])
+        self.assertEqual(notices[0]['scheduledAt'], entry['scheduledAt'])
+        self.assertNotEqual(notices[0]['ts'], entry['startedAt'])
+
+    def test_quick_run_keeps_the_tick_as_its_finish_time(self) -> None:
+        # Whole seconds only: a run that finishes within the second is unchanged.
+        box = self.sandbox(['quick'])
+        box.run('quick', 'ok')
+        entry = json.loads(box.store.read_text())['tasks'][0]['runHistory'][-1]
+        started = datetime.fromisoformat(entry['startedAt'].replace('Z', '+00:00'))
+        finished = datetime.fromisoformat(entry['finishedAt'].replace('Z', '+00:00'))
+        self.assertGreaterEqual((finished - started).total_seconds(), 0)
+        self.assertLess((finished - started).total_seconds(), 30)
+        self.assertEqual(finished.microsecond, 0)
 
     def test_opted_out_task_stays_silent_even_without_retry(self) -> None:
         extra = [self._no_retry_task('quiet', '* * * * *', lastRunAt='2026-01-01T00:00:00Z',
