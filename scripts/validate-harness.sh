@@ -687,6 +687,12 @@ else
   err "doctor Claude web MCP verdict tests failed (a Claude node without web MCP may leave web-reader silently toolless)"
   tail -10 "$TMP/doctor-web-mcp-test.out" 2>/dev/null
 fi
+if python3 scripts/ccc_doctor_gh_placement_test.py >"$TMP/doctor-gh-placement-test.out" 2>&1; then
+  say "  ok doctor GitHub account placement verdict tests (#3089)"
+else
+  err "doctor GitHub account placement verdict tests failed (a node holding both fleet GitHub accounts may go unseen, or a token may reach a doctor row)"
+  tail -10 "$TMP/doctor-gh-placement-test.out" 2>/dev/null
+fi
 if quick_skips scripts/graceful_timeout_copies_test.py; then
   say "  quick: skipped scripts/graceful_timeout_copies_test.py (slow; the static phase / CI runs it)"
 else

@@ -901,6 +901,114 @@ def claude_project_slug(project_root: Path) -> str:
     return str(project_root).replace("/", "-").replace("_", "-").replace(".", "-")
 
 
+# --- GitHub account placement (#3089) ----------------------------------------
+# Token values are read only to compare them in memory (sha256); neither a token
+# nor its hash is ever returned to a row, logged or written anywhere.
+_GH_ACCOUNT_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+_GH_ENV_TOKEN = re.compile(r"^\s*(?:export\s+)?(?:GH_TOKEN|GITHUB_TOKEN)\s*=\s*(.*)$")
+_GH_ENV_TOKEN_FILE = re.compile(
+    r"^\s*(?:export\s+)?A2A_DOCKER_RUNNER_GITHUB_TOKEN_FILE\s*=\s*(.*)$"
+)
+_GH_BACKUP_NAME = re.compile(r"\.bak|\.pre-|backup|~$", re.IGNORECASE)
+_GH_PLACEMENT_MAX_FILES = 200
+_GH_PLACEMENT_MAX_BYTES = 65536
+GH_UNKNOWN_ACCOUNT = "unknown-token"
+
+
+def _gh_token_digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()
+
+
+def _gh_unquote(raw: str) -> str:
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        raw = raw[1:-1]
+    return raw.strip()
+
+
+def _gh_hosts_accounts(text: str) -> list[tuple[str, str]]:
+    """``(account, token digest)`` pairs of a gh ``hosts.yml``; never a token.
+
+    Multi-account files nest each account under ``users:`` and mirror the
+    active one at host level; a legacy single-account file has only the
+    host-level ``user:`` + ``oauth_token:``. Parsed by indentation so the
+    doctor needs no YAML library.
+    """
+    nested: list[tuple[str, str]] = []
+    users_indent: int | None = None
+    account: str | None = None
+    account_indent = 0
+    top_user: str | None = None
+    top_token: str | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or ":" not in stripped:
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        key, _, raw = stripped.partition(":")
+        key, value = key.strip(), _gh_unquote(raw)
+        if users_indent is not None and indent <= users_indent:
+            users_indent, account = None, None
+        if key == "users" and not value:
+            users_indent, account = indent, None
+        elif users_indent is not None:
+            if not value and (account is None or indent <= account_indent):
+                account, account_indent = key, indent
+            elif key == "oauth_token" and value and account and indent > account_indent:
+                nested.append((account, _gh_token_digest(value)))
+        elif key == "user" and value:
+            top_user = value
+        elif key == "oauth_token" and value:
+            top_token = value
+    if nested or top_token is None:
+        return nested
+    return [(top_user or "?", _gh_token_digest(top_token))]
+
+
+def _gh_env_tokens(text: str) -> tuple[list[str], list[str]]:
+    """Token digests and runner token-file paths named in a dotenv-style file."""
+    digests: list[str] = []
+    files: list[str] = []
+    for line in text.splitlines():
+        match = _GH_ENV_TOKEN.match(line)
+        if match:
+            value = _gh_unquote(re.sub(r"\s+#.*$", "", match.group(1)))
+            if value and not value.startswith("/"):
+                digests.append(_gh_token_digest(value))
+            continue
+        match = _GH_ENV_TOKEN_FILE.match(line)
+        if match:
+            path = _gh_unquote(re.sub(r"\s+#.*$", "", match.group(1)))
+            if path.startswith("/"):
+                files.append(path)
+    return digests, files
+
+
+def _gh_read_small(path: Path) -> str | None:
+    """Text of a small regular file, or None (symlink, oversized, unreadable)."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        if path.stat().st_size > _GH_PLACEMENT_MAX_BYTES:
+            return None
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _gh_hosts_kind(path: Path, home: Path) -> str:
+    """Where a gh hosts file sits, as a fixed token (never the path)."""
+    if path.name != "hosts.yml":
+        return "gh-copy"
+    if path.parent.name != "gh":
+        return "gh-profile"
+    try:
+        own = path.parent.parent.parent.resolve() == home.resolve()
+    except OSError:
+        own = False
+    return "local-gh" if own else "other-user-gh"
+
+
 def _printable(value: str, limit: int = 120) -> str:
     """Control-free, bounded rendering of a path/image value for a report row."""
     cleaned = "".join(ch if ch.isprintable() else "?" for ch in value)
@@ -1300,6 +1408,7 @@ class Doctor:
         self.check_provider_readiness()
         self.check_claude_host_credentials()
         self.check_claude_web_mcp()
+        self.check_github_account_placement()
         self.check_distill_readiness()
         self.check_claude_transcripts_privacy()
         self.check_snapshot_refusals()
@@ -1702,6 +1811,146 @@ class Doctor:
             "with owner approval, register the missing servers at user scope "
             "(claude/mcp-setup.sh; applies to new sessions) or set CCC_BRIDGE_WEB_MCP_MODE "
             "(bridge restart, fresh approval) — see #3015",
+        )
+
+    # --- GitHub account placement (#3089) ------------------------------------
+
+    @staticmethod
+    def _gh_globs(env_key: str, defaults: list[str]) -> list[Path]:
+        """Existing paths for one source class; ``env_key`` overrides (tests)."""
+        raw = os.environ.get(env_key)
+        patterns = defaults if raw is None else [part for part in raw.split(os.pathsep) if part]
+        found: list[Path] = []
+        for pattern in patterns:
+            base = Path(pattern)
+            anchor_dir, relative = Path(base.anchor), str(base.relative_to(base.anchor))
+            with contextlib.suppress(OSError, ValueError, NotImplementedError):
+                found.extend(sorted(anchor_dir.glob(relative)))
+        unique = list(dict.fromkeys(found))
+        return unique[:_GH_PLACEMENT_MAX_FILES]
+
+    def _gh_placement_scan(self) -> tuple[dict[str, dict[str, int]], int]:
+        """``{account: {location kind: count}}`` and the unreadable-source count."""
+        home = Path(os.path.expanduser("~"))
+        prefix = os.environ.get("PREFIX", "").rstrip("/")
+        roots = ["", prefix] if prefix else [""]
+        by_digest: dict[str, str] = {}
+        placement: dict[str, dict[str, int]] = {}
+        pending: list[tuple[str, str]] = []  # (digest, kind) from env / process sources
+        skipped = 0
+
+        def note(account: str, kind: str) -> None:
+            kinds = placement.setdefault(account, {})
+            kinds[kind] = kinds.get(kind, 0) + 1
+
+        def hosts_file(path: Path, kind: str) -> None:
+            nonlocal skipped
+            text = _gh_read_small(path)
+            if text is None:
+                skipped += 1
+                return
+            for name, digest in _gh_hosts_accounts(text):
+                account = name if _GH_ACCOUNT_NAME.match(name) else "invalid-name"
+                by_digest.setdefault(digest, account)
+                note(account, kind)
+
+        hosts = self._gh_globs(
+            "CCC_DOCTOR_GH_HOSTS_GLOBS",
+            [f"{home}/.config/gh*/hosts*", "/root/.config/gh*/hosts*", "/home/*/.config/gh*/hosts*"],
+        )
+        for path in hosts:
+            hosts_file(path, _gh_hosts_kind(path, home))
+        runner_files = self._gh_globs(
+            "CCC_DOCTOR_GH_RUNNER_GLOBS", [f"{root}/var/lib/a2a-runner/*.yml*" for root in roots]
+        )
+        env_files = self._gh_globs(
+            "CCC_DOCTOR_GH_ENV_GLOBS",
+            [f"{root}/etc/default/a2a-*" for root in roots]
+            + [f"{home}/.hermes/.env", "/root/.hermes/.env"],
+        )
+        for path in env_files:
+            text = _gh_read_small(path)
+            if text is None:
+                skipped += 1
+                continue
+            digests, named = _gh_env_tokens(text)
+            backup = bool(_GH_BACKUP_NAME.search(path.name))
+            pending.extend((digest, "env-backup" if backup else "worker-env") for digest in digests)
+            if not backup:
+                runner_files.extend(Path(name) for name in named)
+        for path in list(dict.fromkeys(runner_files))[:_GH_PLACEMENT_MAX_FILES]:
+            if not os.path.lexists(path):
+                continue
+            hosts_file(path, "runner-file" if path.name.endswith(".yml") else "runner-copy")
+        pending.extend((digest, "process-env") for digest in self._gh_process_tokens())
+        for digest, kind in dict.fromkeys(pending):
+            note(by_digest.get(digest, GH_UNKNOWN_ACCOUNT), kind)
+        return placement, skipped
+
+    @staticmethod
+    def _gh_process_tokens() -> list[str]:
+        """Digests of ``GH_TOKEN``/``GITHUB_TOKEN`` in readable process environments."""
+        root = os.environ.get("CCC_DOCTOR_GH_PROC_ROOT", "/proc")
+        if not root:
+            return []
+        digests: list[str] = []
+        with contextlib.suppress(OSError):
+            for entry in sorted(Path(root).glob("[0-9]*/environ"))[:4096]:
+                try:
+                    blob = entry.read_bytes()[: 4 * _GH_PLACEMENT_MAX_BYTES]
+                except OSError:
+                    continue  # another user's process: expected for a non-root doctor
+                for item in blob.split(b"\0"):
+                    name, _, value = item.partition(b"=")
+                    if name in (b"GH_TOKEN", b"GITHUB_TOKEN") and value.strip():
+                        digests.append(_gh_token_digest(value.decode("utf-8", "replace").strip()))
+        return list(dict.fromkeys(digests))
+
+    def check_github_account_placement(self) -> None:
+        """One GitHub account per node (#3089, Family Wiki DOC-4879).
+
+        A fleet scan that read only ``gh auth status`` reported four nodes
+        holding both fleet accounts; three more held the second account in a
+        runner token file, in the worker environment or under another user
+        (2026-12-09). A node with both accounts can author a PR and approve
+        it. Read-only: account names, fixed location tokens and counts are the
+        only values that reach the row, and this check never repairs.
+        """
+        item = "github account placement"
+        placement, skipped = self._gh_placement_scan()
+        skip_note = f" ({skipped} unreadable source(s) skipped)" if skipped else ""
+
+        def kinds(account: str) -> str:
+            return ", ".join(
+                kind if count == 1 else f"{kind} x{count}"
+                for kind, count in sorted(placement[account].items())
+            )
+
+        accounts = sorted(placement)
+        detail = "; ".join(f"{account}: {kinds(account)}" for account in accounts)
+        if not accounts:
+            self.add("정상", item, f"no GitHub credentials found{skip_note}", "none")
+            return
+        if len(accounts) == 1:
+            self.add("정상", item, f"one account — {detail}{skip_note}", "none")
+            return
+        relay = (self._bridge_config_value("CCC_GH_RELAY_NODE") or "").strip().lower()
+        if relay in ("1", "true", "yes", "on"):
+            self.add("정상", item, f"declared relay node — {detail}{skip_note}", "none")
+            return
+        unknown = (
+            f"; {GH_UNKNOWN_ACCOUNT} = a token that matches no gh login on this node, so its "
+            "account cannot be told"
+            if GH_UNKNOWN_ACCOUNT in placement
+            else ""
+        )
+        self.add(
+            "경고",
+            item,
+            f"{len(accounts)} accounts on this node — {detail}{unknown}{skip_note}",
+            "keep one GitHub account per node (Family Wiki DOC-4879): with owner approval, "
+            "remove the extra login or token copy; this check never edits. The review relay "
+            "declares itself with CCC_GH_RELAY_NODE=1 — see #3089",
         )
 
     def check_provider_readiness(self) -> None:

@@ -52,6 +52,28 @@
   stayed in `~/.codex/config.toml`. Read-only: only server names and the mode name are read.
   Launch args, `env` and the Firecrawl key are never kept or shown, and doctor never
   repairs this row.
+- **GitHub account placement** (`#3089`): the `github account placement` row checks that
+  the node holds **one** GitHub account (Family Wiki DOC-4879). `gh auth status` alone
+  misses most of the places a second account hides, so the row reads four: every user's
+  gh config and extra profile directories (`~/.config/gh*/hosts*`, `/root`, `/home/*`),
+  the runner token files (`/var/lib/a2a-runner/*.yml*` and the file
+  `A2A_DOCKER_RUNNER_GITHUB_TOKEN_FILE` names), `GH_TOKEN` / `GITHUB_TOKEN` in the worker
+  env files (`/etc/default/a2a-*`, `~/.hermes/.env`, including old backups), and the same
+  two variables in readable process environments. One account is `정상`; two or more is
+  `경고`, with each account's name and where it sits as fixed tokens and counts
+  (`local-gh`, `other-user-gh`, `gh-profile`, `gh-copy`, `runner-file`, `runner-copy`,
+  `worker-env`, `env-backup`, `process-env`). An environment token carries no account
+  name: it is matched to a gh login on the same node by comparing digests in memory, and
+  shows as `unknown-token` when none matches — which is how a node whose login is one
+  account and whose worker token is the other looks. Tokens, digests and paths never
+  reach the row, the check never calls GitHub, and it never edits: removing a login or a
+  token copy is a secrets change that needs owner approval. The review relay holds both
+  accounts by design and says so with `CCC_GH_RELAY_NODE=1` (bridge config order); it is
+  never guessed from the node name. Sources the doctor cannot read (a symlink, an
+  oversized file, another user's file for a non-root doctor) are counted as skipped, not
+  failed. Tests redirect the sources with `CCC_DOCTOR_GH_HOSTS_GLOBS`,
+  `CCC_DOCTOR_GH_RUNNER_GLOBS`, `CCC_DOCTOR_GH_ENV_GLOBS` and `CCC_DOCTOR_GH_PROC_ROOT`
+  (empty = read nothing).
 
 The report is Markdown and classifies rows as:
 
