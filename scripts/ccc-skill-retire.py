@@ -33,6 +33,11 @@ merges or enqueues. Merging makes every node prune the skill on its next sync
 (``ccc-fleet-skills-sync.py`` RETIRE_PRUNE, backup kept); restoring is a
 reverse-move PR.
 
+``--expect-nodes N`` (#3086) is the operator's count of the nodes collected
+from. The aggregate must count exactly N nodes and hold no report without
+skills, or the run fails closed — a node that dropped out of the collection
+would otherwise read as "not used there". ``pr --yes`` requires it.
+
 Output is one JSON object: ``{ok, mode, selected, skipped, pr_url?, branch?,
 head?}``. Names and counters only — never SKILL.md bodies or descriptions.
 Failures are closed-vocabulary codes (exit 2), never tracebacks with paths.
@@ -212,6 +217,55 @@ def _candidates(aggregate: dict[str, Any], rule: str = RULE_NEVER_USED) -> list[
             row.update(_use_facts(item, holders))
         rows.append(row)
     return sorted(rows, key=lambda row: row["name"])
+
+
+NODE_NAME_MAX = 128
+
+
+def _node_names(value: Any) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(n, str) and 0 < len(n) <= NODE_NAME_MAX for n in value):
+        raise RetireError("aggregate_invalid")
+    return sorted(value)
+
+
+def _measurement(aggregate: dict[str, Any], *, expect_nodes: int | None, required: bool) -> dict[str, Any]:
+    """How many nodes stand behind "used nowhere", checked against the operator's count (#3086).
+
+    A node that drops out of the collection takes its uses with it, and the
+    two known ways it happens raise no error: two nodes sharing a node name
+    (one report replaces the other) and a report run under an account that
+    holds no skills (an empty list). On 2026-12-09 that named one skill more
+    as retirable than the corrected 12-node aggregate did. Only the operator
+    knows how many nodes were collected, so ``--expect-nodes`` is the check;
+    the mutating path (``pr --yes``) refuses to run without it.
+    """
+    measured = len(aggregate["nodes"])
+    info: dict[str, Any] = {"nodes": measured}
+    empty: list[str] | None = None
+    if "empty_reports" in aggregate:
+        empty = _node_names(aggregate["empty_reports"])
+        info["empty_reports"] = empty
+    superseded = aggregate.get("superseded_reports")
+    if superseded is not None:
+        if not isinstance(superseded, dict):
+            raise RetireError("aggregate_invalid")
+        info["superseded_reports"] = _node_names(list(superseded))
+    if expect_nodes is None:
+        if required:
+            raise RetireError("expect_nodes_required")
+        return info
+    if measured != expect_nodes:
+        detail = {"expected": expect_nodes, "measured": measured}
+        if info.get("superseded_reports"):
+            detail["superseded_reports"] = info["superseded_reports"]
+        raise RetireError("nodes_measured_mismatch", detail)
+    # An aggregate from before #3086 cannot show that no report was empty.
+    if empty is None:
+        raise RetireError("aggregate_missing_empty_reports")
+    if empty:
+        raise RetireError("empty_node_reports", {"nodes": empty})
+    info["expected"] = expect_nodes
+    return info
 
 
 # ---------------------------------------------------------------------------
@@ -562,6 +616,9 @@ def _parser() -> argparse.ArgumentParser:
                        help=f"{RULE_POST_PUBLISH_IDLE} only: a use up to N days after approved_at still counts as "
                             f"pre-publication (default {DEFAULT_PUBLISH_GRACE_DAYS})")
         p.add_argument("--max", type=_bounded(1, 500), default=DEFAULT_MAX, help=f"at most N skills per PR (default {DEFAULT_MAX})")
+        p.add_argument("--expect-nodes", type=_bounded(1, 1000), default=None,
+                       help="number of nodes you collected reports from; fails closed when the aggregate counts a different "
+                            "number or holds a report with no skills (#3086). Required by `pr --yes`")
         p.add_argument("--exclude", type=_name, action="append", default=[], help="skill name to leave out (repeatable)")
         if command == "pr":
             p.add_argument("--yes", action="store_true", help="actually move, commit, push and open the PR")
@@ -585,6 +642,7 @@ def _execute(args: argparse.Namespace) -> dict[str, Any]:
     candidates = _candidates(aggregate, rule)
     now = _utc_now()
     apply = args.command == "pr" and bool(getattr(args, "yes", False))
+    measurement = _measurement(aggregate, expect_nodes=args.expect_nodes, required=apply)
     mode = "plan" if args.command == "plan" else ("pr" if apply else "pr-dry-run")
     tmp: Path | None = None
     try:
@@ -606,6 +664,7 @@ def _execute(args: argparse.Namespace) -> dict[str, Any]:
             "aggregate_sha256": aggregate_sha,
             "thresholds": {"min_idle_days": args.min_idle_days, "max": args.max},
             "rule": rule,
+            "measurement": measurement,
             "selected": selected,
             "skipped": skipped,
         }
