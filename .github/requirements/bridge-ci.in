@@ -25,3 +25,10 @@ setuptools>=68
 # Lift these caps only together with a reviewed MATURIN_VERSION bump.
 jiter<0.17
 pydantic<2.14
+# Termux cargo manifest-lint cap (#3082). pyromark>=0.10.7 ships a Cargo.toml
+# with `[lints.cargo]` groups set to deny; the Termux cargo (1.100.x) then
+# rejects the sdist manifest (`cargo::manual_readme`) and `native-wheels`
+# fails on every Termux node. glibc hosts install the published wheel and
+# never see it. Lift this cap only after a Termux node has built the newer
+# sdist (upstream manifest fix, or a reviewed way to relax manifest lints).
+pyromark<0.10.7
