@@ -741,6 +741,105 @@ out="$(run_selfup run --force 2>&1)"; rc=$?
 ok "forced first deployment commits marker after successful preflight" \
   '[ "$rc" = 0 ] && [ "$(wc -l < "$SETUP_MARKER")" -eq "$((marker_setup_count + 1))" ] && [ "$(cat "$STATE/self-update.installed-sha")" = "$(git -C "$REPO" rev-parse HEAD)" ]'
 
+# --- #3015: full settings load for every allowlisted bridge unit -------------
+# The stdlib preflight above reads two timeout settings. A .env line the
+# bridge's own validators reject (2026-12-10: a web-MCP mode line without its
+# key) passed it and crash-looped the frontend after the restart. The updater
+# now asks bridge/settings_load_check.py per allowlisted ccc-*-bridge unit and
+# stops before the restart when the settings are rejected. The checker itself
+# is covered by bridge/tests/test_settings_load_check.py; here a stand-in
+# checker isolates the updater's handling of each outcome.
+cat > "$TMP/seed/bridge/settings_load_check.py" <<'PYSTUB'
+import json, os, sys
+argv = sys.argv[1:]
+unit = argv[argv.index("--unit") + 1]
+with open(os.environ["FAKE_SETTINGS_CALLS"], "a", encoding="utf-8") as fh:
+    fh.write(" ".join(argv) + "\n")
+modes = dict(part.split("=", 1) for part in os.environ.get("FAKE_SETTINGS_CHECK", "").split() if "=" in part)
+mode = modes.get(unit, "ok")
+if mode == "invalid":
+    print("noise before the result line")
+    print(json.dumps({"ok": False, "code": "settings-invalid", "unit": unit,
+                      "names": ["CCC_BRIDGE_FIRECRAWL_API_KEY", "CCC_BRIDGE_WEB_MCP_MODE"]}))
+    sys.exit(1)
+if mode == "crash":
+    sys.exit(2)
+if mode == "hang":
+    import time
+    time.sleep(600)
+if mode == "skipped":
+    print(json.dumps({"ok": True, "code": "skipped", "unit": unit, "reason": "unit-not-loaded"}))
+    sys.exit(0)
+print(json.dumps({"ok": True, "code": "ok", "unit": unit}))
+PYSTUB
+git -C "$TMP/seed" add bridge/settings_load_check.py
+git -C "$TMP/seed" commit -qm add-bridge-settings-load-check
+git -C "$TMP/seed" push -q origin main
+export FAKE_SETTINGS_CALLS="$TMP/settings-check.calls"
+export CCC_SELF_UPDATE_BRIDGE_PYTHON; CCC_SELF_UPDATE_BRIDGE_PYTHON="$(command -v python3)"
+settings_bump() { echo "$1" > "$TMP/seed/settings-$1.txt"; git -C "$TMP/seed" add -A && git -C "$TMP/seed" commit -qm "settings-$1" && git -C "$TMP/seed" push -q origin main; }
+settings_reset() { : > "$TMP/systemctl.calls"; : > "$FAKE_SETTINGS_CALLS"; rm -f "$TMP/spool"/*.json; }
+printf '%s\n' 'ccc-telegram-bridge.service' 'user:ccc-hande-bridge' 'fleet-alerts-receiver.service' \
+  '# ccc-matrix-bridge.service (retired)' > "$CLAUDE/self-update.services"
+
+# Rejected settings on one unit: roll back before any restart, name the unit
+# and the settings (names only) in the log and the owner notice.
+OLD_HEAD="$(git -C "$REPO" rev-parse HEAD)"
+settings_reset
+out="$(FAKE_SETTINGS_CHECK='ccc-hande-bridge.service=invalid' run_selfup run 2>&1)"; rc=$?
+ok "rejected bridge settings abort before any restart" \
+  '[ "$rc" = 6 ] && grep -q "preflight failed" <<<"$out" && ! grep -q restart "$TMP/systemctl.calls"'
+ok "rejected bridge settings roll the repository back" \
+  '[ "$(git -C "$REPO" rev-parse HEAD)" = "$OLD_HEAD" ] && grep -q "bridge-config-preflight-failed-rolled-back" "$STATE/self-update.log"'
+ok "rejected bridge settings are logged per unit with setting names only" \
+  'grep -q "bridge-settings-load unit=ccc-hande-bridge.service scope=user result=invalid names=CCC_BRIDGE_FIRECRAWL_API_KEY,CCC_BRIDGE_WEB_MCP_MODE$" "$STATE/self-update.log" && grep -q "bridge-settings-load unit=ccc-telegram-bridge.service scope=system result=ok$" "$STATE/self-update.log"'
+ok "owner notice names the unit and the settings" \
+  'jq -r .text "$TMP/spool"/*SelfUpdate*.json | qgrep "ccc-hande-bridge.service: CCC_BRIDGE_FIRECRAWL_API_KEY,CCC_BRIDGE_WEB_MCP_MODE"'
+ok "only allowlisted bridge frontends are checked, each in its scope" \
+  '[ "$(wc -l < "$FAKE_SETTINGS_CALLS")" = 2 ] && grep -q -- "--unit ccc-telegram-bridge.service " "$FAKE_SETTINGS_CALLS" && ! grep -q -- "--unit ccc-telegram-bridge.service .*--user" "$FAKE_SETTINGS_CALLS" && grep -q -- "--unit ccc-hande-bridge.service .*--user$" "$FAKE_SETTINGS_CALLS"'
+ok "the checker is handed the updater's systemctl and project root" \
+  'grep -q -- "--systemctl $FAKEBIN/fakesystemctl --project-root $TMP/project --bridge-env $REPO/bridge/.env --json" "$FAKE_SETTINGS_CALLS"'
+
+# A fault in the check (exit 2), an unreadable unit (skipped) and a hung check
+# are not evidence about the node's settings: the update proceeds.
+settings_reset
+out="$(FAKE_SETTINGS_CHECK='ccc-hande-bridge.service=crash ccc-telegram-bridge.service=skipped' run_selfup run 2>&1)"; rc=$?
+ok "a broken or skipped settings check does not block the update" \
+  '[ "$rc" = 0 ] && grep -q "^restart ccc-telegram-bridge.service$" "$TMP/systemctl.calls" && grep -q "^--user restart ccc-hande-bridge$" "$TMP/systemctl.calls"'
+ok "broken and skipped checks are logged as such" \
+  'grep -q "bridge-settings-load unit=ccc-hande-bridge.service scope=user result=check-error rc=2$" "$STATE/self-update.log" && grep -q "bridge-settings-load unit=ccc-telegram-bridge.service scope=system result=skipped$" "$STATE/self-update.log"'
+
+# The switch turns the check off without touching the stdlib preflight.
+settings_bump off
+settings_reset
+out="$(CCC_SELF_UPDATE_BRIDGE_SETTINGS_CHECK=0 FAKE_SETTINGS_CHECK='ccc-hande-bridge.service=invalid' run_selfup run 2>&1)"; rc=$?
+ok "CCC_SELF_UPDATE_BRIDGE_SETTINGS_CHECK=0 disables the settings check" \
+  '[ "$rc" = 0 ] && [ ! -s "$FAKE_SETTINGS_CALLS" ] && grep -q "bridge-settings-load result=disabled" "$STATE/self-update.log"'
+
+# No bridge interpreter (fixture nodes, a checkout without a venv): skipped.
+settings_bump nopython
+settings_reset
+out="$(CCC_SELF_UPDATE_BRIDGE_PYTHON="$TMP/no-such-python" FAKE_SETTINGS_CHECK='ccc-hande-bridge.service=invalid' run_selfup run 2>&1)"; rc=$?
+ok "a missing bridge interpreter skips the settings check" \
+  '[ "$rc" = 0 ] && [ ! -s "$FAKE_SETTINGS_CALLS" ] && grep -q "bridge-settings-load result=skipped reason=checker-or-interpreter-missing" "$STATE/self-update.log"'
+
+# The stdlib timeout preflight still gates first and still needs no venv.
+settings_bump timeouts
+settings_reset
+printf '%s\n' 'CLAUDE_PROCESS_TIMEOUT=3600' > "$REPO/bridge/.env"
+OLD_HEAD="$(git -C "$REPO" rev-parse HEAD)"
+out="$(run_selfup run 2>&1)"; rc=$?
+ok "an invalid timeout setting still fails the stdlib preflight first" \
+  '[ "$rc" = 6 ] && [ ! -s "$FAKE_SETTINGS_CALLS" ] && [ "$(git -C "$REPO" rev-parse HEAD)" = "$OLD_HEAD" ]'
+printf '%s\n' 'CLAUDE_PROCESS_TIMEOUT=3600' \
+  'CCC_DELEGATED_TASK_STALL_SECONDS=1800' > "$REPO/bridge/.env"
+settings_reset
+out="$(run_selfup run 2>&1)"; rc=$?
+ok "valid settings on every bridge unit permit the restart" \
+  '[ "$rc" = 0 ] && [ "$(wc -l < "$FAKE_SETTINGS_CALLS")" = 2 ] && [ "$(git -C "$REPO" rev-parse HEAD)" = "$(git -C "$REPO" rev-parse origin/main)" ]'
+unset CCC_SELF_UPDATE_BRIDGE_PYTHON FAKE_SETTINGS_CALLS
+rm -f "$TMP/spool"/*.json
+
 # A user-scoped bridge stays inside the same updater transaction: systemctl
 # receives --user for both restart and is-active, and the audit names the scope.
 printf '%s\n' 'user:ccc-telegram-bridge.service' > "$CLAUDE/self-update.services"

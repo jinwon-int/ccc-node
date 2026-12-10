@@ -164,6 +164,37 @@ policy. Per-file doctor checks remain necessary for that case. Forced first
 deployments commit only after setup and preflight. Degraded rollback
 continues to require inspection of its audit and retained recovery snapshot.
 
+### Bridge preflight before restarts
+
+Two checks run after `setup.sh` and before any allowlisted unit is restarted.
+Either one failing rolls the checkout and installed artifacts back to the
+previous SHA, restarts nothing, and exits 6 (`bridge-config-preflight-failed-rolled-back`).
+
+1. **Timeout settings** (`bridge/runtime_config_check.py`, standard library
+   only) — runs when `ccc-telegram-bridge` is allowlisted.
+2. **Full settings load** (`bridge/settings_load_check.py`, #3015) — for every
+   allowlisted `ccc-*-bridge` unit, system or user scope, runs the bridge's own
+   settings load with the environment systemd would give that unit. The first
+   check reads two settings; the bridge validates all of them when it starts,
+   so a rejected `.env` line used to pass and then crash-loop the frontend
+   after the restart. Only a rejection (checker exit 1) stops the update. A
+   unit that cannot be inspected, a missing bridge venv, a timeout (60 s) or a
+   fault in the checker is logged and the update carries on — a broken check
+   is not evidence about the node's settings. The owner notice names the unit
+   and the settings involved (names only).
+
+Log lines: `bridge-settings-load unit=<unit> scope=<scope> result=ok|skipped|invalid|check-error`.
+`CCC_SELF_UPDATE_BRIDGE_SETTINGS_CHECK=0` turns the second check off;
+`CCC_SELF_UPDATE_BRIDGE_PYTHON` overrides its interpreter
+(default `<repo>/bridge/venv/bin/python`).
+
+A rollback does not repair the settings. The running bridge keeps the values
+it loaded at its last start, and every later update is rolled back the same
+way until the settings are fixed — check them with the command in
+`docs/bridge-ops.md` ("After editing bridge settings"). Not covered: nodes
+without systemd (the check reports `skipped`), and restarts that do not come
+from self-update.
+
 ### Reconciled-generation gate (opt-in)
 
 `CCC_SELF_UPDATE_REQUIRE_MARKER_MATCH=1` refuses a missing or mismatched
