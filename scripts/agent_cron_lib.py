@@ -597,10 +597,12 @@ def fmt_dt(dt):
 # the UTC offset is mandatory: `parse_dt` reads a naive timestamp as UTC, which
 # for a deadline written in local time would end the task nine hours off. The
 # shape is deliberately narrow (`T` separator, minutes required, `Z` or
-# `±HH:MM`) so every supported Python parses it the same way. The schema carries
+# `±HH:MM`) and every field is range-checked by the pattern itself, so every
+# supported Python parses it the same way: `datetime.fromisoformat` accepts
+# hour 24 (end of day) from Python 3.14 on and rejects it before. The schema carries
 # the same two patterns; agent_cron_schema_test pins that they stay equal.
 DEADLINE_PATTERN = (
-    r'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(Z|[+-][0-9]{2}:[0-9]{2})$'
+    r'^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$'
 )
 _ISSUE_OWNER = r'[A-Za-z0-9][A-Za-z0-9-]{0,38}'
 _ISSUE_REPO = r'[A-Za-z0-9._-]{1,100}'
