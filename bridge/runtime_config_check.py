@@ -3,7 +3,7 @@
 
 This module intentionally avoids importing the bridge package or third-party
 dependencies so ``ccc-doctor`` and ``ccc-self-update`` can run it before the
-Telegram application is constructed. It reads only the named timeout settings
+Telegram application is constructed. It reads only the named timeout and web MCP settings
 and never emits environment values or file contents.
 """
 
@@ -62,6 +62,16 @@ TIMEOUT_ORDER_MESSAGE = (
     "CCC_DELEGATED_TASK_STALL_SECONDS must be lower than CLAUDE_PROCESS_TIMEOUT"
 )
 
+# Curated bridge web MCP (CCC_BRIDGE_WEB_MCP_MODE). The bridge refuses to start
+# when an enabled mode lacks its Firecrawl key or (searxng-firecrawl) an HTTPS
+# SearXNG URL. The same rule lives here so the self-update preflight and doctor
+# catch it before a restart turns it into a crash loop (ccc-node#3015 incident,
+# 2026-12-10: a mode line without its key took three bridges down for 1h43m).
+WEB_MCP_MODES = ("off", "searxng-firecrawl", "firecrawl")
+WEB_MCP_INVALID_MODE_ERROR = "invalid-bridge-web-mcp-mode"
+WEB_MCP_KEY_ERROR = "bridge-web-mcp-mode-requires-firecrawl-key"
+WEB_MCP_SEARXNG_URL_ERROR = "bridge-web-mcp-mode-requires-https-searxng-url"
+
 
 class RuntimeConfigInvariantError(ValueError):
     """A body-free runtime configuration failure with a stable code."""
@@ -88,6 +98,41 @@ def validate_timeout_invariant(
 
     if delegated_task_stall_seconds >= process_timeout_seconds:
         raise RuntimeConfigInvariantError(TIMEOUT_ORDER_ERROR, TIMEOUT_ORDER_MESSAGE)
+
+
+def validate_web_mcp_invariant(
+    mode: str,
+    firecrawl_api_key: str | None,
+    searxng_url: str | None,
+) -> str | None:
+    """Require the companion settings of an enabled curated web MCP mode.
+
+    Returns the normalized SearXNG URL (trailing slash removed) for
+    ``searxng-firecrawl``, else the input unchanged. Messages never carry values.
+    """
+
+    if mode not in WEB_MCP_MODES:
+        raise RuntimeConfigInvariantError(
+            WEB_MCP_INVALID_MODE_ERROR,
+            "CCC_BRIDGE_WEB_MCP_MODE must be one of: " + ", ".join(WEB_MCP_MODES),
+        )
+    if mode == "off":
+        return searxng_url
+    if not (firecrawl_api_key or "").strip():
+        raise RuntimeConfigInvariantError(
+            WEB_MCP_KEY_ERROR,
+            f"CCC_BRIDGE_WEB_MCP_MODE={mode} requires CCC_BRIDGE_FIRECRAWL_API_KEY.",
+        )
+    if mode == "searxng-firecrawl":
+        url = str(searxng_url or "").strip().rstrip("/")
+        if not url.startswith("https://"):
+            raise RuntimeConfigInvariantError(
+                WEB_MCP_SEARXNG_URL_ERROR,
+                "CCC_BRIDGE_WEB_MCP_MODE=searxng-firecrawl requires an HTTPS "
+                "CCC_BRIDGE_SEARXNG_URL.",
+            )
+        return url
+    return searxng_url
 
 
 def _read_env_assignment(path: Path, key: str) -> str | None:
@@ -164,7 +209,7 @@ def check_runtime_config(
     bridge_env: Path,
     environ: Mapping[str, str] | None = None,
 ) -> RuntimeConfigCheck:
-    """Validate effective timeout settings without exposing their values."""
+    """Validate effective timeout and web MCP settings without exposing values."""
 
     process_values = os.environ if environ is None else environ
     project_env = project_root / ".telegram_bot" / ".env"
@@ -190,6 +235,26 @@ def check_runtime_config(
             "invalid-delegated-task-stall-timeout",
         )
         validate_timeout_invariant(process_timeout, delegated_timeout)
+
+        def effective_optional(key: str) -> str | None:
+            if key in process_values:
+                return process_values[key]
+            value = _read_env_assignment(project_env, key)
+            if value is not None:
+                return value
+            return _read_env_assignment(bridge_env, key)
+
+        validate_web_mcp_invariant(
+            _effective_value(
+                "CCC_BRIDGE_WEB_MCP_MODE",
+                "off",
+                environ=process_values,
+                project_env=project_env,
+                bridge_env=bridge_env,
+            ),
+            effective_optional("CCC_BRIDGE_FIRECRAWL_API_KEY"),
+            effective_optional("CCC_BRIDGE_SEARXNG_URL"),
+        )
     except RuntimeConfigInvariantError as exc:
         return RuntimeConfigCheck(ok=False, code=exc.code)
     return RuntimeConfigCheck(ok=True, code="ok")

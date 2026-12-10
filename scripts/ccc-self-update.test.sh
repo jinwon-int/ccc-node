@@ -698,6 +698,23 @@ ok "invalid bridge runtime config rolls repository back" \
 ok "preflight rollback preserves the previously installed SHA" \
   '[ "$(cat "$STATE/self-update.installed-sha")" = "$OLD_HEAD" ]'
 
+# #3015: a hande-only node (no Telegram unit) must run the same preflight.
+printf '%s\n' 'ccc-hande-bridge.service' > "$CLAUDE/self-update.services"
+: > "$TMP/systemctl.calls"
+out="$(run_selfup run 2>&1)"; rc=$?
+ok "hande-only allowlist still runs the bridge preflight" \
+  '[ "$rc" = 6 ] && grep -q "preflight failed" <<<"$out" && [ ! -s "$TMP/systemctl.calls" ]'
+
+# #3015: a web MCP mode without its Firecrawl key blocks the restart instead of
+# letting the bridge crash-loop on its own startup validation.
+printf '%s\n' 'CCC_BRIDGE_WEB_MCP_MODE=searxng-firecrawl' > "$REPO/bridge/.env"
+: > "$TMP/systemctl.calls"
+out="$(run_selfup run 2>&1)"; rc=$?
+ok "web MCP mode without its key aborts before restart" \
+  '[ "$rc" = 6 ] && [ ! -s "$TMP/systemctl.calls" ] && grep -q "bridge-web-mcp-mode-requires-firecrawl-key" "$STATE/self-update.log"'
+printf '%s\n' 'CLAUDE_PROCESS_TIMEOUT=3600' > "$REPO/bridge/.env"
+printf '%s\n' 'ccc-telegram-bridge.service' > "$CLAUDE/self-update.services"
+
 # First deployment with no marker must not invent a completed installation
 # when preflight rolls the checkout and artifacts back.
 rm -f "$STATE/self-update.installed-sha"
