@@ -80,6 +80,10 @@
 #      CCC_SELF_UPDATE_AUTO_RECOVER (default 1; 0 restores the unconditional
 #      wrong-branch fail-closed abort, #1328),
 #      CCC_SELF_UPDATE_SYSTEMCTL (default systemctl; tests inject a fake),
+#      CCC_SELF_UPDATE_BRIDGE_SETTINGS_CHECK (default 1; 0 skips the full bridge
+#      settings load that gates restarts, #3015),
+#      CCC_SELF_UPDATE_BRIDGE_PYTHON (default <repo>/bridge/venv/bin/python; the
+#      interpreter that runs bridge/settings_load_check.py),
 #      CCC_SELF_UPDATE_JOURNALCTL (default journalctl; tests inject a fake —
 #      read only to name systemd's own reason for a failed restart, #2570),
 #      CCC_SELF_UPDATE_RESTART_COMMAND_TIMEOUT_SECONDS (180, 720 on Termux;
@@ -1189,6 +1193,96 @@ bridge_runtime_config_preflight() {
   fi
   log "bridge-config-preflight result=invalid"
   return 1
+}
+
+# Allowlisted bridge frontends, one "<system|user> <unit>.service" per line.
+allowlisted_bridge_units() {
+  local svc scope
+  [ -f "$SERVICES_FILE" ] || return 0
+  while IFS= read -r svc; do
+    svc="${svc%%#*}"
+    svc="$(printf '%s' "$svc" | tr -d '[:space:]')"
+    [ -n "$svc" ] || continue
+    scope=system
+    case "$svc" in
+      user:*) scope=user; svc="${svc#user:}" ;;
+      system:*) svc="${svc#system:}" ;;
+    esac
+    svc="${svc%.service}"
+    case "$svc" in
+      ccc-*-bridge) printf '%s %s.service\n' "$scope" "$svc" ;;
+    esac
+  done < "$SERVICES_FILE"
+}
+
+# Full settings load for every allowlisted bridge unit (#3015). The stdlib
+# preflight above reads two timeout settings; the bridge validates everything
+# when it starts, so a rejected .env line used to pass here and crash-loop the
+# frontend after the restart. bridge/settings_load_check.py runs the bridge's
+# own Config.load with the unit's systemd environment, without starting it.
+#   exit 1 (settings rejected)        -> stop before the restart (return 1)
+#   anything else (ok, skipped, a fault in the check, timeout) -> carry on:
+#   a broken check is not evidence about the node's settings.
+# CCC_SELF_UPDATE_BRIDGE_SETTINGS_CHECK=0 turns the check off.
+BRIDGE_SETTINGS_DETAIL=""
+bridge_settings_load_preflight() {
+  local checker py project_root scope unit out last rc names invalid=0
+  local -a args runner=()
+  BRIDGE_SETTINGS_DETAIL=""
+  if [ "${CCC_SELF_UPDATE_BRIDGE_SETTINGS_CHECK:-1}" = "0" ]; then
+    log "bridge-settings-load result=disabled"
+    return 0
+  fi
+  checker="$REPO/bridge/settings_load_check.py"
+  py="${CCC_SELF_UPDATE_BRIDGE_PYTHON:-$REPO/bridge/venv/bin/python}"
+  project_root="${CCC_SELF_UPDATE_BRIDGE_PROJECT_ROOT:-${HOME:-/root}}"
+  if [ ! -f "$checker" ] || [ ! -x "$py" ]; then
+    log "bridge-settings-load result=skipped reason=checker-or-interpreter-missing"
+    return 0
+  fi
+  command -v timeout >/dev/null 2>&1 && runner=(timeout --kill-after=5 60)
+  while read -r scope unit; do
+    [ -n "$unit" ] || continue
+    args=(--unit "$unit" --systemctl "$SYSTEMCTL" --project-root "$project_root"
+      --bridge-env "$REPO/bridge/.env" --json)
+    [ "$scope" = user ] && args+=(--user)
+    # </dev/null: the loop's stdin is the unit list; a child must not read it.
+    out="$(${runner[@]+"${runner[@]}"} "$py" "$checker" "${args[@]}" 2>/dev/null </dev/null)"
+    rc=$?
+    last="${out##*$'\n'}"
+    case "$rc" in
+      0)
+        case "$last" in
+          *'"code": "skipped"'*) log "bridge-settings-load unit=$unit scope=$scope result=skipped" ;;
+          *) log "bridge-settings-load unit=$unit scope=$scope result=ok" ;;
+        esac
+        ;;
+      1)
+        # Setting names only; the checker never prints values, and the filter
+        # keeps nothing but name characters even if its output were unexpected.
+        names="$(printf '%s' "$last" | python3 -c 'import json,sys
+try:
+    print(",".join(str(n) for n in json.load(sys.stdin).get("names", [])))
+except Exception:
+    pass' 2>/dev/null | tr -cd 'A-Z0-9_,')"
+        log "bridge-settings-load unit=$unit scope=$scope result=invalid names=${names:-unknown}"
+        BRIDGE_SETTINGS_DETAIL="${BRIDGE_SETTINGS_DETAIL:+$BRIDGE_SETTINGS_DETAIL; }${unit}: ${names:-설정 이름 확인 불가}"
+        invalid=1
+        ;;
+      *)
+        log "bridge-settings-load unit=$unit scope=$scope result=check-error rc=$rc"
+        ;;
+    esac
+  done < <(allowlisted_bridge_units)
+  [ "$invalid" = 0 ]
+}
+
+# Both bridge gates that must pass before any allowlisted unit is restarted.
+bridge_restart_preflight() {
+  if bridge_service_allowlisted && ! bridge_runtime_config_preflight; then
+    return 1
+  fi
+  bridge_settings_load_preflight
 }
 
 MODE="${1:-run}"
@@ -2308,7 +2402,7 @@ if ! (cd "$REPO" && bash setup.sh >>"$LOG" 2>&1); then
   say "self-update: setup failed and rollback was degraded; recovery snapshot retained at $INSTALL_SNAPSHOT_DIR" >&2
   exit 9
 fi
-if bridge_service_allowlisted && ! bridge_runtime_config_preflight; then
+if ! bridge_restart_preflight; then
   SETUP_OK=false
   REPO_ROLLBACK_OK=true
   ARTIFACT_ROLLBACK_OK=true
@@ -2316,7 +2410,7 @@ if bridge_service_allowlisted && ! bridge_runtime_config_preflight; then
   restore_installed_artifacts || ARTIFACT_ROLLBACK_OK=false
   if [ "$REPO_ROLLBACK_OK" = true ] && [ "$ARTIFACT_ROLLBACK_OK" = true ]; then
     audit "bridge-config-preflight-failed-rolled-back" "$OLD_SHA" "$NEW_SHA" "$CHANGED" false '[]'
-    notify "self-update 실패: bridge runtime config preflight 오류 — repo와 설치본(Claude 하네스·honcho.json·Codex GitHub 정책 설정)을 ${OLD_SHA:0:7} 상태로 롤백했습니다. 로그: ~/.claude/state/self-update.log" "bridge-config-fail-$NEW_SHA"
+    notify "self-update 실패: bridge runtime config preflight 오류${BRIDGE_SETTINGS_DETAIL:+(브리지가 시작을 거부할 설정 — $BRIDGE_SETTINGS_DETAIL)} — repo와 설치본(Claude 하네스·honcho.json·Codex GitHub 정책 설정)을 ${OLD_SHA:0:7} 상태로 롤백했습니다. 로그: ~/.claude/state/self-update.log" "bridge-config-fail-$NEW_SHA"
     say "self-update: bridge runtime config preflight failed; rolled back before service restart" >&2
     exit 6
   fi

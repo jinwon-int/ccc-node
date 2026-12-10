@@ -141,7 +141,11 @@ Claude, including the rollback above, therefore adds these steps:
      also re-registers the family servers and does not discard that output.
    - (B), recommended: set the bridge mode. It takes effect at the bridge
      restart that the switch already needs; on a node where the switch needs
-     no restart, (B) waits for its own restart approval.
+     no restart, (B) waits for its own restart approval. All three settings
+     go in together: the mode line without `CCC_BRIDGE_FIRECRAWL_API_KEY` is
+     rejected when the bridge starts, and "takes effect at the next restart"
+     then means "the bridge does not come back at the next restart" (three
+     nodes, 2026-12-10). Run the settings check below before leaving the node.
    Never print or copy the keys.
 3. After the switch, the `claude web MCP` row must be `정상`. User-scope
    registration applies to new sessions only.
@@ -229,6 +233,37 @@ startup failure cause (exit code, redacted stderr tail) is logged by #1819.
 
 Rollback: restore the drop-ins; the optional `EnvironmentFile=-` line is inert
 once the file is removed.
+
+## After editing bridge settings: check that the bridge would still start
+
+The bridge reads its settings only when it starts, and it exits at once when
+its validators reject them. An edit to the project `.telegram_bot/.env`,
+`bridge/.env`, a unit `Environment=` line or an `EnvironmentFile=` therefore
+shows no effect until the next restart — which may be a self-update hours
+later, with nobody watching. Check the edit before leaving the node:
+
+```bash
+bridge/venv/bin/python bridge/settings_load_check.py \
+    --unit ccc-hande-bridge.service --project-root ~ --json
+# user-scoped unit: add --user
+```
+
+It runs the same settings load as the entry point, with the environment
+systemd would give that unit, and starts nothing. The output carries setting
+names and error types only, never values.
+
+| exit | meaning |
+|---|---|
+| 0, `"code": "ok"` | the unit would get past settings validation |
+| 0, `"code": "skipped"` | the unit cannot be inspected here (no systemd, unit not loaded) — nothing was checked |
+| 1, `"code": "settings-invalid"` | the bridge would exit at start; `names` lists the settings involved |
+| 2, `"code": "check-error"` | the check itself failed; it says nothing about the settings |
+
+Self-update runs this for every allowlisted `ccc-*-bridge` unit before it
+restarts anything and rolls back on exit 1 (see `docs/self-update.md`). That
+gate is the backstop, not the procedure: it runs only when an update arrives.
+The check covers settings validation only — not credentials that are wrong
+but well-formed, runtime paths, or the relay.
 
 ## Retiring or replacing an EnvironmentFile
 
