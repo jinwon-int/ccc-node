@@ -12,6 +12,7 @@ reaches a rendered row.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import time
@@ -38,6 +39,11 @@ class HostCredentialsCheck(unittest.TestCase):
         self.claude_dir = Path(self._tmp.name) / ".claude"
         self.claude_dir.mkdir()
         self.path = self.claude_dir / ".credentials.json"
+        # The verdicts below must not depend on the runner's own env token.
+        env = mock.patch.dict("os.environ")
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -81,6 +87,53 @@ class HostCredentialsCheck(unittest.TestCase):
 
     def test_wiped_login_without_refresh_key_is_manual(self) -> None:
         self.login(first="  ", second=None, expires_ms=0)
+        self.assertEqual(self.run_check().klass, "수동필요")
+
+    # --- wiped /login file left beside a setup-token env token (#3061) ------
+
+    def env_file(self, body: str, mode: int = 0o600) -> Path:
+        path = self.claude_dir.parent / ".config" / "ccc-node" / "claude-oauth.env"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+        path.chmod(mode)
+        return path
+
+    def test_wiped_login_beside_env_token_file_warns(self) -> None:
+        self.login(first="", second="", expires_ms=0)
+        self.env_file(f"CLAUDE_CODE_OAUTH_TOKEN={FAKE_A}\n")
+        row = self.run_check()  # also asserts the token value is never rendered
+        self.assertEqual(row.klass, "경고")
+        self.assertIn("env-token", row.status)
+        self.assertIn("~/.config/ccc-node/claude-oauth.env", row.status)
+
+    def test_export_form_in_env_token_file_counts(self) -> None:
+        self.login(first="", second="", expires_ms=0)
+        self.env_file(f"# managed\nexport CLAUDE_CODE_OAUTH_TOKEN={FAKE_A}\n")
+        self.assertEqual(self.run_check().klass, "경고")
+
+    def test_wiped_login_with_env_token_in_process_env_warns(self) -> None:
+        self.login(first="", second="", expires_ms=0)
+        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = FAKE_A
+        row = self.run_check()
+        self.assertEqual(row.klass, "경고")
+        self.assertIn("process env", row.status)
+
+    def test_env_token_file_not_owner_only_does_not_count(self) -> None:
+        self.login(first="", second="", expires_ms=0)
+        self.env_file(f"CLAUDE_CODE_OAUTH_TOKEN={FAKE_A}\n", mode=0o640)
+        self.assertEqual(self.run_check().klass, "수동필요")
+
+    def test_env_token_file_without_the_variable_does_not_count(self) -> None:
+        self.login(first="", second="", expires_ms=0)
+        self.env_file("OTHER_SETTING=1\nCLAUDE_CODE_OAUTH_TOKEN=\n")
+        self.assertEqual(self.run_check().klass, "수동필요")
+
+    def test_symlinked_env_token_file_does_not_count(self) -> None:
+        self.login(first="", second="", expires_ms=0)
+        real = self.env_file(f"CLAUDE_CODE_OAUTH_TOKEN={FAKE_A}\n")
+        target = real.with_name("elsewhere.env")
+        real.rename(target)
+        real.symlink_to(target)
         self.assertEqual(self.run_check().klass, "수동필요")
 
     def test_access_empty_but_refresh_present_warns(self) -> None:
