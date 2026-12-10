@@ -10,14 +10,26 @@ hande bridge stayed down for 14.7 h on its next restart.
 What it changes (only paths are ever printed, never env file contents):
 
 * Targets: every ``ccc-*-bridge.service.d/`` under ``--systemd-dir`` holding a
-  ``zzzzzzzzzzzzzz-main-*.conf`` drop-in; no channel list is hard-coded.
-* For each env file in ``--env-dir`` such a drop-in references (the one that
-  sets ``ANTHROPIC_MODEL``): a new ``<channel>-<slug>.env`` copy with only
-  ``ANTHROPIC_MODEL``, ``CLAUDE_CODE_EFFORT_LEVEL`` and ``CCC_MODEL_LABEL``
-  substituted (0600). EVERY main drop-in that pointed at the old file -- the
-  hande clone of the Matrix drop-in included -- is rewritten to
-  ``zzzzzzzzzzzzzz-main-<slug>.conf`` pointing at the new file; the old
+  main drop-in, ``z...-main-*.conf`` with any number of leading ``z`` (older
+  hand-rolled switches added more ``z`` each time; #3094). No channel list is
+  hard-coded.
+* The drop-in that is switched is the EFFECTIVE one: systemd reads a unit's
+  drop-ins in file-name order and a later ``EnvironmentFile`` overrides an
+  earlier one, so the last env file that sets ``ANTHROPIC_MODEL`` decides the
+  model. A unit whose effective model does not come from a main drop-in, or
+  comes from an env file outside ``--env-dir``, is refused (exit 2, nothing
+  changed) rather than switched in a place that has no effect. Earlier files
+  that also set the model are listed as ``shadowed`` and left as they are.
+* For the env file in ``--env-dir`` that the effective drop-in references: a
+  new ``<channel>-<slug>.env`` copy with only ``ANTHROPIC_MODEL``,
+  ``CLAUDE_CODE_EFFORT_LEVEL`` and ``CCC_MODEL_LABEL`` substituted (0600).
+  EVERY effective main drop-in that pointed at the old file -- the hande
+  clone of the Matrix drop-in included -- is rewritten to
+  ``<same z prefix>-main-<slug>.conf`` pointing at the new file; the old
   drop-in moves to ``<backup>/retired/``. Other drop-ins are never touched.
+  A slug whose file name would sort before a shadowed drop-in is refused, and
+  after ``daemon-reload`` the effective env file is checked again before
+  anything else happens (else everything is rolled back, exit 1).
 * ``"model"`` in ``<claude-dir>/settings.json`` / ``settings.local.json``
   (only when the key is already there), and per-chat ``model`` (+ ``effort``
   when pinned) in each ``<bridge-data-dir>/sessions.json`` entry whose model
@@ -70,7 +82,11 @@ HERE = Path(__file__).resolve().parent
 GUARD = HERE / "env-file-guard.py"
 IDLE_GATE = HERE / "bridge-idle-gate.py"
 SCHEMA = "ccc.main-model-switch.v1"
-MAIN_PREFIX = "zzzzzzzzzzzzzz-main-"
+MAIN_PREFIX = "zzzzzzzzzzzzzz-main-"  # what this tool writes on a node with no main drop-in history
+# A main drop-in: any run of leading "z", then "-main-". Hand-rolled switches
+# before this tool lengthened the run to sort later, so 14 is not a given (#3094).
+MAIN_RE = re.compile(r"^(z+-main-)(.+)\.conf$")
+MAIN_GLOB = "z*-main-*.conf"
 UNIT_DIR_GLOB = "ccc-*-bridge.service.d"
 MODEL_KEY = "ANTHROPIC_MODEL"
 EFFORT_KEY = "CLAUDE_CODE_EFFORT_LEVEL"
@@ -86,6 +102,7 @@ _EFFORT = re.compile(r"^[a-z]{2,16}$")
 _LABEL_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f\"'\\$`]")
 _ASSIGN = re.compile(r"^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=\s*)(.*)$")
 _ENVFILE = re.compile(r"^(\s*EnvironmentFile\s*=\s*)(-?)(\S.*?)\s*$")
+_ENVFILE_RESET = re.compile(r"^\s*EnvironmentFile\s*=\s*$")
 
 
 class SwitchError(RuntimeError):
@@ -221,6 +238,10 @@ class MainDropIn:
     path: Path
     text: str
     model_env: Path
+    prefix: str = MAIN_PREFIX
+    # (env file, file referencing it) pairs that also set the model but are
+    # read earlier, i.e. have no effect. Reported, never changed.
+    shadowed: list[tuple[Path, Path]] = field(default_factory=list)
 
 
 def _env_refs(text: str, env_dir: Path) -> list[Path]:
@@ -234,24 +255,61 @@ def _env_refs(text: str, env_dir: Path) -> list[Path]:
     return refs
 
 
+def ordered_env_refs(unit_dir: Path) -> list[tuple[Path, Path]]:
+    """(env file, file that references it) in the order systemd applies them.
+
+    The unit file first, then its drop-ins in file-name order; an empty
+    ``EnvironmentFile=`` resets what came before, as in systemd. Only
+    ``--systemd-dir`` is read: a drop-in under /run or /usr/lib is not seen.
+    """
+    unit_file = unit_dir.with_name(unit_dir.name[: -len(".d")])
+    sources = [unit_file] if unit_file.is_file() else []
+    sources += sorted(unit_dir.glob("*.conf"), key=lambda path: path.name)
+    refs: list[tuple[Path, Path]] = []
+    for source in sources:
+        try:
+            text = source.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            if _ENVFILE_RESET.match(line):
+                refs.clear()
+                continue
+            match = _ENVFILE.match(line)
+            if match:
+                refs.append((Path(os.path.normpath(match.group(3))), source))
+    return refs
+
+
+def model_refs(unit_dir: Path) -> list[tuple[Path, Path]]:
+    """The ordered refs whose env file sets the model; the LAST one is in effect."""
+    return [(env, source) for env, source in ordered_env_refs(unit_dir) if env_sets_model(env)]
+
+
 def discover(systemd_dir: Path, env_dir: Path) -> list[MainDropIn]:
     found = []
     for unit_dir in sorted(systemd_dir.glob(UNIT_DIR_GLOB)):
-        mains = sorted(unit_dir.glob(f"{MAIN_PREFIX}*.conf"))
-        if not mains:
+        if not any(MAIN_RE.match(path.name) for path in unit_dir.glob("*.conf")):
             continue
-        if len(mains) > 1:
-            names = ", ".join(p.name for p in mains)
-            raise SwitchError(f"{unit_dir}: more than one main drop-in ({names})")
-        text = mains[0].read_text(encoding="utf-8")
-        models = [ref for ref in _env_refs(text, env_dir) if env_sets_model(ref)]
-        if not models:
-            warn(f"{mains[0]}: no EnvironmentFile in {env_dir} sets {MODEL_KEY}; skipped")
-            continue
-        if len(set(models)) > 1:
-            raise SwitchError(f"{mains[0]}: more than one model env file referenced")
         unit = unit_dir.name[: -len(".d")]
-        found.append(MainDropIn(unit, mains[0], text, models[0]))
+        refs = model_refs(unit_dir)
+        if not refs:
+            warn(f"{unit_dir}: no EnvironmentFile sets {MODEL_KEY}; skipped")
+            continue
+        env, source = refs[-1]
+        match = MAIN_RE.match(source.name) if source.parent == unit_dir else None
+        if match is None:
+            raise SwitchError(
+                f"{unit}: the effective {MODEL_KEY} comes from {source}, which is not a main "
+                f"drop-in ({MAIN_GLOB}); a switched main drop-in would have no effect"
+            )
+        if env.parent != env_dir:
+            raise SwitchError(f"{unit}: the effective model env file {env} is outside {env_dir}")
+        text = source.read_text(encoding="utf-8")
+        if len({ref for ref in _env_refs(text, env_dir) if env_sets_model(ref)}) > 1:
+            raise SwitchError(f"{source}: more than one model env file referenced")
+        shadowed = [pair for pair in refs[:-1] if pair != (env, source)]
+        found.append(MainDropIn(unit, source, text, env, match.group(1), shadowed))
     return found
 
 
@@ -289,6 +347,9 @@ class Plan:
     writes: list[Write] = field(default_factory=list)
     retire_dropins: list[Path] = field(default_factory=list)
     old_envs: list[Path] = field(default_factory=list)
+    shadowed: list[str] = field(default_factory=list)
+    # unit drop-in dir -> the env file that must be in effect after the switch
+    expect: dict[Path, Path] = field(default_factory=dict)
 
     def empty(self) -> bool:
         return not (self.writes or self.retire_dropins or self.old_envs)
@@ -331,7 +392,16 @@ def _plan_dropins(
     header = _dropin_header(args, backup_dir)
     for main in mains:
         plan.units.append(main.unit)
-        target = main.path.parent / f"{MAIN_PREFIX}{args.slug}.conf"
+        target = main.path.parent / f"{main.prefix}{args.slug}.conf"
+        plan.expect[main.path.parent] = mapping[main.model_env]
+        for env, source in main.shadowed:
+            plan.shadowed.append(f"{main.unit}: {source} -> {env}")
+            # Drop-ins apply in name order: the new file must still come last.
+            if source.parent == target.parent and source.name > target.name:
+                raise SwitchError(
+                    f"{main.unit}: {target.name} would be read before {source.name}, which also "
+                    f"sets {MODEL_KEY}; pick another --slug or remove that drop-in first"
+                )
         if main.path == target and mapping[main.model_env] == main.model_env:
             say(f"{main.unit}: already on {target.name}")
             continue
@@ -402,7 +472,7 @@ def build_plan(args: argparse.Namespace, backup_dir: Path) -> Plan:
     plan = Plan()
     mains = discover(args.systemd_dir, args.env_dir)
     if not mains:
-        raise SwitchError(f"no {UNIT_DIR_GLOB}/{MAIN_PREFIX}*.conf under {args.systemd_dir}")
+        raise SwitchError(f"no {UNIT_DIR_GLOB}/{MAIN_GLOB} under {args.systemd_dir}")
     mapping = _plan_envs(plan, mains, args)
     _plan_dropins(plan, mains, mapping, args, backup_dir)
     _plan_settings(plan, args)
@@ -650,6 +720,22 @@ def print_plan(plan: Plan, args: argparse.Namespace) -> None:
         say(f"  retire drop-in {path}")
     for path in plan.old_envs:
         say(f"  retire env {path} (only if env-file-guard users exits 0)")
+    for note in plan.shadowed:
+        say(f"  shadowed, no effect, left as is: {note}")
+
+
+def shadowed_after_write(plan: Plan) -> str | None:
+    """Why the switch has no effect on some unit, or None when it took everywhere.
+
+    Re-reads the drop-ins as written: the env file in effect must be the new
+    one. Checked before any env file is retired or any unit restarted (#3094).
+    """
+    for unit_dir, want in plan.expect.items():
+        refs = model_refs(unit_dir)
+        if not refs or refs[-1][0] != want:
+            by = refs[-1][1].name if refs else "nothing"
+            return f"{unit_dir.name[: -len('.d')]}: the new model env is not in effect (decided by {by})"
+    return None
 
 
 def retire_old_envs(manifest: Manifest, old_envs: list[Path]) -> None:
@@ -695,6 +781,10 @@ def apply_plan(plan: Plan, args: argparse.Namespace, backup_dir: Path) -> int:
         return EXIT_FAIL
     if not daemon_reload():
         rollback(manifest, "daemon-reload failed")
+        return EXIT_FAIL
+    shadow = shadowed_after_write(plan)
+    if shadow:
+        rollback(manifest, shadow)
         return EXIT_FAIL
     retire_old_envs(manifest, plan.old_envs)
     check = run_guard("check")
