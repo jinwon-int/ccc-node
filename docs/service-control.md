@@ -162,6 +162,90 @@ Fail-closed rules the wrapper enforces itself (tested by `scripts/ccc-ro.test.sh
 `journalctl -u <unit>` and `systemctl show` need no sudo for an account in the
 `adm` group, so they are deliberately not wrapped.
 
+### Time-boxed approval window: `ccc-sudo-window` (#3070)
+
+With `NOPASSWD: ALL` replaced by the wrapper lines above, the agent account can
+restart allowlisted units and read allowlisted state, and nothing else. The
+occasional write, deploy or ad-hoc root task still has to happen somehow.
+`scripts/ccc-sudo-window.sh` opens a window for it: full sudo for **one
+configured account**, for **at most 60 minutes**, with a **recorded reason**.
+
+The point of the design is who may open it. **The agent session must not be
+able to.** A session that can open its own window has no boundary, so this tool
+is never listed in the agent account's sudoers. It is run by the operator, or
+by root on another admin host acting on the operator's direct instruction — a
+request from the agent session itself is not a reason to open one.
+
+Operator installation (a separate, reviewed host operation, like the wrappers):
+
+1. Install `scripts/ccc-sudo-window.sh` as `/usr/local/sbin/ccc-sudo-window`,
+   owned by `root:root`, mode `0700`. Do **not** add a sudoers line for it.
+2. Create `/etc/ccc-node/sudo-window.conf`, `root:root 0600`:
+
+   ```text
+   # the one account a window grants to (a plain name, no dots)
+   account ccc-agent
+   ```
+3. Create the window directory on tmpfs at every boot, e.g.
+   `/etc/tmpfiles.d/ccc-sudo-window.conf`:
+
+   ```text
+   d /run/ccc-sudo-window 0750 root root -
+   ```
+4. Include that directory from sudoers once, e.g. `/etc/sudoers.d/90-ccc-window`
+   (`root:root 0440`, checked with `visudo -cf` before it is installed):
+
+   ```text
+   @includedir /run/ccc-sudo-window
+   ```
+5. Run `visudo -c` and confirm the agent account's `sudo -n -l` is unchanged
+   while no window is open.
+
+Use:
+
+```text
+ccc-sudo-window open 30 "deploy the canary build"   # 1-60 minutes, reason required
+ccc-sudo-window status                               # open / closed, seconds left, reason
+ccc-sudo-window close                                # close now
+```
+
+What the tool enforces (tested by `scripts/ccc-sudo-window.test.sh`):
+
+- **The window cannot outlive a reboot.** The fragment lives only in the window
+  directory, and the tool refuses a directory that is not on tmpfs. A failed
+  timer therefore cannot leave a window open forever.
+- **The expiry is scheduled before the window exists.** `open` schedules a
+  transient timer (`ccc-sudo-window-close`) that runs `close expired`, and only
+  then writes the fragment. If the timer cannot be scheduled, or the fragment
+  fails `visudo -cf`, nothing is opened and the timer is cancelled.
+- **The fragment has no caller-controlled text.** It is exactly
+  `<account> ALL=(ALL) NOPASSWD: ALL`, with the account read from the root-owned
+  config. The reason is stored beside it in a dotted file, which sudoers
+  `@includedir` skips, and is refused if it is empty, longer than 360 bytes,
+  multi-line or contains control characters.
+- **One window at a time, no extension.** `open` is refused while a window is
+  open; close it and open a new one. A window that is past its expiry but still
+  present (the timer never fired) is reported as `stale` by `status` and
+  removed by the next `open` or `close`.
+- **Tampering is visible.** If the fragment is not exactly the expected line, is
+  a symlink, or its metadata is missing, `status` reports `unexpected` and
+  `open` is refused until `close` removes it.
+- The config and the window directory must be root-owned, real (not symlinks)
+  and not group/world writable; the account must exist, must not be root and
+  must be a plain name. Any violation makes every call fail.
+- `open`, `close` and expiry each log one line to the journal
+  (`ccc-sudo-window: open account=… minutes=… opener_uid=… reason=…`). Commands
+  run inside the window are in the journal as ordinary sudo lines.
+
+How the agent session uses it: when a task needs more than the wrappers allow,
+it stops and asks the operator for a window — minutes, reason, and the exact
+commands it will run — and runs only those commands once the window is open.
+
+What a window does not fix: while it is open the account has the same root
+exposure as before. The cap, the reason and the tmpfs directory shrink that
+exposure in time; they do not remove it. Work that keeps needing a window is a
+candidate for its own fixed wrapper.
+
 ### Token lock lifetime
 
 The token PID file under `~/.telegram-bot-locks/` also carries the kernel
@@ -271,6 +355,7 @@ wrapper does not change that boundary.
 
 ```bash
 bash scripts/ccc-service-control.test.sh
+bash scripts/ccc-sudo-window.test.sh
 bash scripts/ccc-broker-reconcile.test.sh
 bash scripts/validate-harness.sh
 ```
