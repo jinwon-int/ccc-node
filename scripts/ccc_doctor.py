@@ -463,6 +463,10 @@ BRIDGE_WEB_MCP_SERVERS: dict[str, frozenset[str]] = {
 # Fallback when the installed web-reader agent cannot be read: the servers
 # claude/agents/web-reader.md names in `tools:` (#2894).
 WEB_READER_DEFAULT_SERVERS: frozenset[str] = frozenset({"firecrawl", "searxng", "context7"})
+# Servers web-reader names only for a fallback read (#3106). They are opt-in per
+# node, and a node without them keeps reading through the servers above, so
+# their absence is never a finding.
+WEB_READER_OPTIONAL_SERVERS: frozenset[str] = frozenset({"fleet-browser"})
 
 
 def _environ_subset(entries: list[str]) -> dict[str, str]:
@@ -1793,13 +1797,14 @@ class Doctor:
         return None
 
     def _web_reader_servers(self) -> tuple[frozenset[str], str]:
-        """MCP server names the installed web-reader agent lists in ``tools:``."""
+        """Required MCP server names the installed web-reader agent lists in ``tools:``."""
         try:
             text = (self.claude_dir / "agents" / "web-reader.md").read_text(encoding="utf-8")
         except OSError:
             return WEB_READER_DEFAULT_SERVERS, "default"
         match = re.search(r"^tools:[ \t]*(.*)$", text, re.MULTILINE)
         names = set(re.findall(r"mcp__([A-Za-z0-9_-]+?)__", match.group(1))) if match else set()
+        names -= WEB_READER_OPTIONAL_SERVERS
         if not names:
             return WEB_READER_DEFAULT_SERVERS, "default"
         return frozenset(names), "web-reader"

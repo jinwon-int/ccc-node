@@ -27,6 +27,9 @@ PINNED_SERVER_TOOLS = [
     "browser_run_code_unsafe", "browser_select_option", "browser_snapshot",
     "browser_tabs", "browser_take_screenshot", "browser_type", "browser_wait_for",
 ]
+# Tools the fleet-mcp guard serves itself, in front of the Playwright server
+# (ccc-node #3106). Profile-free GET readers; captured 2026-12-10.
+GUARD_NATIVE_TOOLS = ["web_read_static", "web_read_rendered"]
 
 
 def _settings(**overrides: object) -> SimpleNamespace:
@@ -90,8 +93,13 @@ def test_every_pinned_server_tool_is_classified_exactly_once() -> None:
     allowed = _short(BROWSER_ALLOWED_TOOLS)
     denied = _short(BROWSER_DISALLOWED_TOOLS)
     assert not allowed & denied
-    unclassified = set(PINNED_SERVER_TOOLS) - allowed - denied
+    unclassified = set(PINNED_SERVER_TOOLS + GUARD_NATIVE_TOOLS) - allowed - denied
     assert not unclassified, f"classify new fleet-browser tools: {sorted(unclassified)}"
+
+
+def test_guard_native_readers_are_allowed() -> None:
+    assert set(GUARD_NATIVE_TOOLS) <= _short(BROWSER_ALLOWED_TOOLS)
+    assert not set(GUARD_NATIVE_TOOLS) & _short(BROWSER_DISALLOWED_TOOLS)
 
 
 def test_session_material_tools_are_denied() -> None:

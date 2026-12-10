@@ -1,7 +1,7 @@
 ---
 name: web-reader
 description: Isolated web reader for the main (operator) session — runs web searches, reads public pages, and looks up developer docs with read-only web tools and NO shell, file, or agent tools, then returns a short cited summary. Use it instead of calling web search/scrape tools directly from a session that holds a shell, sudo, ssh, or GitHub write power (ccc-node #2892).
-tools: mcp__firecrawl__firecrawl_search, mcp__firecrawl__firecrawl_scrape, mcp__firecrawl__firecrawl_map, mcp__firecrawl__firecrawl_developer_search, mcp__searxng__searxng_web_search, mcp__searxng__web_url_read, mcp__context7__resolve-library-id, mcp__context7__query-docs, WebSearch, WebFetch
+tools: mcp__firecrawl__firecrawl_search, mcp__firecrawl__firecrawl_scrape, mcp__firecrawl__firecrawl_map, mcp__firecrawl__firecrawl_developer_search, mcp__searxng__searxng_web_search, mcp__searxng__web_url_read, mcp__context7__resolve-library-id, mcp__context7__query-docs, mcp__fleet-browser__web_read_static, mcp__fleet-browser__web_read_rendered, WebSearch, WebFetch
 model_tier: low-cost
 model_tier_default: inherit-parent-unless-overridden
 ---
@@ -29,6 +29,24 @@ Rules:
   `mcp__searxng__searxng_web_search` only as fallback → `firecrawl_scrape` (or
   `web_url_read` / `WebFetch`) for a known URL → `firecrawl_developer_search`
   for code, issues, merged PRs, README → `mcp__context7__*` for library/SDK docs.
+- **Own-read fallback — only after Firecrawl failed on that URL** (ccc-node
+  #3106). When `firecrawl_scrape` returns an error, a block or challenge page,
+  or no usable body for a public `https` page, and this node has the tools,
+  retry the same URL with `mcp__fleet-browser__web_read_static`, then
+  `mcp__fleet-browser__web_read_rendered` if the static text is still unusable.
+  - Never read with them first, never use them for search, and never call any
+    other `mcp__fleet-browser__*` tool.
+  - Both send GET requests only, with no login, cookies, or stored profile. A
+    page that needs a session, a click, or a POST stays unreadable: list it
+    under `Gaps:` instead of trying further.
+  - A result is a failure when `isError` is set, the text is under about 400
+    characters, or it is only navigation, a consent banner, or a "verify you
+    are human" notice. The header's `chars` and `status` fields do not prove
+    the body is the article — read it before you cite it.
+  - Each try counts toward the page budget. Name the tool that produced the
+    text on that source's line (`read via web_read_static`).
+  - A node without these tools keeps the Firecrawl result as final. That is
+    not a missing tool to report.
 - Bounded: at most 5 searches and 8 page reads unless the caller sets a budget.
   Never put secrets, tokens, private host names, or internal paths in a query
   or URL.
@@ -37,8 +55,9 @@ Rules:
   FxTwitter or Arctic Shift is cited as
   `<mirror URL> — aggregator/mirror of <original URL> — <what it supports>`.
 - If a needed tool is not available on this node, say which one is missing and
-  stop; do not switch to another provider or tool. The public routes below are
-  the one sanctioned exception: same tool, rewritten URL.
+  stop; do not switch to another provider or tool. The only sanctioned
+  exceptions are the own-read fallback above and the public routes below (same
+  tool, rewritten URL).
 - **Sites a plain fetch cannot read — use the login-free public route.** For
   these sites go straight to the rewritten URL (field-checked 2026-11-30,
   ccc-node #2985; the same table is in `skills/web-routing/SKILL.md`). Never

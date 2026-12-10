@@ -1120,6 +1120,9 @@ done
 # web-reader isolation (#2892 A, #2985): its whole point is holding no shell,
 # file, or agent tool, so every entry on its `tools:` line must be a read-only
 # web tool. Allowlist, not denylist: a new built-in tool cannot slip in unseen.
+# The fleet browser server is listed by exact tool name (#3106): only its two
+# profile-free GET readers qualify; every other tool there drives the logged-in
+# browser, so a `mcp__fleet-browser__*` pattern must never be accepted.
 web_reader_tools_check() { # <file> — nonzero on any finding
   local f="$1" line t bad=0
   line="$(awk 'NR>1 && /^---/{exit} /^tools:/{sub(/^tools:[[:space:]]*/, ""); print; exit}' "$f")"
@@ -1129,6 +1132,7 @@ web_reader_tools_check() { # <file> — nonzero on any finding
     t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
     case "$t" in
       WebSearch|WebFetch|mcp__firecrawl__firecrawl_*|mcp__searxng__*|mcp__context7__*) ;;
+      mcp__fleet-browser__web_read_static|mcp__fleet-browser__web_read_rendered) ;;
       *) err "web-reader: non-web tool '$t' in $f (must stay shell/file/agent-free)"; bad=1 ;;
     esac
   done

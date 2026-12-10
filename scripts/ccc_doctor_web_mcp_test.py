@@ -218,6 +218,30 @@ class ClaudeWebMcpCheck(unittest.TestCase):
         self.assertEqual(row.klass, "정상")
         self.assertNotIn("context7", row.status)
 
+    def test_optional_fallback_server_is_never_required(self) -> None:
+        # #3106: fleet-browser is opt-in per node; web-reader names two of its
+        # tools only as a fallback read, so a node without it stays 정상.
+        agent = self.claude_dir / "agents" / "web-reader.md"
+        agent.write_text(
+            "---\nname: web-reader\ntools: mcp__firecrawl__firecrawl_scrape, "
+            "mcp__fleet-browser__web_read_static, mcp__fleet-browser__web_read_rendered, WebFetch\n---\n",
+            encoding="utf-8",
+        )
+        self.user_servers("firecrawl")
+        row = self.run_check()
+        self.assertEqual(row.klass, "정상")
+        self.assertNotIn("fleet-browser", row.status)
+
+    def test_optional_server_alone_falls_back_to_the_default_set(self) -> None:
+        agent = self.claude_dir / "agents" / "web-reader.md"
+        agent.write_text(
+            "---\nname: web-reader\ntools: mcp__fleet-browser__web_read_static\n---\n", encoding="utf-8"
+        )
+        self.user_servers("fleet-browser")
+        row = self.run_check()
+        self.assertEqual(row.klass, "경고")
+        self.assertIn("missing context7, firecrawl, searxng (needed by default", row.status)
+
     def test_missing_agent_falls_back_to_the_default_set(self) -> None:
         (self.claude_dir / "agents" / "web-reader.md").unlink()
         self.user_servers("firecrawl", "searxng")

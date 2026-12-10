@@ -42,7 +42,9 @@
   `수동필요`. Only fixed tokens and numbers from the file are printed.
 - **Claude web MCP** (`#3015`): on a `claude` provider node, the `claude web MCP` row checks
   that every MCP server the installed `web-reader` agent names in `tools:` (by default
-  `firecrawl`, `searxng`, `context7`) reaches Claude sessions. A server counts if it is
+  `firecrawl`, `searxng`, `context7`) reaches Claude sessions. `fleet-browser` is never
+  required: it is opt-in per node and `web-reader` uses it only as a fallback read
+  (`#3106`). A server counts if it is
   registered at user scope in `.claude.json` (`claude/mcp-setup.sh`) or injected by the
   bridge's curated web mode (`CCC_BRIDGE_WEB_MCP_MODE`, read in `Config.load` order:
   bridge process env, then `<PROJECT_ROOT>/.telegram_bot/.env`, then `bridge/.env`). If a
