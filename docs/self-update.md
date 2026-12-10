@@ -33,7 +33,17 @@ rather than composing the steps ad hoc.
    install into the running account's home: the bridge systemd unit reconcile
    and the `.git/hooks` guard install belong to the checkout owner and are
    skipped with a note unless
-   `CCC_SETUP_ALLOW_OWNER_MISMATCH_SHARED_SIDE_EFFECTS=1` (#2323)
+   `CCC_SETUP_ALLOW_OWNER_MISMATCH_SHARED_SIDE_EFFECTS=1` (#2323).
+   "The user bus env" is two variables, `XDG_RUNTIME_DIR=/run/user/<uid>` and
+   `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/<uid>/bus`, and they go on the
+   command itself (`sudo -u <owner> env XDG_RUNTIME_DIR=… DBUS_SESSION_BUS_ADDRESS=… <command>`):
+   sudo's `env_reset` drops values exported in the calling shell, and
+   `systemctl --user` then cannot reach the owner's bus. If `/run/user/<uid>`
+   does not exist, the owner has no user manager running;
+   `loginctl enable-linger <owner>` starts one at boot, and that is a node
+   configuration change that needs owner approval. Do not `chown -R` the
+   checkout to get past the guard — the guard exists because the owner, not
+   the caller, must run it
 3. `git fetch` + `merge --ff-only` (never rewrites local history; diverged →
    abort)
 4. if HEAD changed (or `run --force`): snapshot the managed Claude artifacts

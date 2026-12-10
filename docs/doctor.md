@@ -132,7 +132,14 @@ On a Codex node, doctor also diagnoses the **repo-shipped managed Codex skills**
 - A drifted managed skill or a user skill that name-collides with a managed one
   is `교정가능` (drift restore / rename), never a silent overwrite.
 - An unsafe `CODEX_HOME`/skill layout (not owner-only `0700`, or a symlink) is a
-  `수동필요` blocker with a fix action.
+  `수동필요` blocker with a fix action. The code is `unsafe_codex_home` (a
+  component of the `CODEX_HOME` path) or `unsafe_target` (a managed skill directory
+  or a directory inside it): the path is a symlink, is not owned by the account
+  running the doctor, or is not mode `0700`. Ownership is compared with the
+  invoking uid, so run the doctor as the `CODEX_HOME` owner before treating
+  the finding as real. Fix only the entry
+  that is flagged (delete a stray `__pycache__`, or `chmod 0700` that one
+  directory); never chmod or chown recursively, and never bypass the check.
 
 These findings are **independent of readiness**: dormant Claude-only harness
 assets (outputStyle/statusLine/hook/overlay drift) on a Codex node stay
@@ -349,6 +356,24 @@ Run the doctor as root to include `/root`. The doctor never edits another
 account's files. Remedy: back up the file and remove only its `hooks` key, or
 retire the lane per the node runbook. If the account is meant to run the
 harness too, record that on the node page.
+
+## Hooks that are registered but do not fire
+
+Three rows answer "the hook is in `settings.json`, works when run by hand, and
+still leaves no record":
+
+| Row | What it reads | `경고` means |
+|---|---|---|
+| `bridge settings chain` (#3061) | the **running** hande bridge's environment | its sessions start with `setting_sources=[]`, so no `settings.json` hook loads — execution profile other than `owner-operator`, `CCC_BRIDGE_CLAUDE_UNRESTRICTED`, or `CCC_BRIDGE_MEMORY_MODE=audience-scoped`. A deliberate setup is acknowledged with `state/doctor/bridge-settings-chain.ack` |
+| `hook liveness` (#3061) | attended prompts in the last 24 h against skill-router records | prompts arrived but the input hook left no trace. Below a handful of prompts the window is not judged |
+| `skill-usage telemetry` (#1675) | the skill-usage ledger | a recording path is failing (degraded entries), or the hook is wired but the ledger has not grown for 14 days — look before its zeros are used as "unused" evidence |
+
+When `bridge settings chain` is `정상` and a hook is still silent, do two things
+before editing `settings.json`: count the records per event type over the whole
+log (a type with zero records ever was never wired; a type that stopped has a
+date to correlate), and identify the process that actually launched the
+session — the doctor reads the running bridge only, so a session started by
+another launcher is outside these rows.
 
 ## Push spool dwell
 
