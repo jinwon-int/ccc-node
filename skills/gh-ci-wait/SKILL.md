@@ -118,6 +118,31 @@ do not work around it.
   work remains afterward, use `$bridge-yield-continue` to register the next
   bundle before ending the wake turn.
 
+## If a wait does not fire
+
+A `wait_id` proves the wait was **stored**, not that a monitor is polling it.
+The CLI never asks the bridge: with `CCC_EXTERNAL_WAIT_ENABLED=0` the monitor
+is not started, registration still prints `{"ok": true, ...}`, and nothing
+ever fires.
+
+When the checks are visibly terminal and no wake came:
+
+1. Read the wait's `next_poll_epoch` in the registry file (`waits.json`; `list`
+   does not print it) twice, more than one poll interval apart — polls back off
+   to 5 minutes. If the value moved, the monitor is polling. One read proves
+   nothing. (A local-task or notify-only wait keeps its deadline in that field
+   and never moves; this test is for PR, merge-queue and Actions-run waits.)
+2. If it did not move, look in the bridge log for `External-wait monitor
+   disabled` before blaming GitHub. Read the registry file only — never edit it
+   (see the `ack` note below).
+3. Re-read the live state and act on it yourself. If you register a
+   replacement wait from another conversation or route, `cancel` the original
+   first: two live waits on one head would both continue the work.
+
+Source: `grep -n 'CCC_EXTERNAL_WAIT_ENABLED' bridge/core/bot_lifecycle.py
+bridge/core/matrix/bot.py` (the flag is read where the monitor starts, not in
+`external_wait_cli.py`) and `grep -n 'next_poll_epoch' bridge/core/external_wait.py`.
+
 ## If registration fails (rc != 0)
 
 Never claim auto-resume anyway. Either:
@@ -128,8 +153,12 @@ Never claim auto-resume anyway. Either:
    # ci-watch.sh ships with the gh-pr-flow skill; <skills-dir> is the directory
    # this skill was installed into (the runtime's skills root).
    bash "<skills-dir>/gh-pr-flow/ci-watch.sh" --repo <owner/repo> --pr <n> --head <exact-head-sha>
-   # 0 green · 10 failed (names the checks) · 11 merged · 12 closed · 13 head moved · 20 timeout
+   # 0 green · 10 failed (names the checks) · 11 merged · 12 closed · 13 head moved · 20 timeout · 3 gh/API error
    ```
+
+   `20` (timeout) and `3` (gh/API error) are not a verdict on the checks:
+   re-read the PR's live state once, then register a wait again or re-run the
+   watcher. Never treat either as red or as green.
 
    Two ad-hoc loops on 2026-10-02 never reported "green": their exit test
    grepped `'"pending":0,"bad":0,"total":N'` in `gh --jq` output, but gh
@@ -200,8 +229,8 @@ continuation never ran. Each entry carries a `skip_reason`. Branch on it:
   summary is hidden automatically; no ack needed.
 
 Before acting on any of these entries, remember they are **inherited claims**
-written before the session boundary — see `handoff-premise-freshness-verification`
-for the write-time vs merge-time check.
+written before the session boundary: check each one against the live state
+(PR, run, branch) as it is now, not as it was when the entry was written.
 
 **Verification:** the next SessionStart should not re-surface the same promises.
 If one does, check whether its `skip_reason` changed or the registry entry
