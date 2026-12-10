@@ -211,6 +211,24 @@ class SwitchTestBase(unittest.TestCase):
             (d / "sessions.json").write_text(json.dumps(sessions, indent=2) + "\n")
             (d / "sessions.json").chmod(0o600)
 
+    def _running(self, unit: str, pid: int, busy: bool = False) -> None:
+        channel = unit.split("-")[1]
+        data = self.data_dirs[channel]
+        self.fixture.setdefault("active", []).append(unit)
+        self.fixture.setdefault("pids", {})[unit] = pid
+        self.fixture.setdefault("environment", {})[unit] = f"BOT_DATA_DIR={data}"
+        d = self.proc / str(pid)
+        d.mkdir(parents=True)
+        (d / "stat").write_text(f"{pid} (python3) S 1 " + "0 " * 20 + "\n")
+        (d / "environ").write_bytes(f"ANTHROPIC_MODEL={OLD_MODEL}\0".encode())
+        stamp = datetime.now(timezone.utc).isoformat()
+        (data / "health.json").write_text(json.dumps({
+            "updated_at": stamp,
+            "process": {"pid": pid},
+            "workload": {"active_requests": 1 if busy else 0},
+            "requests": {"delegated_tasks_active": 0},
+        }))
+
     def _write_fixture(self) -> None:
         self.fixture_path.write_text(json.dumps(self.fixture), encoding="utf-8")
 
@@ -412,25 +430,145 @@ class SwitchTests(SwitchTestBase):
         self.assertFalse(self.backups.exists())
 
 
-class RestartTests(SwitchTestBase):
-    def _running(self, unit: str, pid: int, busy: bool = False) -> None:
-        channel = unit.split("-")[1]
-        data = self.data_dirs[channel]
-        self.fixture.setdefault("active", []).append(unit)
-        self.fixture.setdefault("pids", {})[unit] = pid
-        self.fixture.setdefault("environment", {})[unit] = f"BOT_DATA_DIR={data}"
-        d = self.proc / str(pid)
-        d.mkdir(parents=True)
-        (d / "stat").write_text(f"{pid} (python3) S 1 " + "0 " * 20 + "\n")
-        (d / "environ").write_bytes(f"ANTHROPIC_MODEL={OLD_MODEL}\0".encode())
-        stamp = datetime.now(timezone.utc).isoformat()
-        (data / "health.json").write_text(json.dumps({
-            "updated_at": stamp,
-            "process": {"pid": pid},
-            "workload": {"active_requests": 1 if busy else 0},
-            "requests": {"delegated_tasks_active": 0},
-        }))
+class EffectiveDropInTests(SwitchTestBase):
+    """#3094: the drop-in that decides the model is the one that is switched.
 
+    systemd reads drop-ins in file-name order and a later EnvironmentFile wins.
+    Hand-rolled switches before this tool wrote main drop-ins with more than 14
+    leading "z"; on 2026-12-10 the tool could not plan on a node with a 28-z
+    drop-in, and on a node with a 14-z (stale) and a 30-z (effective) drop-in
+    it planned to rewrite the stale one, which would have changed nothing.
+    """
+
+    HANDE = "ccc-hande-bridge.service"
+
+    def _hande_dir(self) -> Path:
+        return self.sysd / f"{self.HANDE}.d"
+
+    def _model_env(self, name: str, model: str = OLD_MODEL, where: Path | None = None) -> Path:
+        path = (where or self.envd) / name
+        path.write_text(f"CCC_AGENT_PROVIDER=claude\nANTHROPIC_MODEL={model}\n", encoding="utf-8")
+        path.chmod(0o600)
+        return path
+
+    def test_main_dropin_with_a_longer_z_prefix_is_found_and_keeps_its_prefix(self) -> None:
+        long_main = "z" * 28 + "-main-"
+        self.hd_drop.rename(self._hande_dir() / f"{long_main}old-high.conf")
+        proc = self._run()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(sorted(p.name for p in self._hande_dir().iterdir()),
+                         ["provider.conf", f"{long_main}new-high.conf"])
+        text = (self._hande_dir() / f"{long_main}new-high.conf").read_text()
+        self.assertIn(f"EnvironmentFile={self.envd / 'matrix-new-high.env'}\n", text)
+        # The 14-z units on the same node are switched as before.
+        self.assertTrue((self.sysd / "ccc-matrix-bridge.service.d" / f"{MAIN}new-high.conf").exists())
+
+    def test_the_effective_dropin_is_switched_and_the_shadowed_one_reported(self) -> None:
+        stale_env = self._model_env("matrix-stale-high.env", "claude-stale-0")
+        stale = self._hande_dir() / f"{MAIN}stale-high.conf"          # 14 z: read first, no effect
+        stale.write_text(f"[Service]\nEnvironmentFile={stale_env}\nUnsetEnvironment=KEEP_ME\n")
+        long_main = "z" * 30 + "-main-"
+        effective = self._hande_dir() / f"{long_main}old-high.conf"   # 30 z: read last, decides
+        self.hd_drop.rename(effective)
+        self._running(self.HANDE, 300)
+        stale_before, env_before = stale.read_bytes(), stale_env.read_bytes()
+        proc = self._run("--restart", "--verify-timeout", "5")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue((self._hande_dir() / f"{long_main}new-high.conf").exists())
+        self.assertFalse(effective.exists())
+        self.assertEqual(stale.read_bytes(), stale_before, "the shadowed drop-in is left as it is")
+        self.assertEqual(stale_env.read_bytes(), env_before)
+        self.assertIn(f"shadowed, no effect, left as is: {self.HANDE}: {stale} -> {stale_env}", proc.stdout)
+        self.assertIn(f"{self.HANDE}: ANTHROPIC_MODEL={NEW_MODEL}", proc.stdout)
+        pid = json.loads(self.state.read_text())["pids"][self.HANDE]
+        self.assertIn(NEW_MODEL.encode(), (self.proc / str(pid) / "environ").read_bytes())
+
+    def test_an_earlier_layer_env_that_sets_the_model_is_reported_not_changed(self) -> None:
+        outside = self.tmp / "family"
+        outside.mkdir()
+        parity_env = self._model_env("main-model-parity.env", where=outside)
+        parity = self._hande_dir() / "zzzzzz-telegram-model-parity.conf"
+        parity.write_text(f"[Service]\nEnvironmentFile={parity_env}\n")
+        before = (parity.read_bytes(), parity_env.read_bytes())
+        proc = self._run()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual((parity.read_bytes(), parity_env.read_bytes()), before)
+        self.assertIn(f"shadowed, no effect, left as is: {self.HANDE}: {parity} -> {parity_env}", proc.stdout)
+        self.assertTrue((self._hande_dir() / f"{MAIN}new-high.conf").exists())
+
+    def test_model_decided_by_a_non_main_dropin_is_refused(self) -> None:
+        late_env = self._model_env("matrix-late.env")
+        late = self._hande_dir() / ("z" * 40 + "-hande.conf")   # read after the main drop-in
+        late.write_text(f"[Service]\nEnvironmentFile={late_env}\n")
+        before = self._snapshot()
+        proc = self._run()
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("cannot plan", proc.stdout)
+        self.assertIn("is not a main drop-in", proc.stdout)
+        self.assertIn(late.name, proc.stdout)
+        self.assertEqual(self._snapshot(), before, "nothing is changed on any unit")
+        self.assertFalse(self.backups.exists())
+
+    def test_effective_env_outside_the_env_dir_is_refused(self) -> None:
+        outside = self.tmp / "elsewhere"
+        outside.mkdir()
+        env = self._model_env("matrix-far.env", where=outside)
+        later = self._hande_dir() / ("z" * 20 + "-main-far.conf")
+        later.write_text(f"[Service]\nEnvironmentFile={env}\n")
+        before = self._snapshot()
+        proc = self._run()
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("is outside", proc.stdout)
+        self.assertEqual(self._snapshot(), before)
+
+    def test_a_slug_that_would_sort_before_a_shadowed_dropin_is_refused(self) -> None:
+        shadow_env = self._model_env("matrix-mmm-high.env", "claude-stale-0")
+        shadow = self._hande_dir() / f"{MAIN}mmm-high.conf"      # m < o: read before old-high
+        shadow.write_text(f"[Service]\nEnvironmentFile={shadow_env}\n")
+        before = self._snapshot()
+        proc = self._run("--slug", "aaa-high")                    # a < m: would be read first
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("would be read before", proc.stdout)
+        self.assertEqual(self._snapshot(), before)
+        ok = self._run()                                           # n > m: still read last
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertTrue((self._hande_dir() / f"{MAIN}new-high.conf").exists())
+
+    def test_an_empty_environmentfile_assignment_resets_earlier_ones(self) -> None:
+        # Its own channel name: two env files may not both become matrix-<slug>.env.
+        reset_env = self._model_env("hande-reset-high.env")
+        later = self._hande_dir() / ("z" * 16 + "-main-reset-high.conf")
+        later.write_text(f"[Service]\nEnvironmentFile=\nEnvironmentFile={reset_env}\n")
+        proc = self._run("--dry-run")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(f"{self.HANDE}: {later.name} -> {'z' * 16}-main-new-high.conf", proc.stdout)
+        self.assertNotIn(f"shadowed, no effect, left as is: {self.HANDE}", proc.stdout)
+
+    def test_a_unit_without_any_model_env_is_skipped_with_a_warning(self) -> None:
+        self.hd_drop.write_text("[Service]\nEnvironment=CCC_X=1\n")
+        proc = self._run("--dry-run")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("no EnvironmentFile sets ANTHROPIC_MODEL; skipped", proc.stdout + proc.stderr)
+        self.assertNotIn(self.HANDE, proc.stdout.split("units: ", 1)[1].splitlines()[0])
+
+    def test_post_write_check_names_the_file_that_decides(self) -> None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("main_model_switch", SCRIPT)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        want = self.envd / "matrix-new-high.env"
+        plan = mod.Plan(expect={self._hande_dir(): want})
+        self.assertEqual(
+            mod.shadowed_after_write(plan),
+            f"{self.HANDE}: the new model env is not in effect (decided by {self.hd_drop.name})",
+        )
+        plan.expect[self._hande_dir()] = self.mx_env
+        self.assertIsNone(mod.shadowed_after_write(plan))
+
+
+class RestartTests(SwitchTestBase):
     def test_restart_waits_idle_and_verifies_environ(self) -> None:
         self._running("ccc-matrix-bridge.service", 200)
         self._running("ccc-hande-bridge.service", 300)

@@ -271,14 +271,38 @@ that retires env files should do the same rather than re-implementing the scan.
 
 Switch the bridges' main Claude model with `scripts/main-model-switch.py`
 (#2557), not with a node-local `apply.sh`. It finds every
-`ccc-*-bridge.service.d/` holding a `zzzzzzzzzzzzzz-main-*.conf` drop-in, so a
-hande unit whose drop-in is the copy of the Matrix one is switched together
-with Matrix. For each env file in `/root/.config/ccc-main/` that such a drop-in
+`ccc-*-bridge.service.d/` holding a main drop-in — `z…-main-*.conf` with any
+number of leading `z` — so a hande unit whose drop-in is the copy of the Matrix
+one is switched together with Matrix. For the env file in
+`/root/.config/ccc-main/` that the unit's **effective** main drop-in
 references, it writes `<channel>-<slug>.env` with only `ANTHROPIC_MODEL`,
 `CLAUDE_CODE_EFFORT_LEVEL` and `CCC_MODEL_LABEL` changed (0600). It then rewrites
-**every** main drop-in that pointed at the old file to
-`zzzzzzzzzzzzzz-main-<slug>.conf`. Other drop-ins (`provider.conf`,
-`*-model-parity.conf`, ...) are left alone. The script also updates `"model"` in
+**every** effective main drop-in that pointed at the old file to
+`<same z prefix>-main-<slug>.conf`. Other drop-ins (`provider.conf`,
+`*-model-parity.conf`, ...) are left alone.
+
+**Which drop-in is "effective" (#3094).** systemd reads a unit's drop-ins in
+file-name order and a later `EnvironmentFile` overrides an earlier one, so the
+last env file that sets `ANTHROPIC_MODEL` decides the model. Switches done by
+hand before this tool wrote drop-ins with a longer `z` run each time, and some
+nodes still carry two main drop-ins: an old one that is read first and has no
+effect, and the one that decides. The tool switches the one that decides and
+keeps its `z` prefix. In the plan, every earlier file that also sets the model
+is listed as `shadowed, no effect, left as is: <unit>: <drop-in> -> <env file>`
+— it is never changed or removed, because it may carry other settings
+(`UnsetEnvironment=`, keys only it sets). The tool refuses, with exit 2 and
+nothing changed, when
+
+- the model in effect does not come from a main drop-in (a later, differently
+  named drop-in sets it) — a switched main drop-in would have no effect;
+- the effective env file is outside `/root/.config/ccc-main/`;
+- the new file name would sort *before* a shadowed drop-in of the same unit
+  (`--slug` decides the name): pick another slug or remove that drop-in first.
+
+After `daemon-reload` it re-reads the drop-ins and requires the new env file to
+be the one in effect; if not, everything is rolled back (exit 1) before any
+env file is retired or any unit restarted. Only `/etc/systemd/system` is read:
+a drop-in under `/run` or `/usr/lib` is not seen. The script also updates `"model"` in
 `~/.claude/settings.json` / `settings.local.json` when the key is there. In
 `~/.telegram_bot`, `~/.ccc-matrix` and `~/.ccc-hande` `sessions.json` it updates
 the per-chat `model` (and `effort`, if the chat pinned one) of claude-provider
