@@ -759,10 +759,10 @@ ok "forced first deployment commits marker after successful preflight" \
   '[ "$rc" = 0 ] && [ "$(wc -l < "$SETUP_MARKER")" -eq "$((marker_setup_count + 1))" ] && [ "$(cat "$STATE/self-update.installed-sha")" = "$(git -C "$REPO" rev-parse HEAD)" ]'
 
 # --- #3015: full settings load for every allowlisted bridge unit -------------
-# The stdlib preflight above reads two timeout settings. A .env line the
-# bridge's own validators reject (2026-12-10: a web-MCP mode line without its
-# key) passed it and crash-looped the frontend after the restart. The updater
-# now asks bridge/settings_load_check.py per allowlisted ccc-*-bridge unit and
+# The stdlib preflight above checks the rules written into it (timeout order,
+# web-MCP pairing since #3110). A .env line that only the bridge's own
+# validators reject passes it and would crash-loop the frontend after the
+# restart. The updater also asks bridge/settings_load_check.py per allowlisted ccc-*-bridge unit and
 # stops before the restart when the settings are rejected. The checker itself
 # is covered by bridge/tests/test_settings_load_check.py; here a stand-in
 # checker isolates the updater's handling of each outcome.

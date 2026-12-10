@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Body-free "would this bridge unit start?" settings check (ccc-node#3015).
 
-``runtime_config_check.py`` is standard-library-only and reads two timeout
-settings. The bridge itself validates far more when it starts
-(``Config.load`` -> pydantic validators), so a ``.env`` line that those
-validators reject passed the self-update preflight and then crash-looped the
-frontend on the next restart (2026-12-10: ``CCC_BRIDGE_WEB_MCP_MODE`` without
-its key, three nodes, ~1,100 restarts each).
+``runtime_config_check.py`` is standard-library-only and checks the rules
+written into it (timeout order, web-MCP pairing since #3110). The bridge itself
+validates every setting when it starts (``Config.load`` -> pydantic
+validators), so a ``.env`` line that only those validators reject passes the
+standard-library preflight and then crash-loops the frontend on the next
+restart. The incident that prompted both checks (2026-12-10:
+``CCC_BRIDGE_WEB_MCP_MODE`` without its key, three nodes, ~1,100 restarts
+each) is now caught by either; this one covers the rules nobody has copied.
 
 This module runs the same ``Config.load`` the entry point runs, with the
 environment the unit would get from systemd (``Environment=`` plus
