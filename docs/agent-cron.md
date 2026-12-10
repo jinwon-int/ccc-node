@@ -7,7 +7,9 @@
 - `scripts/agent-cron.sh add <task-id> --schedule EXPR --prompt TEXT [flags] [--json]` —
   create a task (validated, atomic write; no execution). See `--help` for flags
   (timezone, notify, allowed-tools, `--success-exit-codes 0,1`, payload `--argv/--cwd/--model/--timeout-sec`,
-  `--not-before`, `--max-runs`, `--keep-after-run`, `--disabled`, ...).
+  `--not-before`, `--max-runs`, `--keep-after-run`, `--disabled`, ...;
+  `--deadline`, `--tracking-issue`, `--on-end` — see
+  [Deadlines and the end report](#deadlines-and-the-end-report-3102)).
 - `scripts/agent-cron.sh edit <task-id> [same flags as add] [--json]` — set-only
   partial update (schedule/timezone re-validated; payload flags merge, `--argv`
   replaces the whole argv). No clear semantics — unset by remove+add.
@@ -18,7 +20,7 @@
 - `scripts/agent-cron.sh status [--at ISO8601] [--json]` — read-only operator rollup for task health, retry wait/exhaustion, lock state, and last run state.
 - `scripts/agent-cron.sh run <task-id> --dry-run` — execution-plan preview only.
 - `scripts/agent-cron.sh scheduler --dry-run` — one scheduler tick preview.
-- `scripts/agent-cron.sh scheduler --execute` — explicit one-shot execution path for an already-approved scheduler unit.
+- `scripts/agent-cron.sh scheduler --execute` — explicit one-shot execution path for an already-approved scheduler unit. Each tick also ends the tasks whose `deadline` has passed.
 
 If headless work completes but its run-state commit fails, agent-cron reports
 `status=persist-failed` and converts that run's lock into a non-expiring
@@ -421,9 +423,186 @@ scripts/agent-cron.sh edit fleet-watch-15m --lock-timeout-sec 1800 --json
 scripts/agent-cron.sh edit a2a-broker-worker-watch --lock-timeout-sec 600 --json
 ```
 
+## Deadlines and the end report (#3102)
+
+A watch that is meant to stop on a given day used to end however its own
+script chose to. One such script, with a 2026-12-08 deadline, removed its own
+schedule on time but never wrote the end report it had promised on its
+tracking issue; on 2026-12-10 `timed_test_deadline_scan.py` reported the issue
+as past its deadline with no verdict. A task can now declare the end, and
+agent-cron carries it out.
+
+| Field | Flag | Meaning |
+|---|---|---|
+| `deadline` | `--deadline` | The instant after which the task never runs again. `YYYY-MM-DDTHH:MM[:SS]` followed by `Z` or an explicit `±HH:MM` offset, for example `2026-12-08T23:59:00+09:00`. A timestamp without an offset is rejected: `notBefore` reads one as UTC, and a deadline written in local time would then end nine hours off. Stored as written. |
+| `trackingIssue` | `--tracking-issue` | `owner/repo#N`, the issue that gets the end report. Quote it in a shell (`#`). |
+| `onEnd` | `--on-end` | `report` — disable the task and post the end report; `none` — only disable it. Absent is `none`. |
+
+Validation is fail-closed, on `add`/`edit` and on every load of the store:
+
+- `onEnd: report` requires both `deadline` and `trackingIssue`;
+- a task that names a `trackingIssue` must state `onEnd` — naming an issue and
+  forgetting to ask for the report would end the task in silence, which is the
+  incident above;
+- `add` rejects a deadline that is already over (it would end the task on the
+  next tick and report a task that never ran). `edit` accepts one: setting the
+  deadline to now is how to end a task early, with its report.
+
+```bash
+scripts/agent-cron.sh add mail-watch --schedule "every 30m" \
+  --prompt "watch for the reply" --argv /path/to/check.sh \
+  --deadline 2026-12-08T23:59:00+09:00 \
+  --tracking-issue "example-org/example-repo#12" --on-end report
+```
+
+### What happens at the deadline
+
+From the first moment `at > deadline` the task is not run — by a scheduler tick
+or by a manual `run`, which answers `status: deadline-passed`. `due`, `status`
+and `scheduler --dry-run` show that status too; a tick exactly at the deadline
+still runs.
+
+The first `scheduler --execute` tick past the deadline then ends the task,
+before it runs anything:
+
+1. it sets `enabled: false` and stamps `endedAt` with the tick's time;
+2. for `onEnd: report` it posts one comment on the tracking issue and stamps
+   `endReportedAt`.
+
+Which tasks are ended:
+
+- every task that is still **enabled** — whatever its `onEnd`;
+- a task with `onEnd: report` that is **already disabled** and has no
+  `endedAt` yet — disabled by hand, by `maxRuns`, or as a finished one-shot.
+  Once the deadline passes the tracking issue always gets its end report; a
+  watch that stops early by `maxRuns` is the common case. Nothing is posted
+  before the deadline. For such a task `endedAt` (실제 종료 in the report) is
+  the tick that noticed it, not the moment it stopped running — the report's
+  마지막 실행 line says when it really last ran. `endedAt` is stamped once, so
+  this cannot repeat;
+- a disabled task with `onEnd: none` (or no `onEnd`) is left untouched: there
+  is nothing to stamp and nothing to post.
+
+`scheduler --dry-run` lists exactly what the next tick would do, from the same
+decision the tick uses: `deadlineEnd.wouldEnd`, `wouldReport` (a posting
+attempt is due) and `deferred`.
+
+A task that was **removed** from the store cannot report — the report is built
+from the stored task. Leave a task with `onEnd: report` in the store until its
+`endReportedAt` is set. agent-cron never removes a task by itself: a one-shot
+(`at …`) is only disabled by its successful run, so it is still there at the
+deadline and is reported like any other; `--keep-after-run` merely keeps it
+enabled and is not needed for the report.
+
+If a run of the task is still in flight (its run lock is held by a live
+process), the end waits for it so the report counts that run — but no longer
+than the run can last (`timeoutSec` plus the 60 s runner grace). A dead holder,
+a stale or quarantined lock never delays the end.
+
+Manual `run` never ends a task; only the tick does. The tick's result carries
+`deadlineEnd` (`ended`, `deferred`, `reports`).
+
+Changing the deadline with `edit --deadline <other value>` starts a new window:
+`endedAt`, `endReportedAt` and `endReportAttempts` are cleared. `edit` does not
+enable the task — enable it if it should run again. Either way an
+`onEnd: report` task reports again when the new deadline passes; set
+`--on-end none` if it should not.
+
+### The end-report comment
+
+Posted with `gh issue comment <N> --repo <owner/repo> --body-file -` (the body
+goes through stdin, never the command line). `gh` is found on `PATH`;
+`CCC_AGENT_CRON_GH_BIN` overrides it. It runs as the scheduler's account with
+whatever GitHub login that account has.
+
+```markdown
+## 감시 종료 보고 — mail-watch (실제 종료 2026-12-09 00:00 KST)
+
+- 선언 기한: 2026-12-08 23:59 KST
+- 실제 종료: 2026-12-09 00:00 KST
+- 실행 횟수: 672회
+- 성공 / 실패: 19회 / 1회 (보관된 최근 20회 기준)
+- 마지막 실행: 2026-12-08 23:30 KST
+
+agent-cron이 기한이 지난 작업을 비활성화하고 남긴 자동 보고입니다. 작업 지시문 · 명령 · 실행 출력은 싣지 않습니다.
+
+<!-- agent-cron:end-report task=mail-watch origin=3f9c1a7b2d4e deadline=2026-12-08T14:59:00Z -->
+```
+
+- The first line is a heading containing `종료 보고`. That is what
+  `timed_test_deadline_scan.py` reads as the verdict of a booked deadline, so
+  the issue stops being reported as expired. Times are KST (a fixed +09:00, so
+  nodes without a time zone database can write it too).
+- 실제 종료 is `endedAt`, the tick that ended the task — also when the comment
+  itself gets through only on a later attempt.
+- 실행 횟수 is `runCount`. A task with a `deadline` counts every run even
+  without `maxRuns` (capped at the schema maximum of 100000); the success and
+  failure counts come from `runHistory`, which keeps only the newest
+  `maxRunHistory` entries, and the line says so when it is fewer than all runs.
+  A run is a success when its recorded status is `success`.
+- **Deliberately absent:** the prompt, the payload `argv` and `cwd`, the
+  schedule, anything a run printed, and the **node name** — the tracking issue
+  may be in a public repository. Numbers, ids and timestamps only. The body is
+  also refused, not sent, when the canonical redactor is unavailable or
+  recognises a credential in it.
+- The last line is a hidden marker: task id, `origin`, deadline. `origin` is
+  the first 12 hex characters of the SHA-256 of the node identity (`CCC_NODE`,
+  or the host name when that is unset). It only keeps two nodes that run a
+  task with the same id and deadline against the same issue from taking each
+  other's report for their own; the name itself is not written.
+- Before posting, the issue's comments are read
+  (`gh api --paginate repos/<owner/repo>/issues/<N>/comments`); if the marker
+  is already there, nothing is posted and the report is recorded as done.
+
+### Failure, retry and the alarm
+
+A failed post leaves the task disabled and the report pending
+(`endedAt` set, no `endReportedAt`). It is retried on later ticks, bounded:
+
+- at most **8 attempts** (`endReportAttempts`). Attempt *n* is made no earlier
+  than `5 × (2^(n-1) − 1)` minutes after `endedAt` — at once, then 5, 15, 35,
+  75, 155, 315 and 635 minutes later, so the last one about 10.5 hours after
+  the end. One attempt per tick; after a long outage the overdue ones follow on
+  consecutive ticks.
+- The attempt is counted in the store **before** anything is sent, and
+  `endReportedAt` is written only after the comment is known to be on the
+  issue. A crash, a kill or a store that cannot be written therefore costs an
+  attempt, never an unbounded series of comments. A post that did arrive
+  although `gh` reported a failure (a timeout, or a crash before the stamp) is
+  found by its marker on the next attempt and recorded without posting again.
+- The failure is visible through the existing failure-alarm spool
+  (`AgentCronFailureAlarm`, owner recipient, regardless of the task's
+  `notify`): one `action` alarm when the **3rd** attempt fails
+  (`end-report=failed`), one when the last attempt fails
+  (`end-report=gave-up`), and an `info` "cleared" notice when a later attempt
+  succeeds (`end-report=recovered`). The alarm names the task, the issue, the
+  attempt and a bounded error class (`gh-missing`, `gh-timeout`, `gh-failed`,
+  `redaction-unavailable`, `body-blocked`, `invalid-task`, `error`); `gh`'s stderr goes
+  through the owner redaction. Each attempt is also in the tick's
+  `deadlineEnd.reports`.
+- After giving up nothing more is tried. Post the report by hand, or re-arm it:
+  `agent-cron.sh enable <task-id>` — the next tick ends the task again (it is
+  still past its deadline, so it does not run), keeps the original `endedAt`,
+  and makes attempts 4–8 again on consecutive ticks.
+- `gh` gets 30 seconds per call; two overlapping ticks cannot both post (a
+  non-blocking `locks/deadline-end.flock`; the second tick reports
+  `deadlineEnd.state: busy` and leaves it to the next one).
+- The comment and the alarm are registered as external effects
+  `agent_cron.end_report` and `agent_cron.end_report_alarm` in
+  `architecture/side-effect-contract-v1.json` (`docs/side-effect-contract.md`).
+
+`list` shows a `## Deadlines` table (deadline, tracking issue, on end, ended at,
+end report: `posted`, `pending`, `gave-up` or `not-requested`). `list --json`
+and `due --json` carry the fields; `status --json` carries `deadline` and the
+`end` state.
+
+A store that contains these fields cannot be read by a build from before
+#3102 (the task schema rejects unknown fields): remove the fields before
+rolling a node back.
+
 ## Safety boundaries
 
-Read-only/status modes never acquire locks, execute prompts, write bridge spools, install timers, edit crontab/systemd, send Telegram, call providers, or touch remotes. Execution mode may write task history and owner-only redacted spool entries, but still does not install timers or call Telegram/provider APIs directly. `add`/`remove`/`enable`/`disable` mutate only the validated task store via the same atomic private write path.
+Read-only/status modes never acquire locks, execute prompts, write bridge spools, install timers, edit crontab/systemd, send Telegram, call providers, or touch remotes. Execution mode may write task history and owner-only redacted spool entries, but still does not install timers or call Telegram/provider APIs directly. The one exception is opt-in per task: `scheduler --execute` posts the `onEnd: report` end-report comment through `gh` once a task's deadline has passed ([Deadlines and the end report](#deadlines-and-the-end-report-3102)). `add`/`remove`/`enable`/`disable` mutate only the validated task store via the same atomic private write path.
 
 ### Edits during a tick, and per-task lock errors (#2741)
 
@@ -436,7 +615,7 @@ therefore re-reads its task from the store **after taking the task's run lock**
   occurrence (for example by a manual `run` while the tick was busy) — the run
   does not start, the lock is released, nothing is recorded. The result carries
   `staleDefinition: true` and `status` `disabled`, `run-limit-reached`,
-  `removed` or `not-due`;
+  `deadline-passed`, `removed` or `not-due`;
 - still due — it runs with the fresh definition, and its `runCount`/`runHistory`
   continue from the stored values, so a concurrent manual run is not overwritten;
 - the store cannot be read at that point — `status: store-error`, the lock is
@@ -508,8 +687,9 @@ outcome rather than something to wait out.
 
 - `schemas/agent-cron-task-store.schema.json` is the structural source of truth.
 - `scripts/agent_cron_schema.py` applies the schema fail-closed without an optional
-  system Python dependency; duplicate task IDs are the only store-level semantic
-  rule layered on top.
+  system Python dependency; duplicate task IDs, the payload-kind rules and the
+  deadline / tracking-issue parse (#3102) are the store-level semantic rules
+  layered on top.
 - `scripts/agent_cron_model.py` owns pure task lookup and prompt-free list projections.
 - `scripts/agent_cron_repository.py` owns validated load and private atomic writes.
 - `scripts/agent_cron_lib.py` owns pure schedule and retry calculations.

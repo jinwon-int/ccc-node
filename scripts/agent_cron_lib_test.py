@@ -722,5 +722,50 @@ class FmtDtTest(unittest.TestCase):
         self.assertEqual(lib.fmt_dt(_dt(2026, 6, 28, 10, 30)), '2026-06-28T10:30:00Z')
 
 
+class ParseDeadlineTest(unittest.TestCase):
+    """#3102: a deadline is an absolute instant — unlike parse_dt, no offset is no deadline."""
+
+    def test_unset(self):
+        self.assertIsNone(lib.parse_deadline(None))
+
+    def test_offset_and_z_become_utc_and_keep_seconds(self):
+        self.assertEqual(lib.parse_deadline('2026-12-08T23:59:00+09:00'), _dt(2026, 12, 8, 14, 59))
+        self.assertEqual(lib.parse_deadline('2026-12-08T14:59Z'), _dt(2026, 12, 8, 14, 59))
+        self.assertEqual(lib.parse_deadline('2026-12-08T09:59:30-05:00'),
+                         _dt(2026, 12, 8, 14, 59) + timedelta(seconds=30))
+
+    def test_naive_timestamp_is_rejected_where_parse_dt_assumes_utc(self):
+        self.assertEqual(lib.parse_dt('2026-12-08T23:59:00'), _dt(2026, 12, 8, 23, 59))
+        with self.assertRaisesRegex(ValueError, 'explicit UTC offset'):
+            lib.parse_deadline('2026-12-08T23:59:00')
+
+    def test_everything_else_fails_closed_as_value_error(self):
+        for value in ('', '2026-12-08', '2026-12-08 23:59:00+09:00', '2026-12-08T23:59:00+0900',
+                      '2026-12-08T23:59:00Z\n', '2026-02-30T00:00:00Z', '2026-12-08T24:00:00Z',
+                      '2026-12-08T23:59:00+25:00', '9999-12-31T23:59:59-23:59',
+                      '0001-01-01T00:00:00+23:59', 20261208, True):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError) as caught:
+                    lib.parse_deadline(value, 'tasks[0].deadline')
+                self.assertIn('tasks[0].deadline', str(caught.exception))
+
+
+class ParseTrackingIssueTest(unittest.TestCase):
+    def test_owner_repo_number(self):
+        self.assertEqual(lib.parse_tracking_issue('example-org/example-repo#12'),
+                         ('example-org/example-repo', 12))
+        self.assertEqual(lib.parse_tracking_issue('o/r.name_x#1'), ('o/r.name_x', 1))
+
+    def test_rejects_everything_else(self):
+        for value in (None, 12, '', 'example-org/example-repo', 'example-repo#12',
+                      'example-org/example-repo#0', 'example-org/example-repo#012',
+                      'example-org/example-repo#12\n', ' example-org/example-repo#12',
+                      'example-org/.#1', 'example-org/..#1', 'a/b/c#1', '-org/repo#1',
+                      'https://github.com/example-org/example-repo/issues/12'):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, 'trackingIssue'):
+                    lib.parse_tracking_issue(value)
+
+
 if __name__ == '__main__':
     unittest.main()
