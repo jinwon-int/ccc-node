@@ -1037,6 +1037,15 @@ judge_node() {
         judge_doctor_exit "$node" " retired=${marker:-unknown}" || return
         judge_memory "$node" " retired=${marker:-unknown}" || return
         [ -z "$mem_note" ] || retired_note=" $mem_note"
+        # Silent hook failures (#3061 D) on a retired channel. With Telegram
+        # retired fleet-wide, the serving-bridge branch below judged HOOKS on one
+        # node of twelve (2026-12-10): a hande bridge that drops the settings
+        # chain is no less a DRIFT because this node's Telegram is retired.
+        hooks=$(printf '%s\n' "$out" | sed -n 's/^HOOKS=//p' | head -1 | tr -cd 'a-z:,' | cut -c1-40)
+        case "$hooks" in
+          warn:*chain*) echo "DRIFT $node hooks=$hooks retired=${marker:-unknown}"; fail=1; return ;;
+          warn:*) retired_note="$retired_note hooks:$hooks" ;;
+        esac
       fi
     fi
     echo "RETIRED $node marker=${marker:-unknown}$retired_note"; return

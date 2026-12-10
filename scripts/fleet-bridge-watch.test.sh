@@ -446,6 +446,22 @@ ok "retired doctor: the drift enters the owner alert title ($ret_title)" \
 # `retired=` note is not a channel token.
 ok "retired doctor: the note is not read as a channel by the state tracker" \
   '[ "$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import fleet_watch_state as s; print(\" \".join(s.parse_verdicts(open(sys.argv[2]).read())))" "$ROOT/scripts" "$OUT")" = "rok/telegram rdrift/telegram" ]'
+# (b2) silent hook failures on a retired channel (#3061 D): the HOOKS column is
+# judged here too — with Telegram retired fleet-wide, the serving-bridge branch
+# alone judged one node of twelve.
+reply_ret rhchain 0 ok; printf 'HOOKS=warn:chain\n' >> "$TMP/reply/rhchain"
+reply_ret rhlive 0 ok; printf 'HOOKS=warn:liveness\n' >> "$TMP/reply/rhlive"
+reply_ret rhok 0 ok; printf 'HOOKS=ok\n' >> "$TMP/reply/rhok"
+CCC_FLEET_DOCTOR=1 run "rhchain rhlive rhok"
+okc "$RC" 1 "retired hooks: a dropped settings chain on a retired node fails the sweep"
+ok "retired hooks: the chain node is a DRIFT row naming the token and the retirement" \
+  'grep -q "^DRIFT rhchain hooks=warn:chain retired=frontends$" "$OUT" && ! grep -q "^RETIRED rhchain" "$OUT"'
+ok "retired hooks: liveness alone is a note on the RETIRED line" \
+  'grep -q "^RETIRED rhlive marker=frontends hooks:warn:liveness$" "$OUT"'
+ok "retired hooks: HOOKS=ok keeps the plain RETIRED line" '[ "$(grep " rhok" "$OUT")" = "RETIRED rhok marker=frontends" ]'
+reply_ret rhlive2 0 ok; printf 'HOOKS=warn:liveness\n' >> "$TMP/reply/rhlive2"
+CCC_FLEET_DOCTOR=1 run "rhlive2"
+okc "$RC" 0 "retired hooks: liveness alone does not fail the sweep"
 # (c) memory degraded on two consecutive sweeps: pending, then DRIFT.
 reply_ret rmem 0 degraded:mempalace.index-diverged
 CCC_FLEET_DOCTOR=1 run "rmem"
