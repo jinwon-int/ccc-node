@@ -818,7 +818,11 @@ ask once more, with the recommended option first and marked `1. (권장) …` �
 several options of a 「하나만」 block, repeats a question or a conditional
 sentence ("보였다면 … 승인을 주세요") without answering it, or names a PR whose
 head (or a version) moved since the proposal. External PRs still need an
-option carrying `<n> 외부 승인`.
+option carrying `<n> 외부 승인`. A reply that is just `답변 안 함` (Hande's
+[답변 안 함] button, #3098) closes the question without a pick: it is **not**
+an approval and it is not a reason to ask again — leave the PR unmerged,
+answer in a line or two, and correct a `waiting=owner` status marker to what
+is now true.
 
 **5. Evidence.** Post each step's evidence (step, result, IDs, SHAs, PIDs,
 timestamps) to the PR as it completes, and cite the bundle approval message in
