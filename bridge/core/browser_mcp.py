@@ -55,6 +55,10 @@ BROWSER_ALLOWED_TOOLS = [
         "browser_resize",
         "browser_emulate_media",
         "browser_close",
+        # Guard-native readers (fleet-mcp, ccc-node #3106): GET only, no
+        # profile, cookies, or login — they never touch the session browser.
+        "web_read_static",
+        "web_read_rendered",
     )
 ]
 
@@ -103,6 +107,9 @@ login or interaction. Prefer Firecrawl for plain reading of public pages.
   buying, booking, or changing account settings.
 - When a second factor or CAPTCHA appears, stop and ask the owner to handle
   it on the noVNC view.
+- `web_read_static` and `web_read_rendered` read one public page with GET
+  only and without this browser's profile, cookies, or logins. They are the
+  fallback after Firecrawl failed on that URL, not a first read.
 - Call `mcp__fleet-browser__browser_close` when the task is done: the
   browser profile allows one session at a time. On "Browser is already in
   use", another session holds it — tell the owner; never kill it.

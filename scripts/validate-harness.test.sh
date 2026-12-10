@@ -492,6 +492,21 @@ ok "a shell tool on web-reader fails" \
 wr_mixed="$(wr_probe 'WebSearch,Read, Agent ,WebFetch')"
 ok "file and agent tools fail, whitespace around commas is ignored" \
   'grep -Fq "'\''Read'\''" <<<"$wr_mixed" && grep -Fq "'\''Agent'\''" <<<"$wr_mixed" && ! grep -Fq "'\''WebSearch'\''" <<<"$wr_mixed"'
+# #3106: the fleet browser's two profile-free readers pass by exact name only.
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+wr_own="$(wr_probe 'mcp__firecrawl__firecrawl_scrape, mcp__fleet-browser__web_read_static, mcp__fleet-browser__web_read_rendered')"
+ok "the two own-read fallback tools pass" '[[ "$wr_own" == "RC=0" ]]'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+wr_drive="$(wr_probe 'WebFetch, mcp__fleet-browser__browser_navigate')"
+ok "a tool that drives the logged-in fleet browser fails" \
+  'grep -Fq "non-web tool '\''mcp__fleet-browser__browser_navigate'\''" <<<"$wr_drive" && grep -Fxq "RC=1" <<<"$wr_drive"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+wr_wild="$(wr_probe 'WebFetch, mcp__fleet-browser__*')"
+ok "a fleet-browser wildcard fails" \
+  'grep -Fq "non-web tool '\''mcp__fleet-browser__*'\''" <<<"$wr_wild" && grep -Fxq "RC=1" <<<"$wr_wild"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+wr_near="$(wr_probe 'WebFetch, mcp__fleet-browser__web_read_static_x')"
+ok "a near-miss own-read tool name fails" 'grep -Fxq "RC=1" <<<"$wr_near"'
 # shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
 wr_none="$(wr_probe __none__)"
 ok "a missing tools: line fails (it would inherit every tool)" \

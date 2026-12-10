@@ -108,6 +108,24 @@ python3 <skill-root>/scripts/web_fetch.py "https://example.com/page" [--max-char
   extractable markdown.
 - Never send private/Tailnet URLs, credential-bearing URLs, authenticated
   pages, or secrets to Firecrawl.
+- **Own-read fallback on Claude lanes (ccc-node #3106).** Where the fleet
+  browser MCP is registered, `web-reader` also holds
+  `mcp__fleet-browser__web_read_static` (one GET, no JavaScript) and
+  `mcp__fleet-browser__web_read_rendered` (a fresh headless browser per call).
+  Both send GET only, with no login, cookies, or stored profile, and refuse
+  private, loopback, and tailnet addresses.
+  - Firecrawl scrape stays first. Use the two tools only after it failed on
+    that URL (error, block or challenge page, no usable body): static first,
+    then rendered. Search routing is unchanged.
+  - Measured on one 31-page public sample (2026-12-10): Firecrawl read 29–30
+    pages, static 21, rendered 23. Against Firecrawl's main content the median
+    3-word overlap was 0.62 (static) and 0.58 (rendered), and 3 results counted
+    as read were not the article. So judge the returned text, not the status.
+  - No other `mcp__fleet-browser__*` tool belongs on `web-reader`: those drive
+    the logged-in browser. `scripts/validate-harness.sh` allows exactly these
+    two names.
+  - Nodes without the fleet browser MCP, and the bundled helpers, keep the
+    Firecrawl-only path.
 
 ## Sites a plain fetch cannot read — login-free public routes (#2985)
 
