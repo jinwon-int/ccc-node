@@ -1601,7 +1601,9 @@ class Doctor:
         loader and only presence, emptiness and ``expiresAt`` are inspected;
         no token value, length or fingerprint is ever rendered. A missing file
         is 해당 없음 because env-token / apiKeyHelper nodes legitimately have
-        none, and those auth paths are not inspected here.
+        none, and those auth paths are not inspected here. A wiped login kept
+        beside an env-token source (``_claude_env_token_source``) is the
+        setup-token migration's leftover, not an outage: 경고, not 수동필요 (#3061).
         """
         item = "claude host credentials"
         path = self.claude_dir / ".credentials.json"
@@ -1646,6 +1648,17 @@ class Doctor:
         if not math.isfinite(expires_ms):
             expires_ms = 0.0
         if not has_access and not has_refresh:
+            source = self._claude_env_token_source()
+            if source:
+                # A node moved to `claude setup-token` through an env token keeps the
+                # wiped /login file it came from: the CLI never reads it while
+                # CLAUDE_CODE_OAUTH_TOKEN is set (#3061, a Termux node since 2026-11-19).
+                self.add("경고", item,
+                         f"stale /login file (tokens empty) beside a CLAUDE_CODE_OAUTH_TOKEN env-token source "
+                         f"({source}); env-token auth not inspected",
+                         "verify with `claude -p 'Reply with exactly: ok'` in the bridge's environment; archive the "
+                         "empty claudeAiOauth login (back up ~/.claude/.credentials.json first) so this reads 해당 없음")
+                return
             self.add("수동필요", item,
                      "login wiped (accessToken and refreshToken empty) — every Claude call fails", reauth)
             return
@@ -1669,6 +1682,36 @@ class Doctor:
                      "re-issue before expiry: " + reauth)
         else:
             self.add("정상", item, f"long-lived token; expires {expiry}", "none")
+
+    CLAUDE_OAUTH_ENV_REL = ".config/ccc-node/claude-oauth.env"
+    _OAUTH_ENV_LINE = re.compile(r"^\s*(?:export\s+)?CLAUDE_CODE_OAUTH_TOKEN\s*=\s*\S")
+
+    def _claude_env_token_source(self) -> str:
+        """Where a ``claude setup-token`` env token comes from, or "" when none.
+
+        Name-only: the process env is tested for a non-empty variable, and the
+        node's token file (``~/.config/ccc-node/claude-oauth.env``, the layout
+        Wiki ND-4607 set up) for a ``CLAUDE_CODE_OAUTH_TOKEN=`` line. The file
+        counts only as a regular, non-symlink file owned by this account with no
+        group/other bits — the same owner-only rule as the credentials file. No
+        value, length or fingerprint leaves this function.
+        """
+        if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip():
+            return "process env"
+        path = self.claude_dir.parent / self.CLAUDE_OAUTH_ENV_REL
+        try:
+            info = path.lstat()
+        except OSError:
+            return ""
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > 65536):
+            return ""
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                found = any(self._OAUTH_ENV_LINE.match(line) for line in handle)
+        except OSError:
+            return ""
+        return f"~/{self.CLAUDE_OAUTH_ENV_REL}" if found else ""
 
     def _check_refresh_chain_expiry(self, item: str, chain_expires: Any) -> None:
         """A /login chain ends at refreshTokenExpiresAt and is never extended (#2397).
