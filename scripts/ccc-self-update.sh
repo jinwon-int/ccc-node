@@ -1216,9 +1216,10 @@ allowlisted_bridge_units() {
 }
 
 # Full settings load for every allowlisted bridge unit (#3015). The stdlib
-# preflight above reads two timeout settings; the bridge validates everything
-# when it starts, so a rejected .env line used to pass here and crash-loop the
-# frontend after the restart. bridge/settings_load_check.py runs the bridge's
+# preflight above checks the rules written into it (timeout order, web-MCP
+# pairing); the bridge validates everything when it starts, so any other
+# rejected .env line would pass here and crash-loop the frontend after the
+# restart. bridge/settings_load_check.py runs the bridge's
 # own Config.load with the unit's systemd environment, without starting it.
 #   exit 1 (settings rejected)        -> stop before the restart (return 1)
 #   anything else (ok, skipped, a fault in the check, timeout) -> carry on:
