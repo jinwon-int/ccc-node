@@ -603,6 +603,12 @@ else
   err "doctor bridge status verdict tests failed"
   tail -10 "$TMP/doctor-bridge-status-test.out" 2>/dev/null
 fi
+if python3 scripts/ccc_doctor_bridge_runtime_config_test.py >"$TMP/doctor-bridge-runtime-config-test.out" 2>&1; then
+  say "  ok doctor bridge runtime config tests"
+else
+  err "doctor bridge runtime config tests failed"
+  tail -10 "$TMP/doctor-bridge-runtime-config-test.out" 2>/dev/null
+fi
 if python3 scripts/ccc_doctor_hookfiles_test.py >"$TMP/doctor-hookfiles-test.out" 2>&1; then
   say "  ok doctor hook-tree walk tests"
 else

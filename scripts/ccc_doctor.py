@@ -2564,7 +2564,13 @@ class Doctor:
             "set CCC_DELEGATED_TASK_STALL_SECONDS below CLAUDE_PROCESS_TIMEOUT "
             "or restore the documented process-timeout default, then rerun"
             if code == "delegated-task-stall-not-lower-than-process-timeout"
-            else "correct the named timeout setting, then rerun"
+            else (
+                "add the missing companion setting (Firecrawl key / HTTPS SearXNG "
+                "URL) or remove CCC_BRIDGE_WEB_MCP_MODE before the next bridge "
+                "restart, then rerun"
+                if "web-mcp" in code
+                else "correct the named timeout setting, then rerun"
+            )
         )
         self.add("수동필요", "bridge runtime config", code, action)
 

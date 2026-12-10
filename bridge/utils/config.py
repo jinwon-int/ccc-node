@@ -21,6 +21,7 @@ from telegram_bot.runtime_config_check import (
     MAX_CLAUDE_MAX_BUFFER_SIZE,
     MIN_CLAUDE_MAX_BUFFER_SIZE,
     validate_timeout_invariant,
+    validate_web_mcp_invariant,
 )
 from telegram_bot.utils.session_resource_guard import (
     default_session_tree_rss_limit_mb,
@@ -1474,21 +1475,14 @@ class Config(
 
     @model_validator(mode="after")
     def validate_bridge_web_mcp_config(self):
-        if self.bridge_web_mcp_mode == "off":
-            return self
+        # Single-sourced with the self-update/doctor preflight (#3015).
         key = self.bridge_firecrawl_api_key
-        if key is None or not key.get_secret_value().strip():
-            raise ValueError(
-                f"CCC_BRIDGE_WEB_MCP_MODE={self.bridge_web_mcp_mode} requires "
-                "CCC_BRIDGE_FIRECRAWL_API_KEY."
-            )
+        url = validate_web_mcp_invariant(
+            self.bridge_web_mcp_mode,
+            None if key is None else key.get_secret_value(),
+            self.bridge_searxng_url,
+        )
         if self.bridge_web_mcp_mode == "searxng-firecrawl":
-            url = str(self.bridge_searxng_url or "").strip().rstrip("/")
-            if not url.startswith("https://"):
-                raise ValueError(
-                    "CCC_BRIDGE_WEB_MCP_MODE=searxng-firecrawl requires an HTTPS "
-                    "CCC_BRIDGE_SEARXNG_URL."
-                )
             self.bridge_searxng_url = url
         return self
 

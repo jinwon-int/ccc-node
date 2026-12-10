@@ -1166,8 +1166,12 @@ service_allowlisted() {
   return 1
 }
 
+# Any bridge channel unit reads the same bridge config; hande-only nodes
+# (Telegram retired 2026-10-16) skipped this preflight entirely until #3015.
 bridge_service_allowlisted() {
-  service_allowlisted ccc-telegram-bridge
+  service_allowlisted ccc-telegram-bridge \
+    || service_allowlisted ccc-hande-bridge \
+    || service_allowlisted ccc-matrix-bridge
 }
 
 bridge_runtime_config_preflight() {
