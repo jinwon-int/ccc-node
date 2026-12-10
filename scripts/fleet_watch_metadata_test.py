@@ -228,6 +228,12 @@ class MetadataTest(unittest.TestCase):
         # Android CPython has no grp module: never private, never an error.
         with patch.object(meta, 'grp', None):
             self.assertIs(self.real_sole_member_group.__wrapped__(1000, 1000), False)
+        # Termux CPython has grp but a pwd module without getpwall (#3061): the
+        # AttributeError used to escape and fail every Termux reference check.
+        termux_pwd = SimpleNamespace(getpwuid=lambda uid: owner)
+        with patch.object(meta.grp, 'getgrgid', lambda gid: group(1000, [])), \
+                patch.object(meta, 'pwd', termux_pwd):
+            self.assertIs(self.real_sole_member_group.__wrapped__(1000, 1000), False)
 
     def test_harness_mode_prints_only_a_verified_root(self):
         argv = [sys.executable, str(Path(meta.__file__)), 'harness', str(self.repo), '', str(self.home),

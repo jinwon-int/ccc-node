@@ -48,7 +48,10 @@ def sole_member_group(gid: int, owner_uid: int) -> bool:
     to its user-private group. Group write is then owner write — but only when
     no other account is a supplementary member and none has the group as its
     primary group. Unknown group or owner, or no grp module, is not private
-    (fail closed: the pre-#2773 verdict).
+    (fail closed: the pre-#2773 verdict). So is a platform whose account
+    database cannot be listed: Termux's Python has no ``pwd.getpwall``, and the
+    AttributeError used to escape and fail the whole reference check, keeping
+    every Termux node out of the doctor sweep (#3061).
     """
     if grp is None:
         return False
@@ -56,7 +59,7 @@ def sole_member_group(gid: int, owner_uid: int) -> bool:
         group = grp.getgrgid(gid)
         owner = pwd.getpwuid(owner_uid)
         accounts = pwd.getpwall()
-    except (KeyError, OSError):
+    except (KeyError, OSError, AttributeError):
         return False
     if any(member != owner.pw_name for member in group.gr_mem):
         return False
