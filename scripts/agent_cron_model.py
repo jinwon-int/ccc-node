@@ -38,6 +38,13 @@ def normalize(data: dict[str, Any]) -> dict[str, Any]:
                 "notBefore": task.get("notBefore"),
                 "maxRuns": task.get("maxRuns"),
                 "runCount": task.get("runCount", 0),
+                # Deadline end handling (#3102): ids and timestamps only.
+                "deadline": task.get("deadline"),
+                "trackingIssue": task.get("trackingIssue"),
+                "onEnd": task.get("onEnd"),
+                "endedAt": task.get("endedAt"),
+                "endReportedAt": task.get("endReportedAt"),
+                "endReportAttempts": task.get("endReportAttempts", 0),
                 "redactProfile": task.get("redactProfile", "default"),
                 "lastRunAt": task.get("lastRunAt"),
                 "lastStatus": task.get("lastStatus"),

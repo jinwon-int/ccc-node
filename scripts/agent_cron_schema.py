@@ -14,6 +14,8 @@ from pathlib import Path
 import re
 from typing import Any
 
+from agent_cron_lib import parse_deadline, parse_tracking_issue
+
 SCHEMA_PATH = (
     Path(__file__).resolve().parents[1]
     / "schemas"
@@ -201,6 +203,32 @@ def _payload_errors(value: object) -> list[str]:
     return errors
 
 
+def _deadline_errors(value: object) -> list[str]:
+    """Deadline / tracking-issue rules a regular expression cannot express (#3102).
+
+    The schema patterns fix the shape; this rejects what still parses wrong: a
+    calendar date that does not exist (``2026-02-30``), an offset outside a
+    day, a trailing newline (``$`` matches before one), and the ``.``/``..``
+    repository names. A deadline that cannot be read must never be stored: the
+    scheduler would have to guess whether the task is over.
+    """
+
+    if not isinstance(value, dict) or not isinstance(value.get("tasks"), list):
+        return []
+    errors: list[str] = []
+    for index, task in enumerate(value["tasks"]):
+        if not isinstance(task, dict):
+            continue
+        for key, parse in (("deadline", parse_deadline), ("trackingIssue", parse_tracking_issue)):
+            if not isinstance(task.get(key), str):
+                continue  # absent, or a type error the schema already reported
+            try:
+                parse(task[key], f"tasks[{index}].{key}")
+            except ValueError as error:
+                errors.append(str(error))
+    return errors
+
+
 def validate_store(value: object) -> list[str]:
     """Return stable structural and store-semantic validation errors."""
 
@@ -208,6 +236,7 @@ def validate_store(value: object) -> list[str]:
         _validate_node(value, load_schema(), "")
         + _duplicate_id_errors(value)
         + _payload_errors(value)
+        + _deadline_errors(value)
     )
 
 

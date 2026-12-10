@@ -591,3 +591,50 @@ def next_after(spec, at, anchor=None):
 
 def fmt_dt(dt):
     return None if dt is None else dt.isoformat().replace('+00:00', 'Z')
+
+
+# Task deadline + tracking issue (#3102). A deadline is an absolute instant, so
+# the UTC offset is mandatory: `parse_dt` reads a naive timestamp as UTC, which
+# for a deadline written in local time would end the task nine hours off. The
+# shape is deliberately narrow (`T` separator, minutes required, `Z` or
+# `±HH:MM`) so every supported Python parses it the same way. The schema carries
+# the same two patterns; agent_cron_schema_test pins that they stay equal.
+DEADLINE_PATTERN = (
+    r'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(Z|[+-][0-9]{2}:[0-9]{2})$'
+)
+_ISSUE_OWNER = r'[A-Za-z0-9][A-Za-z0-9-]{0,38}'
+_ISSUE_REPO = r'[A-Za-z0-9._-]{1,100}'
+_ISSUE_NUMBER = r'[1-9][0-9]{0,9}'
+TRACKING_ISSUE_PATTERN = f'^{_ISSUE_OWNER}/{_ISSUE_REPO}#{_ISSUE_NUMBER}$'
+_DEADLINE_RX = re.compile(DEADLINE_PATTERN[1:-1])
+_TRACKING_ISSUE_RX = re.compile(f'({_ISSUE_OWNER})/({_ISSUE_REPO})#({_ISSUE_NUMBER})')
+
+
+def parse_deadline(value, field='deadline'):
+    """Parse a task deadline into an aware UTC datetime (None when unset).
+
+    Fail-closed: anything but ``YYYY-MM-DDTHH:MM[:SS]`` followed by ``Z`` or an
+    explicit ``±HH:MM`` offset raises ``ValueError`` — including a naive
+    timestamp and a calendar date that does not exist.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str) or _DEADLINE_RX.fullmatch(value) is None:
+        raise ValueError(
+            f'{field} must be an ISO8601 timestamp with an explicit UTC offset or Z '
+            f'(YYYY-MM-DDTHH:MM[:SS]+HH:MM): {value!r}'
+        )
+    text = value[:-1] + '+00:00' if value.endswith('Z') else value
+    try:
+        return datetime.fromisoformat(text).astimezone(timezone.utc)
+    except (ValueError, OverflowError) as e:
+        raise ValueError(f'{field} is not a valid timestamp: {value!r}') from e
+
+
+def parse_tracking_issue(value, field='trackingIssue'):
+    """Split ``owner/repo#N`` into ``(owner/repo, N)``; ``ValueError`` otherwise."""
+    match = _TRACKING_ISSUE_RX.fullmatch(value) if isinstance(value, str) else None
+    # `.`/`..` are not repository names and would rewrite the API path.
+    if match is None or match.group(2) in ('.', '..'):
+        raise ValueError(f'{field} must look like owner/repo#N: {value!r}')
+    return f'{match.group(1)}/{match.group(2)}', int(match.group(3))

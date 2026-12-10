@@ -149,6 +149,106 @@ class SchemaContractTests(unittest.TestCase):
             self.assertEqual(load_doc(path)[0], valid_store())
 
 
+class DeadlineFieldTests(unittest.TestCase):
+    """deadline / trackingIssue / onEnd and the fields the end handling owns (#3102)."""
+
+    DEADLINE = "2026-12-08T23:59:00+09:00"
+    ISSUE = "example-org/example-repo#12"
+
+    def errors(self, **fields: object) -> list[str]:
+        store = valid_store()
+        store["tasks"][0].update(fields)  # type: ignore[index,union-attr]
+        return validate_store(store)
+
+    def test_accepted_shapes(self) -> None:
+        cases = (
+            {"deadline": self.DEADLINE},
+            {"deadline": "2026-12-08T14:59Z"},
+            {"deadline": "2026-12-08T14:59:30-05:00", "onEnd": "none"},
+            {"onEnd": "none"},
+            {"deadline": self.DEADLINE, "trackingIssue": self.ISSUE, "onEnd": "report"},
+            {"deadline": self.DEADLINE, "trackingIssue": "o/r.name_x#1", "onEnd": "none"},
+            {"deadline": self.DEADLINE, "trackingIssue": self.ISSUE, "onEnd": "report",
+             "enabled": False, "endedAt": "2026-12-08T15:00:00Z",
+             "endReportedAt": "2026-12-08T15:00:00Z", "endReportAttempts": 1},
+            {"deadline": self.DEADLINE, "endedAt": None, "endReportedAt": None},
+        )
+        for fields in cases:
+            with self.subTest(fields=fields):
+                self.assertEqual(self.errors(**fields), [])
+
+    def test_deadline_must_be_an_absolute_instant(self) -> None:
+        for value in (
+            "2026-12-08T23:59:00",          # naive: whose midnight?
+            "2026-12-08 23:59:00+09:00",    # space separator
+            "2026-12-08T23:59:00+0900",     # offset without a colon
+            "2026-12-08",                   # a date is not an instant
+            "2026-12-08T23:59:00+09:00\n",  # `$` alone would accept this
+            "2026-02-30T00:00:00+09:00",    # no such day
+            "2026-12-08T23:59:00+25:00",    # no such offset
+            "tomorrow", "", 1765205940, None,
+        ):
+            with self.subTest(value=value):
+                self.assertTrue(any("tasks[0].deadline" in error
+                                    for error in self.errors(deadline=value)))
+
+    def test_tracking_issue_must_be_owner_repo_number(self) -> None:
+        for value in (
+            "example-org/example-repo", "example-repo#12", "#12", "example-org/example-repo#0",
+            "example-org/example-repo#abc", "example-org/example-repo#12 ",
+            "example-org/example-repo#12\n", "example-org/..#12", "-org/example-repo#12",
+            "https://github.com/example-org/example-repo/issues/12", "a/b/c#1", "", 12,
+        ):
+            with self.subTest(value=value):
+                errors = self.errors(deadline=self.DEADLINE, trackingIssue=value, onEnd="report")
+                self.assertTrue(any("tasks[0].trackingIssue" in error for error in errors))
+
+    def test_report_needs_a_deadline_and_an_issue(self) -> None:
+        self.assertIn("tasks[0].trackingIssue is required",
+                      self.errors(deadline=self.DEADLINE, onEnd="report"))
+        self.assertIn("tasks[0].deadline is required",
+                      self.errors(trackingIssue=self.ISSUE, onEnd="report"))
+        both = self.errors(onEnd="report")
+        self.assertIn("tasks[0].deadline is required", both)
+        self.assertIn("tasks[0].trackingIssue is required", both)
+
+    def test_tracking_issue_must_say_what_the_end_does(self) -> None:
+        # Naming an issue and forgetting `onEnd` would end the task in
+        # silence — the incident this feature exists for.
+        self.assertIn("tasks[0].onEnd is required",
+                      self.errors(deadline=self.DEADLINE, trackingIssue=self.ISSUE))
+
+    def test_on_end_and_end_state_are_bounded(self) -> None:
+        cases = (
+            ({"onEnd": "email"}, "tasks[0].onEnd"),
+            ({"onEnd": True}, "tasks[0].onEnd"),
+            ({"endedAt": 1}, "tasks[0].endedAt"),
+            ({"endReportedAt": 1}, "tasks[0].endReportedAt"),
+            ({"endReportAttempts": -1}, "tasks[0].endReportAttempts"),
+            ({"endReportAttempts": "1"}, "tasks[0].endReportAttempts"),
+        )
+        for fields, path in cases:
+            with self.subTest(fields=fields):
+                self.assertTrue(any(path in error for error in self.errors(**fields)))
+
+    def test_schema_patterns_are_the_ones_the_parser_enforces(self) -> None:
+        import agent_cron_lib
+
+        properties = load_schema()["properties"]["tasks"]["items"]["properties"]
+        self.assertEqual(properties["deadline"]["pattern"], agent_cron_lib.DEADLINE_PATTERN)
+        self.assertEqual(properties["trackingIssue"]["pattern"],
+                         agent_cron_lib.TRACKING_ISSUE_PATTERN)
+
+    def test_invalid_deadline_cannot_be_written(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "tasks.json"
+            store = valid_store()
+            store["tasks"][0]["deadline"] = "2026-12-08T23:59:00"  # type: ignore[index]
+            with self.assertRaisesRegex(ValueError, "deadline"):
+                write_doc(path, store)
+            self.assertFalse(path.exists())
+
+
 class ImportBoundaryTests(unittest.TestCase):
     def test_import_has_no_dispatch_output_or_environment_mutation(self) -> None:
         with tempfile.TemporaryDirectory() as home:

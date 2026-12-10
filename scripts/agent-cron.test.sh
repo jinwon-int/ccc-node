@@ -1407,5 +1407,48 @@ ok "#2741 lock error: the broken task is reported, not run, and stays due" 'jq -
 { out="$(CCC_AGENT_CRON_STORE="$LE/tasks.json" CCC_PUSH_SPOOL="$LE/spool" bash "$CMD" run le-broken --json --at 2026-01-01T00:01:10Z)"; rc=$?; }
 ok "#2741 lock error: a manual run reports it as a run-execute lock error" '[ "$rc" = 1 ] && jq -e ".mode == \"run-execute\" and .taskId == \"le-broken\" and .status == \"lock-error\"" <<<"$out" >/dev/null'
 
+# #3102: deadline + tracking issue + end report, through the shell wrapper.
+# The engine cases live in agent_cron_deadline_test.py; these pin the operator
+# surface: the three flags (the `#` of owner/repo#N must survive the wrapper),
+# a tick past the deadline that does not run the payload, disables the task and
+# posts one comment through the overridable gh, and a second tick that posts
+# nothing. The gh below is a recorder — nothing here reaches GitHub.
+DL="$TMP/deadline"; mkdir -p "$DL/gh"
+cat > "$DL/gh/gh" <<'GH'
+#!/usr/bin/env bash
+dir="$(cd "$(dirname "$0")" && pwd)"
+printf '%s\n' "$*" >> "$dir/argv.log"
+case "$1 $2" in
+  "api --paginate") cat "$dir/comments" 2>/dev/null; exit 0 ;;
+  "issue comment") cat >> "$dir/comments"; exit 0 ;;
+esac
+exit 2
+GH
+chmod 700 "$DL/gh/gh"
+dl() { CCC_AGENT_CRON_STORE="$DL/tasks.json" CCC_PUSH_SPOOL="$DL/spool" CCC_AGENT_CRON_GH_BIN="$DL/gh/gh" CCC_NODE=dl-node-zq7 bash "$CMD" "$@"; }
+out="$(dl add --at 2026-12-08T14:00:00Z dl-watch --schedule "* * * * *" --prompt "DL-PROMPT-TEXT" --argv sh --argv -c --argv "echo DL-PAYLOAD-OUTPUT; echo ran >> '$DL/ran'" --deadline 2026-12-08T23:59:00+09:00 --tracking-issue "example-org/example-repo#12" --on-end report --json 2>&1)"; rc=$?
+ok "#3102 add stores deadline, trackingIssue and onEnd" '[ "$rc" = 0 ] && jq -e ".tasks[] | select(.id == \"dl-watch\") | .deadline == \"2026-12-08T23:59:00+09:00\" and .trackingIssue == \"example-org/example-repo#12\" and .onEnd == \"report\"" "$DL/tasks.json" >/dev/null'
+out="$(dl add dl-naive --schedule "* * * * *" --prompt "p" --deadline 2026-12-08T23:59:00 --json 2>&1)"; rc=$?
+ok "#3102 add rejects a deadline without a UTC offset and writes nothing" '[ "$rc" != 0 ] && jq -e ".ok == false and (.error | test(\"explicit UTC offset\"))" <<<"$out" >/dev/null && jq -e "[.tasks[] | select(.id == \"dl-naive\")] | length == 0" "$DL/tasks.json" >/dev/null'
+# shellcheck disable=SC2034  # read via eval inside ok()
+{ out="$(dl add --at 2026-12-08T14:00:00Z dl-silent --schedule "* * * * *" --prompt "p" --deadline 2026-12-08T23:59:00+09:00 --on-end report --json 2>&1)"; rc=$?; }
+ok "#3102 add rejects onEnd=report without a tracking issue" '[ "$rc" != 0 ] && jq -e ".ok == false and (.error | test(\"trackingIssue is required\"))" <<<"$out" >/dev/null'
+out="$(dl list --json 2>&1)"
+ok "#3102 list --json shows the deadline fields" 'jq -e ".tasks[] | select(.id == \"dl-watch\") | .deadline == \"2026-12-08T23:59:00+09:00\" and .trackingIssue == \"example-org/example-repo#12\" and .onEnd == \"report\" and .endedAt == null" <<<"$out" >/dev/null'
+out="$(dl scheduler --execute --json --at 2026-12-08T14:59:00Z)"
+ok "#3102 a tick at the deadline still runs the task" 'jq -e ".executedActions == 1 and .deadlineEnd.state == \"none\"" <<<"$out" >/dev/null && [ "$(wc -l < "$DL/ran")" = 1 ] && [ ! -e "$DL/gh/argv.log" ]'
+out="$(dl scheduler --dry-run --json --at 2026-12-08T15:00:00Z)"
+ok "#3102 scheduler --dry-run previews the end without doing it" 'jq -e ".deadlineEnd == {wouldEnd: [\"dl-watch\"], wouldReport: [\"dl-watch\"], deferred: []} and .actions[0].reason == \"deadline-passed\"" <<<"$out" >/dev/null && jq -e ".tasks[0].enabled == true" "$DL/tasks.json" >/dev/null && [ ! -e "$DL/gh/argv.log" ]'
+out="$(dl scheduler --execute --json --at 2026-12-08T15:00:00Z)"
+ok "#3102 a tick past the deadline skips the payload, disables the task and records the report" 'jq -e ".executedActions == 0 and .deadlineEnd.ended == [\"dl-watch\"] and .deadlineEnd.reports[0].state == \"posted\"" <<<"$out" >/dev/null && [ "$(wc -l < "$DL/ran")" = 1 ] && jq -e ".tasks[0] | .enabled == false and .endedAt == \"2026-12-08T15:00:00Z\" and .endReportedAt == \"2026-12-08T15:00:00Z\"" "$DL/tasks.json" >/dev/null'
+ok "#3102 the end report goes to the tracking issue as one gh issue comment" '[ "$(grep -c "^issue comment" "$DL/gh/argv.log")" = 1 ] && grep -qx "issue comment 12 --repo example-org/example-repo --body-file -" "$DL/gh/argv.log"'
+ok "#3102 the comment leads with the 종료 보고 heading and carries counts only" '[ "$(head -1 "$DL/gh/comments")" = "## 감시 종료 보고 — dl-watch (실제 종료 2026-12-09 00:00 KST)" ] && grep -qx -- "- 실행 횟수: 1회" "$DL/gh/comments" && ! grep -q "DL-PROMPT-TEXT\|DL-PAYLOAD-OUTPUT\|echo ran" "$DL/gh/comments" "$DL/gh/argv.log"'
+ok "#3102 the comment never names the node; the marker carries only a digest of it" '! grep -q "dl-node-zq7\|노드" "$DL/gh/comments" "$DL/gh/argv.log" && grep -qE "^<!-- agent-cron:end-report task=dl-watch origin=[0-9a-f]{12} deadline=2026-12-08T14:59:00Z -->$" "$DL/gh/comments"'
+out="$(dl scheduler --execute --json --at 2026-12-08T15:01:00Z)"
+ok "#3102 a later tick posts nothing more" 'jq -e ".deadlineEnd.reports == []" <<<"$out" >/dev/null && [ "$(grep -c "^issue comment" "$DL/gh/argv.log")" = 1 ] && [ "$(wc -l < "$DL/ran")" = 1 ]'
+# shellcheck disable=SC2034  # read via eval inside ok()
+out="$(dl list 2>&1)"
+ok "#3102 list shows the deadline table with the end state" 'grep -q "^## Deadlines" <<<"$out" && grep -qF "| \`dl-watch\` | \`2026-12-08T23:59:00+09:00\` | \`example-org/example-repo#12\` | \`report\` | \`2026-12-08T15:00:00Z\` | \`posted\` |" <<<"$out"'
+
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

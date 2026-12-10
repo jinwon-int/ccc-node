@@ -131,6 +131,56 @@
       }
     },
     {
+      "operation": "agent_cron.end_report",
+      "owner": "agent-cron deadline end-report issue comment",
+      "registration": {
+        "kind": "python-symbol",
+        "path": "scripts/agent_cron.py",
+        "symbol": "post_end_report"
+      },
+      "external": true,
+      "idempotency": "local-ledger",
+      "idempotency_key": "agent-cron:end-report task=<task-id> origin=<node-name-digest> deadline=<deadline-utc> (hidden marker line in the comment)",
+      "retry_class": "conditional",
+      "ambiguous_window": "comment accepted by GitHub before endReportedAt is written to tasks.json (gh timeout or non-zero exit after the request arrived, or a crash before the stamp)",
+      "reconcile": "query",
+      "compensation": "delete",
+      "audit_surface": "tasks.json endedAt/endReportedAt/endReportAttempts plus the tick's deadlineEnd.reports rows; the comment body is counts, ids and timestamps only (no prompt, argv, run output or node name)",
+      "approval_boundary": "opt-in per task: onEnd=report with deadline and trackingIssue (schema fail-closed); one comment on that issue through the scheduler account's gh login; at most 8 attempts; refused when the canonical redactor is unavailable or flags the body",
+      "recovery": {
+        "before_intent": "safe-replay",
+        "after_intent_before_call": "safe-replay",
+        "after_external_success_before_ack": "reconcile",
+        "after_ack_before_terminal": "safe-replay",
+        "duplicate_restart_replay": "reconcile"
+      }
+    },
+    {
+      "operation": "agent_cron.end_report_alarm",
+      "owner": "agent-cron end-report posting failure owner alarm",
+      "registration": {
+        "kind": "python-symbol",
+        "path": "scripts/agent_cron.py",
+        "symbol": "record_end_report_alarm"
+      },
+      "external": true,
+      "idempotency": "local-ledger",
+      "idempotency_key": "agent-cron-alarm:<task-id>:end-report-<attempt>:end-report=<reason>",
+      "retry_class": "conditional",
+      "ambiguous_window": "tasks.json endReportAttempts already counts the attempt when the spool file is created, so a spool failure loses that one alert instead of repeating it",
+      "reconcile": "receipt",
+      "compensation": "delete",
+      "audit_surface": "body-free spool path plus tasks.json endReportAttempts; alarm text is task id, issue reference, attempt, bounded error class and owner-redacted gh stderr",
+      "approval_boundary": "owner-only recipient; only for tasks that opted in with onEnd=report; fires on the 3rd failed posting attempt, on giving up after the 8th, and once as an info notice when it clears; ignores the task notify setting",
+      "recovery": {
+        "before_intent": "safe-replay",
+        "after_intent_before_call": "safe-replay",
+        "after_external_success_before_ack": "reconcile",
+        "after_ack_before_terminal": "safe-replay",
+        "duplicate_restart_replay": "reconcile"
+      }
+    },
+    {
       "operation": "external_wait.wake_resume",
       "owner": "bridge external-wait monitor",
       "registration": {

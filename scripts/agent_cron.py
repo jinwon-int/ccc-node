@@ -10,7 +10,7 @@ import shlex as _shlex
 import sys as _sys
 from pathlib import Path as _Path
 
-_USAGE = "Usage: agent-cron.sh [list|validate|status] [--store PATH] [--json]\n       agent-cron.sh add [--at ISO8601] <task-id> --schedule EXPR --prompt TEXT [--name N] [--timezone IANA] [--notify none|owner|owner-on-failure|telegram-chat|telegram-chat-on-failure] [--notify-chat-id ID] [--allowed-tools a,b] [--success-exit-codes 0,1] [--permission-mode M] [--catch-up-policy P] [--max-catchup N] [--lock-timeout-sec N] [--anchor-at ISO] [--not-before ISO] [--max-runs N] [--failure-alert-after N] [--failure-tier action|info|notice] [--keep-after-run] [--disabled] [--argv WORD ...] [--cwd DIR] [--model M] [--timeout-sec N] [--output-max-bytes N] [--json]\n       agent-cron.sh edit <task-id> [same flags as add; set-only partial update] [--json]\n       agent-cron.sh remove|enable|disable <task-id> [--json]\n       agent-cron.sh due [--store PATH] [--at ISO8601] [--json]\n       agent-cron.sh lock <task-id> --action acquire|release|probe --run-id ID [--scheduled-at ISO8601] [--at ISO8601] [--json]\n       agent-cron.sh run <task-id> --dry-run [--at ISO8601] [--json]\n       agent-cron.sh scheduler --dry-run|--execute [--at ISO8601] [--max-runs N] [--json]\n\nImplemented slices:\n- list/validate: inspect and validate the task definition store.\n- due: read-only dry-run schedule resolver. It reports due tasks, missed windows,\n  catch-up policy, retryEligibleAt state, and lock paths, but never executes\n  prompts or writes state.\n- lock: local atomic task-lock acquire/release/probe primitives only. It writes\n  lock files under the task store's sibling locks/ directory, but never executes\n  prompts, sends notifications, installs schedulers, or updates task history.\n- run --dry-run: read-only execution-plan preview. It combines due, lock probe,\n  task policy, and headless command metadata, but never acquires locks, executes\n  prompts, sends notifications, installs schedulers, or updates task history.\n- scheduler --dry-run: read-only single-tick scheduler plan. It reports which\n  tasks would run or skip, including retry-due tasks, but never installs timers,\n  acquires locks, executes prompts, writes task state, or sends notifications.\n- scheduler --execute: explicit one-shot scheduler executor for approved live/systemd\n  use. It runs at most --max-runs due/retry-due tasks through the existing run path;\n  it never installs timers or edits crontab/systemd.\n- run: explicit manual execution for due enabled tasks. It acquires the task lock,\n  invokes ccc-headless, records lastRunAt/lastStatus/lastRunId, writes a\n  redacted owner-only bridge spool entry when notify=owner (alias: telegram-owner), appends a\n  bounded runHistory entry, records retryState/retryEligibleAt on failure (a prompt task's\n  auth_failed/cli_missing skips the retry and alerts at once), clears retryState on success, and releases the lock in all normal failure/success\n  paths. Failed runs get a bounded failureClass\n  (auth_failed|cli_missing|timeout|other) in failure-alarm.json next to the\n  store (never in tasks.json); after N consecutive failures (failureAlertAfter,\n  default 3, 0 disables) one owner alarm is spooled regardless of notify;\n  a failing prompt run with no prompt success for more than 7 days (CCC_AGENT_CRON_PROMPT_STALE_DAYS,\n  0 disables) spools one node stale alarm per stale stretch. It still does not call Telegram\n  or provider APIs, install schedulers, mutate crontab/systemd, or touch remotes.\n\nNo direct Telegram/API send, scheduler bootstrap, systemd/crontab writes,\nprovider sends, or remote-node actions are performed by agent-cron itself.\n"
+_USAGE = "Usage: agent-cron.sh [list|validate|status] [--store PATH] [--json]\n       agent-cron.sh add [--at ISO8601] <task-id> --schedule EXPR --prompt TEXT [--name N] [--timezone IANA] [--notify none|owner|owner-on-failure|telegram-chat|telegram-chat-on-failure] [--notify-chat-id ID] [--allowed-tools a,b] [--success-exit-codes 0,1] [--permission-mode M] [--catch-up-policy P] [--max-catchup N] [--lock-timeout-sec N] [--anchor-at ISO] [--not-before ISO] [--max-runs N] [--deadline ISO8601-with-offset] [--tracking-issue OWNER/REPO#N] [--on-end report|none] [--failure-alert-after N] [--failure-tier action|info|notice] [--keep-after-run] [--disabled] [--argv WORD ...] [--cwd DIR] [--model M] [--timeout-sec N] [--output-max-bytes N] [--json]\n       agent-cron.sh edit <task-id> [same flags as add; set-only partial update] [--json]\n       agent-cron.sh remove|enable|disable <task-id> [--json]\n       agent-cron.sh due [--store PATH] [--at ISO8601] [--json]\n       agent-cron.sh lock <task-id> --action acquire|release|probe --run-id ID [--scheduled-at ISO8601] [--at ISO8601] [--json]\n       agent-cron.sh run <task-id> --dry-run [--at ISO8601] [--json]\n       agent-cron.sh scheduler --dry-run|--execute [--at ISO8601] [--max-runs N] [--json]\n\nImplemented slices:\n- list/validate: inspect and validate the task definition store.\n- due: read-only dry-run schedule resolver. It reports due tasks, missed windows,\n  catch-up policy, retryEligibleAt state, and lock paths, but never executes\n  prompts or writes state.\n- lock: local atomic task-lock acquire/release/probe primitives only. It writes\n  lock files under the task store's sibling locks/ directory, but never executes\n  prompts, sends notifications, installs schedulers, or updates task history.\n- run --dry-run: read-only execution-plan preview. It combines due, lock probe,\n  task policy, and headless command metadata, but never acquires locks, executes\n  prompts, sends notifications, installs schedulers, or updates task history.\n- scheduler --dry-run: read-only single-tick scheduler plan. It reports which\n  tasks would run or skip, including retry-due tasks, but never installs timers,\n  acquires locks, executes prompts, writes task state, or sends notifications.\n- scheduler --execute: explicit one-shot scheduler executor for approved live/systemd\n  use. It runs at most --max-runs due/retry-due tasks through the existing run path;\n  it never installs timers or edits crontab/systemd. Each tick also ends the tasks whose\n  deadline has passed: it disables them and, for onEnd=report, posts one end-report\n  comment (counts, ids and timestamps only) on the task's trackingIssue through gh.\n- run: explicit manual execution for due enabled tasks. It acquires the task lock,\n  invokes ccc-headless, records lastRunAt/lastStatus/lastRunId, writes a\n  redacted owner-only bridge spool entry when notify=owner (alias: telegram-owner), appends a\n  bounded runHistory entry, records retryState/retryEligibleAt on failure (a prompt task's\n  auth_failed/cli_missing skips the retry and alerts at once), clears retryState on success, and releases the lock in all normal failure/success\n  paths. Failed runs get a bounded failureClass\n  (auth_failed|cli_missing|timeout|other) in failure-alarm.json next to the\n  store (never in tasks.json); after N consecutive failures (failureAlertAfter,\n  default 3, 0 disables) one owner alarm is spooled regardless of notify;\n  a failing prompt run with no prompt success for more than 7 days (CCC_AGENT_CRON_PROMPT_STALE_DAYS,\n  0 disables) spools one node stale alarm per stale stretch. It still does not call Telegram\n  or provider APIs, install schedulers, mutate crontab/systemd, or touch remotes.\n\nNo direct Telegram/API send, scheduler bootstrap, systemd/crontab writes,\nprovider sends, or remote-node actions are performed by agent-cron itself. The one\nexception is opt-in per task: the onEnd=report end-report comment that\nscheduler --execute posts through gh once a task's deadline has passed.\n"
 
 
 def _die(message, code=2):
@@ -66,6 +66,7 @@ def _bootstrap_cli(argv=None):
         'extra_args': ' '.join(_shlex.quote(x) for x in extra),
     }
 
+import hashlib
 import json
 import importlib.util
 import os
@@ -94,6 +95,8 @@ from agent_cron_lib import (  # noqa: E402
     schedule_occurrences,
     next_after,
     fmt_dt,
+    parse_deadline,
+    parse_tracking_issue,
 )
 from agent_cron_schema import validate_store  # noqa: E402
 from agent_cron_alarm import (  # noqa: E402
@@ -497,7 +500,15 @@ def due_plan(data):  # noqa: C901 -- #348 baseline hotspot
         lock = lock_status(tid or f'task-{idx}', task, at)
         run_limit = run_limit_metadata(task)
         configured_enabled = bool(task.get('enabled'))
-        effective_enabled = configured_enabled and not run_limit['reached']
+        # #3102: past its deadline a task never runs again, whether or not a
+        # tick has ended it yet. A deadline that cannot be read fails closed.
+        try:
+            deadline, deadline_error = task_deadline(task), None
+        except ValueError as e:
+            deadline, deadline_error = None, e
+        deadline_passed = deadline is not None and at > deadline
+        effective_enabled = (configured_enabled and not run_limit['reached']
+                             and not deadline_passed and deadline_error is None)
         row = {
             'id': tid,
             'enabled': effective_enabled,
@@ -510,6 +521,10 @@ def due_plan(data):  # noqa: C901 -- #348 baseline hotspot
             'notBefore': task.get('notBefore'),
             'maxRuns': task.get('maxRuns'),
             'runCount': task.get('runCount', 0),
+            'deadline': task.get('deadline'),
+            'trackingIssue': task.get('trackingIssue'),
+            'onEnd': task.get('onEnd'),
+            'end': end_view(task),
             'retryEligibleAt': None,
             'retryAttempt': None,
             'due': False,
@@ -522,12 +537,16 @@ def due_plan(data):  # noqa: C901 -- #348 baseline hotspot
             'lockPath': lock['lockPath'],
             'lockState': lock['lockState'],
             'runLimit': run_limit,
-            'status': 'run-limit-reached' if run_limit['reached'] else ('disabled' if not configured_enabled else 'idle'),
+            'status': 'run-limit-reached' if run_limit['reached'] else (
+                'disabled' if not configured_enabled else (
+                    'deadline-passed' if deadline_passed else 'idle')),
         }
         for k in ('holder', 'lockAgeSec', 'lockTimeoutSec', 'holderAlive'):
             if k in lock:
                 row[k] = lock[k]
         try:
+            if deadline_error is not None:
+                raise deadline_error
             spec = parse_schedule(task.get('schedule') or '', task.get('timezone', 'UTC'))
             row['scheduleKind'] = spec.get('kind', 'cron')
             last = parse_dt(task.get('lastRunAt'), f'tasks[{idx}].lastRunAt')
@@ -640,7 +659,7 @@ def parse_scheduler_args():
 def _status_health(status, row, last_status):
     if status == 'disabled':
         return 'disabled'
-    if status == 'run-limit-reached':
+    if status in {'run-limit-reached', 'deadline-passed'}:
         return 'completed'
     if status in {'locked', 'stale-lock'}:
         return 'locked'
@@ -700,7 +719,7 @@ def agent_cron_status(data):
             counts[health] = counts.get(health, 0) + 1
         tasks.append({
             'id': task_id,
-            'node': os.environ.get('CCC_NODE') or socket.gethostname(),
+            'node': node_name(),
             'health': health,
             'status': status,
             'enabled': row.get('enabled'),
@@ -715,6 +734,8 @@ def agent_cron_status(data):
             'retryExhausted': health == 'retry-exhausted',
             'lockState': row.get('lockState'),
             'lockPath': row.get('lockPath'),
+            'deadline': row.get('deadline'),
+            'end': row.get('end'),
             'error': row.get('error'),
         })
     return {
@@ -754,7 +775,7 @@ def scheduler_actions(plan):
         action = 'skip'
         reason = status or 'unknown'
         if not row.get('enabled'):
-            reason = 'run-limit-reached' if status == 'run-limit-reached' else 'disabled'
+            reason = status if status in {'run-limit-reached', 'deadline-passed'} else 'disabled'
         elif row.get('due') and lock_state in {'held', 'persist-failed'}:
             reason = 'persist-failed' if lock_state == 'persist-failed' else 'locked'
         elif row.get('due'):
@@ -812,6 +833,7 @@ def scheduler_plan(data):
                 'store': str(store),
                 'at': plan.get('at'),
                 'actions': actions,
+                'deadlineEnd': deadline_end_preview(data, plan.get('at')),
                 'errors': plan.get('errors', []),
                 'mutations': mutation_flags(False, False, False),
             }, as_json, 0 if plan.get('ok', False) else 1
@@ -840,6 +862,14 @@ def scheduler_execute(data, plan, actions, at_value, as_json, max_runs):
     any_history = False
     any_lock = False
     any_task_write = False
+    # #3102: end the tasks whose deadline has passed before anything runs. The
+    # plan above already refuses to run them; this makes the end durable and
+    # settles the end report, so an interrupted tick still closed them.
+    deadline_end = process_deadlines(data, plan.get('at') or at_value)
+    any_task_write = bool(deadline_end.get('ended')) or any(
+        report.get('attempt') for report in deadline_end.get('reports') or [])
+    any_spool = any((report.get('alarm') or {}).get('delivery') == 'spooled'
+                    for report in deadline_end.get('reports') or [])
     for action in selected:
         if _TERMINATION['signum'] is not None:
             break  # #2741: asked to stop; the remaining tasks stay due
@@ -862,6 +892,7 @@ def scheduler_execute(data, plan, actions, at_value, as_json, max_runs):
         'mode': 'scheduler-execute-one-shot',
         **({'terminatedBySignal': terminated} if terminated is not None else {}),
         'deadLockAlarm': dead_lock,
+        'deadlineEnd': deadline_end,
         'store': str(store),
         'at': plan.get('at'),
         'plannedActions': len(actions),
@@ -960,6 +991,7 @@ def run_dry_plan(data):
             },
             'headless': headless_metadata(task, execute=False),
             'runLimit': run_limit_metadata(task),
+            'end': end_metadata(task, plan.get('at')),
             'notification': {
                 'policy': notify,
                 'canonicalPolicy': canonical_notify(notify),
@@ -1088,6 +1120,13 @@ def run_limit_metadata(task):
 
 def apply_run_limit(task):
     if not isinstance(task.get('maxRuns'), int) or isinstance(task.get('maxRuns'), bool):
+        if task.get('deadline'):
+            # #3102: the end report states how often the task ran, and
+            # runHistory keeps only the newest maxRunHistory entries. Count
+            # every run of a deadline task too; without maxRuns the count
+            # limits nothing. Capped at the schema maximum so a long watch
+            # can never make its own store invalid.
+            task['runCount'] = min(run_limit_metadata(task)['runCount'] + 1, RUN_COUNT_MAX)
         return run_limit_metadata(task)
     task['runCount'] = run_limit_metadata(task)['runCount'] + 1
     limit = run_limit_metadata(task)
@@ -2301,6 +2340,520 @@ def record_failure_alarm(task_id, task, run_id, status, failure_class, at, immed
         return {'state': 'error', 'error': short_text(str(e), 300)}
 
 
+# ---------------------------------------------------------------------------
+# Deadline end handling (#3102)
+#
+# A task may declare an absolute `deadline`. From the first scheduler tick with
+# `at > deadline` the task never runs again: the tick disables it and stamps
+# `endedAt`; with `onEnd: report` it also posts one end-report comment on the
+# task's `trackingIssue` through `gh`. Before this, ending a watch was up to
+# each one-off script; one with a 2026-12-08 deadline removed its own schedule
+# on time but never wrote the end report it had promised (found 2026-12-10).
+#
+# This is the one place agent-cron itself sends something off the node, so it
+# is opt-in per task and carries numbers, ids and timestamps only.
+END_ACTIONS = ('report', 'none')
+# Fields this code owns on a task; `edit --deadline <new>` clears them.
+END_STATE_FIELDS = ('endedAt', 'endReportedAt', 'endReportAttempts')
+# Posting attempt n (1-based) is made no earlier than
+# END_REPORT_RETRY_BASE_SEC * (2**(n-1) - 1) after `endedAt`: at once, then
+# 5, 15, 35, 75, 155, 315 and 635 minutes later — eight attempts over about
+# 10.5 hours. The owner alarm fires on the 3rd failed attempt (the same count
+# as the default consecutive-failure alarm) and again when the last one fails.
+END_REPORT_MAX_ATTEMPTS = 8
+END_REPORT_RETRY_BASE_SEC = 300
+END_REPORT_ALERT_AFTER = 3
+END_REPORT_GH_TIMEOUT_SEC = 30
+RUN_COUNT_MAX = 100000  # schema maximum of runCount
+# The report is read in Korean by the owner and by the fleet deadline scanner
+# (timed_test_deadline_scan.py), so its times are KST. A fixed offset: nodes
+# without a time zone database (#2815) must still be able to write it.
+_KST = timezone(timedelta(hours=9))
+
+
+def node_name():
+    return os.environ.get('CCC_NODE') or socket.gethostname()
+
+
+def gh_bin():
+    """The `gh` binary for the end report; CCC_AGENT_CRON_GH_BIN overrides it."""
+    return os.environ.get('CCC_AGENT_CRON_GH_BIN') or 'gh'
+
+
+def end_action(task):
+    """`report` or `none`. Absent, or anything the schema would reject, is `none`."""
+    value = task.get('onEnd') if isinstance(task, dict) else None
+    return value if value in END_ACTIONS else 'none'
+
+
+def task_deadline(task):
+    """The task's deadline as an aware UTC datetime, or None. May raise ValueError."""
+    return parse_deadline(task.get('deadline')) if isinstance(task, dict) else None
+
+
+def _end_attempts(task):
+    value = task.get('endReportAttempts')
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def end_view(task):
+    """How a task's deadline end stands — ids, counts and timestamps only."""
+    if not isinstance(task, dict) or not task.get('endedAt'):
+        return None
+    attempts = _end_attempts(task)
+    if end_action(task) != 'report':
+        report = 'not-requested'
+    elif task.get('endReportedAt'):
+        report = 'posted'
+    elif attempts >= END_REPORT_MAX_ATTEMPTS:
+        report = 'gave-up'
+    else:
+        report = 'pending'
+    return {'endedAt': task.get('endedAt'), 'report': report,
+            'reportedAt': task.get('endReportedAt'),
+            'attempts': attempts, 'maxAttempts': END_REPORT_MAX_ATTEMPTS}
+
+
+def _as_dt(at):
+    return parse_dt(at, 'at') if isinstance(at, str) else at
+
+
+def end_metadata(task, at):
+    """Read-only deadline block for `run` output."""
+    at = _as_dt(at)
+    try:
+        deadline = task_deadline(task)
+    except ValueError:
+        deadline = None
+    return {
+        'deadline': task.get('deadline'),
+        'trackingIssue': task.get('trackingIssue'),
+        'onEnd': task.get('onEnd'),
+        'deadlinePassed': deadline is not None and at is not None and at > deadline,
+        'state': end_view(task),
+    }
+
+
+def end_report_due(task, at):
+    """True when a posting attempt for this ended task is due at `at`."""
+    if end_action(task) != 'report' or not task.get('endedAt') or task.get('endReportedAt'):
+        return False
+    attempts = _end_attempts(task)
+    if attempts >= END_REPORT_MAX_ATTEMPTS:
+        return False
+    try:
+        ended = parse_dt(task.get('endedAt'), 'endedAt')
+    except ValueError:
+        return True  # an unreadable stamp must not strand the report
+    return at >= ended + timedelta(seconds=END_REPORT_RETRY_BASE_SEC * (2 ** attempts - 1))
+
+
+def _past_deadline(tasks, at):
+    """Yield `(task, deadline)` for every task whose deadline has passed at `at`."""
+    for task in tasks or []:
+        if not isinstance(task, dict):
+            continue
+        try:
+            deadline = task_deadline(task)
+        except ValueError:
+            continue
+        if deadline is not None and at > deadline:
+            yield task, deadline
+
+
+def _end_needed(task):
+    """True when a task past its deadline still has to be ended.
+
+    An enabled task always: it must stop running. A task that is already
+    disabled — by hand, by `maxRuns`, or as a finished one-shot — only when it
+    promised a report and has not been ended yet. A watch that stops early is
+    the common case, and its tracking issue is owed the end report just the
+    same; a disabled `onEnd: none` task has nothing to stamp and nothing to
+    post, so it is left alone. `endedAt` is what stops this from repeating.
+    """
+    if task.get('enabled'):
+        return True
+    return end_action(task) == 'report' and not task.get('endedAt')
+
+
+def _end_step(task, deadline, at):
+    """Apply, on `task` itself, what a tick at `at` does to a task past its deadline.
+
+    Returns `(verdict, report_due)`: verdict is `ended`, `deferred` or None
+    (nothing to end), and report_due says whether a posting attempt is due on
+    this tick. The engine runs it on the stored task and the dry-run preview
+    on a copy, so the two cannot disagree.
+    """
+    if not _end_needed(task):
+        return None, end_report_due(task, at)
+    if _end_deferred_by_run(task.get('id'), task, deadline, at):
+        return 'deferred', False
+    task['enabled'] = False
+    # The first end is the real one: re-enabling an ended task and letting it
+    # end again keeps that stamp. It only re-arms a report that was given up
+    # on, by winding the attempt count back to the alarm threshold — the
+    # attempts after it are made again, the alarm before it is not repeated,
+    # and a success is still announced as "cleared".
+    if not task.get('endedAt'):
+        task['endedAt'] = fmt_dt(at)
+    if not task.get('endReportedAt') and _end_attempts(task) > END_REPORT_ALERT_AFTER:
+        task['endReportAttempts'] = END_REPORT_ALERT_AFTER
+    return 'ended', end_report_due(task, at)
+
+
+def deadline_end_preview(data, at):
+    """Read-only: what a `scheduler --execute` tick at `at` would end and report."""
+    at = _as_dt(at)
+    out = {'wouldEnd': [], 'wouldReport': [], 'deferred': []}
+    if at is None:
+        return out
+    for task, deadline in _past_deadline(data.get('tasks') if isinstance(data, dict) else None, at):
+        verdict, report_due = _end_step(dict(task), deadline, at)
+        if verdict == 'ended':
+            out['wouldEnd'].append(task.get('id'))
+        elif verdict == 'deferred':
+            out['deferred'].append(task.get('id'))
+        if report_due:
+            out['wouldReport'].append(task.get('id'))
+    return out
+
+
+def _end_deferred_by_run(task_id, task, deadline, at):
+    """True while a live run of the task still holds its run lock.
+
+    A run that started just before the deadline is still writing its history,
+    and a report posted now would count one run too few. Wait for it — but
+    only as long as that run can last (its timeout plus the runner grace). A
+    holder that is gone, a stale or quarantined lock, or a holder past that
+    bound never delays the end.
+    """
+    try:
+        lock = lock_status(task_id, task, at)
+    except Exception:
+        return False
+    if lock.get('lockState') != 'held' or lock.get('holderAlive') is False:
+        return False
+    grace = task_payload(task)['timeoutSec'] + HEADLESS_TIMEOUT_GRACE_SEC
+    return at <= deadline + timedelta(seconds=grace)
+
+
+def _fmt_kst(value):
+    return value.astimezone(_KST).strftime('%Y-%m-%d %H:%M KST')
+
+
+def end_report_stats(task):
+    """Run counts for the end report, from runCount and the retained runHistory."""
+    history = task.get('runHistory')
+    history = [e for e in history if isinstance(e, dict)] if isinstance(history, list) else []
+    success = sum(1 for e in history if e.get('status') == 'success')
+    count = task.get('runCount')
+    total = count if isinstance(count, int) and not isinstance(count, bool) else 0
+    last = None
+    if history:
+        try:
+            last = parse_dt(history[-1].get('finishedAt') or history[-1].get('startedAt'), 'runHistory')
+        except ValueError:
+            last = None
+    return {'runs': max(total, len(history)), 'retained': len(history),
+            'success': success, 'failure': len(history) - success, 'lastRunAt': last}
+
+
+def end_report_origin():
+    """Short one-way digest of this node's name, for the end-report marker.
+
+    The tracking issue may be public, so the node name itself never goes into
+    the comment. The digest only keeps two nodes that run a task with the same
+    id and deadline against the same issue from taking each other's report for
+    their own.
+    """
+    return hashlib.sha256(node_name().encode('utf-8')).hexdigest()[:12]
+
+
+def end_report_marker(task, deadline):
+    """Hidden line that identifies this task's report for this deadline.
+
+    It is how a later attempt recognises a comment an earlier one already
+    posted — after a `gh` timeout whose request did arrive, or a crash before
+    `endReportedAt` was written.
+    """
+    return (f"<!-- agent-cron:end-report task={task.get('id')} "
+            f"origin={end_report_origin()} deadline={fmt_dt(deadline)} -->")
+
+
+def build_end_report(task):
+    """`(body, marker)` of the end-report comment. Raises ValueError.
+
+    Numbers, ids and timestamps only: never the prompt, the payload argv or
+    cwd, anything a run printed, or the node name (the issue may be public;
+    the marker carries a digest of it instead). The first line is a heading that says
+    `종료 보고`, which is what timed_test_deadline_scan.py reads as the verdict
+    of a booked deadline.
+    """
+    task_id = str(task.get('id') or '')
+    if _VALID_TASK_ID.fullmatch(task_id) is None:
+        raise ValueError('task id is not valid')
+    deadline = task_deadline(task)
+    ended = parse_dt(task.get('endedAt'), 'endedAt')
+    if deadline is None or ended is None:
+        raise ValueError('task has no deadline or has not ended')
+    stats = end_report_stats(task)
+    window = ''
+    if stats['runs'] > stats['retained']:
+        window = f" (보관된 최근 {stats['retained']}회 기준)"
+    last = _fmt_kst(stats['lastRunAt']) if stats['lastRunAt'] is not None else '없음'
+    marker = end_report_marker(task, deadline)
+    lines = [
+        f'## 감시 종료 보고 — {task_id} (실제 종료 {_fmt_kst(ended)})',
+        '',
+        f'- 선언 기한: {_fmt_kst(deadline)}',
+        f'- 실제 종료: {_fmt_kst(ended)}',
+        f"- 실행 횟수: {stats['runs']}회",
+        f"- 성공 / 실패: {stats['success']}회 / {stats['failure']}회{window}",
+        f'- 마지막 실행: {last}',
+        '',
+        'agent-cron이 기한이 지난 작업을 비활성화하고 남긴 자동 보고입니다. '
+        '작업 지시문 · 명령 · 실행 출력은 싣지 않습니다.',
+        '',
+        marker,
+    ]
+    return '\n'.join(lines) + '\n', marker
+
+
+class EndReportError(Exception):
+    """A posting attempt that did not put the report on the issue."""
+
+    def __init__(self, error_class, detail=''):
+        super().__init__(error_class)
+        self.error_class = error_class
+        self.detail = detail
+
+
+def _gh(args, stdin_text=''):
+    env = os.environ.copy()
+    env.setdefault('GH_PROMPT_DISABLED', '1')
+    env.setdefault('NO_COLOR', '1')
+    try:
+        proc = subprocess.run(
+            [gh_bin(), *args], input=stdin_text, capture_output=True,
+            encoding='utf-8', errors='replace', env=env, timeout=END_REPORT_GH_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired:
+        raise EndReportError('gh-timeout', f'no answer within {END_REPORT_GH_TIMEOUT_SEC}s') from None
+    except (FileNotFoundError, PermissionError) as e:
+        raise EndReportError('gh-missing', type(e).__name__) from None
+    except OSError as e:
+        raise EndReportError('gh-failed', short_text(str(e), 300)) from None
+    if proc.returncode != 0:
+        raise EndReportError('gh-failed', f'rc={proc.returncode}: {(proc.stderr or "").strip()[:300]}')
+    return proc.stdout or ''
+
+
+# ccc-side-effect: agent_cron.end_report
+def post_end_report(task):
+    """Put the task's end report on its tracking issue; `posted` or `already-posted`.
+
+    The issue is read first: when it already carries this task's marker for
+    this deadline nothing is posted. Raises EndReportError when the report is
+    not known to be on the issue.
+    """
+    try:
+        repo, number = parse_tracking_issue(task.get('trackingIssue'))
+        body, marker = build_end_report(task)
+    except ValueError as e:
+        raise EndReportError('invalid-task', short_text(str(e), 300)) from None
+    # Same stance as the owner spool: without the canonical redactor nothing
+    # leaves the node, and a body that looks like a credential is not sent.
+    if _canonical_redaction is None:
+        raise EndReportError('redaction-unavailable')
+    try:
+        blocked = bool(_canonical_redaction.contains_credential(body))
+    except Exception:
+        blocked = True
+    if blocked:
+        raise EndReportError('body-blocked')
+    existing = _gh(['api', '--paginate', f'repos/{repo}/issues/{number}/comments',
+                    '--jq', '.[].body'])
+    if marker in existing:
+        return 'already-posted'
+    _gh(['issue', 'comment', str(number), '--repo', repo, '--body-file', '-'], body)
+    return 'posted'
+
+
+def _update_end_state(task_id, mutate):
+    """Run `mutate(task)` on the stored task under the store lock.
+
+    Returns a detached copy of the task after the write, or None when the task
+    is gone or `mutate` returned False (nothing is written then). A store that
+    cannot be read or written raises.
+    """
+    with store_lock():
+        fresh, errors = load_doc()
+        if errors or not isinstance(fresh, dict):
+            detail = '; '.join(str(error) for error in errors or ['root is not an object'])
+            raise RuntimeError(f'task store load failed during end handling: {detail[:2000]}')
+        target = task_by_id(fresh, task_id)
+        if target is None or mutate(target) is False:
+            return None
+        write_store(store, fresh)
+        return json.loads(json.dumps(target))
+
+
+# ccc-side-effect: agent_cron.end_report_alarm
+def record_end_report_alarm(task, attempt, reason, at, error=None):
+    """Owner alarm for a report that cannot be posted, through the failure-alarm spool."""
+    task_id = str(task.get('id'))
+    issue = task.get('trackingIssue')
+    if reason == 'recovered':
+        text = (f'agent-cron end-report alarm cleared: the end report of task {task_id} is on '
+                f'{issue} (attempt {attempt}/{END_REPORT_MAX_ATTEMPTS})')
+    else:
+        lines = [
+            f"agent-cron end-report alarm: task {task_id} ended at {task.get('endedAt')} "
+            f"(deadline {task.get('deadline')}) but its end report could not be posted to "
+            f"{issue} (attempt {attempt}/{END_REPORT_MAX_ATTEMPTS}, "
+            f"{getattr(error, 'error_class', 'error')})"]
+        # gh's own stderr is the only free text here; it goes through the
+        # owner redaction, and is dropped when that cannot be guaranteed.
+        detail = redact_for_owner(getattr(error, 'detail', ''), 300)
+        if detail:
+            lines.append(f'detail: {detail}')
+        if reason == 'gave-up':
+            lines.append(
+                'no further attempt is made; post the report by hand, or re-arm with: '
+                f'agent-cron.sh enable {task_id} (the next tick ends the task again and '
+                'retries; a report already on the issue is not repeated)')
+        else:
+            lines.append(
+                f'the task stays disabled and the post is retried with backoff until attempt '
+                f'{END_REPORT_MAX_ATTEMPTS}, about 10.5 h after the end; check that gh is '
+                'installed and authenticated for the scheduler account')
+        text = '\n'.join(lines)
+    # One relay condition per ended task (#2674), keyed by its endedAt, so the
+    # "cleared" notice stops the re-notify chain of the alarm before it.
+    text = with_condition_markers(text, [condition_marker(
+        'end', task_id, {'alertedAt': task.get('endedAt'), 'reason': reason})])
+    return write_failure_alarm_spool(
+        task_id, f'end-report-{attempt}', text, [f'end-report={reason}'], at)
+
+
+def _settle_end_report(task_id, at):
+    """One posting attempt for one ended task. Never raises.
+
+    Order matters: the attempt is counted in the store BEFORE anything is sent,
+    so a crash or a kill between the two can cost an attempt but never produce
+    an unbounded series of comments; `endReportedAt` is written only after the
+    report is known to be on the issue. If that last write fails, the next
+    attempt finds the comment by its marker and records it without posting.
+    """
+    def claim(task):
+        if not end_report_due(task, at):
+            return False  # another tick got here first, or the task changed
+        task['endReportAttempts'] = _end_attempts(task) + 1
+        return True
+
+    try:
+        task = _update_end_state(task_id, claim)
+    except Exception as e:
+        return {'taskId': task_id, 'state': 'store-error', 'error': short_text(str(e), 300)}
+    if task is None:
+        return {'taskId': task_id, 'state': 'skipped'}
+    attempt = _end_attempts(task)
+    result = {'taskId': task_id, 'trackingIssue': task.get('trackingIssue'),
+              'attempt': attempt, 'maxAttempts': END_REPORT_MAX_ATTEMPTS}
+    try:
+        outcome = post_end_report(task)
+    except Exception as e:
+        error = e if isinstance(e, EndReportError) else EndReportError('error', short_text(str(e), 300))
+        gave_up = attempt >= END_REPORT_MAX_ATTEMPTS
+        result.update({'state': 'gave-up' if gave_up else 'pending',
+                       'errorClass': error.error_class})
+        detail = redact_for_owner(error.detail, 300)
+        if detail:
+            result['error'] = detail
+        if gave_up or attempt == END_REPORT_ALERT_AFTER:
+            result['alarm'] = record_end_report_alarm(
+                task, attempt, 'gave-up' if gave_up else 'failed', at, error)
+        return result
+
+    def mark(task):
+        task['endReportedAt'] = fmt_dt(at)
+        return True
+
+    try:
+        _update_end_state(task_id, mark)
+    except Exception as e:
+        result.update({'state': 'posted-unrecorded', 'outcome': outcome,
+                       'error': short_text(str(e), 300)})
+        return result
+    result.update({'state': outcome, 'reportedAt': fmt_dt(at)})
+    if attempt > END_REPORT_ALERT_AFTER:
+        result['alarm'] = record_end_report_alarm(task, attempt, 'recovered', at)
+    return result
+
+
+def _end_passed_deadlines(at):
+    """End every task past its deadline that still has to be ended (`_end_needed`).
+
+    Returns `(ended, deferred, pending)` task-id lists; `pending` are the ended
+    tasks with a posting attempt due now. Raises when the store cannot be read
+    or written — nothing is posted for an end that is not on disk.
+    """
+    ended = []
+    deferred = []
+    pending = []
+    with store_lock():
+        fresh, errors = load_doc()
+        if errors or not isinstance(fresh, dict):
+            detail = '; '.join(str(error) for error in errors or ['root is not an object'])
+            raise RuntimeError(f'task store load failed during end handling: {detail[:2000]}')
+        for task, deadline in _past_deadline(fresh.get('tasks'), at):
+            verdict, report_due = _end_step(task, deadline, at)
+            if verdict == 'ended':
+                ended.append(task.get('id'))
+            elif verdict == 'deferred':
+                deferred.append(task.get('id'))
+            if report_due:
+                pending.append(task.get('id'))
+        if ended:
+            write_store(store, fresh)
+    return ended, deferred, pending
+
+
+def end_sweep_lock_path():
+    base = store.parent if str(store.parent) != '.' else Path.cwd()
+    return base / 'locks' / 'deadline-end.flock'
+
+
+def process_deadlines(data, at):
+    """Deadline end handling for one `scheduler --execute` tick. Never raises.
+
+    `data` (the store as this process read it) is only a cheap guard so a node
+    with no deadline task pays nothing per tick; every decision is taken from
+    a fresh read under the store lock. The network calls run outside that lock
+    — `gh` can take seconds — under a non-blocking sweep lock instead, so two
+    overlapping ticks cannot both post; the kernel drops it if this process dies.
+    """
+    out = {'state': 'none', 'ended': [], 'deferred': [], 'reports': []}
+    try:
+        tasks = data.get('tasks') if isinstance(data, dict) else None
+        if not any(isinstance(task, dict) and task.get('deadline') for task in tasks or []):
+            return out
+        at = _as_dt(at) or datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        path = end_sweep_lock_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _secure_fs.flock_guard(path, blocking=False) as acquired:
+            if not acquired:
+                return {**out, 'state': 'busy'}
+            out['ended'], out['deferred'], pending = _end_passed_deadlines(at)
+            for task_id in pending:
+                out['reports'].append(_settle_end_report(task_id, at))
+    except Exception as e:
+        return {**out, 'state': 'error', 'error': short_text(str(e), 300)}
+    if out['ended'] or out['deferred'] or out['reports']:
+        out['state'] = 'handled'
+    return out
+
+
 def _refresh_locked_task(task_id, plan_at):
     """Re-read one task under its held run lock and re-plan only it (#2741).
 
@@ -2351,6 +2904,11 @@ def run_execute(data, task_id, at_value, as_json, plan_row=None, plan_at=None): 
         return {**base, 'ok': True, 'status': 'run-limit-reached', 'runLimit': current_limit, 'mutations': mutation_flags(False, False, False)}, as_json, 0
     if not task.get('enabled'):
         return {**base, 'ok': True, 'status': 'disabled', 'mutations': mutation_flags(False, False, False)}, as_json, 0
+    if row.get('status') == 'deadline-passed':
+        # #3102: never run past the deadline. The end itself (disable + end
+        # report) belongs to the scheduler tick, not to a manual run.
+        return {**base, 'ok': True, 'status': 'deadline-passed', 'end': end_metadata(task, plan_at),
+                'mutations': mutation_flags(False, False, False)}, as_json, 0
     if not row.get('due'):
         return {**base, 'ok': True, 'status': 'not-due', 'mutations': mutation_flags(False, False, False)}, as_json, 0
     at = parse_dt(plan_at, '--at')
@@ -2399,7 +2957,8 @@ def run_execute(data, task_id, at_value, as_json, plan_row=None, plan_at=None): 
             # disabled / run-limit-reached say why; anything else (already
             # run, rescheduled, waiting on retry backoff) is simply not due.
             planned = refreshed.get('status')
-            skip = {'ok': True, 'status': planned if planned in {'disabled', 'run-limit-reached'} else 'not-due'}
+            skip = {'ok': True, 'status': planned if planned in {
+                'disabled', 'run-limit-reached', 'deadline-passed'} else 'not-due'}
         return {**base, **skip, 'runId': run_id, 'staleDefinition': True,
                 'lock': {'state': lock.get('state'), 'path': lock.get('path'), 'release': early_release},
                 'mutations': mutation_flags(True, False, False)}, as_json, 0 if skip['ok'] and early_release.get('ok') else 1
@@ -2657,6 +3216,15 @@ def emit_list(data, as_json):
     for task in norm['tasks']:
         tools = ','.join(task['allowedTools']) if task['allowedTools'] else '(default)'
         print(f"| `{task['id']}` | `{task['schedule']}` | {str(task['enabled']).lower()} | `{task['notify']}` | `{task['catchUpPolicy']}` | `{tools}` | `{task.get('lastStatus') or 'unknown'}` |")
+    with_deadline = [task for task in norm['tasks'] if task.get('deadline')]
+    if with_deadline:
+        # #3102: a separate table so the main one keeps its columns.
+        print('\n## Deadlines\n')
+        print('| id | deadline | tracking issue | on end | ended at | end report |')
+        print('|---|---|---|---|---|---|')
+        for task in with_deadline:
+            view = end_view(task) or {}
+            print(f"| `{task['id']}` | `{task['deadline']}` | `{task.get('trackingIssue') or ''}` | `{end_action(task)}` | `{view.get('endedAt') or ''}` | `{view.get('report') or ''}` |")
 
 
 def _crud_str(value, flag):
@@ -2701,6 +3269,9 @@ CRUD_VALUE_FLAGS = {
     '--catch-up-policy': ('fields', 'catchUpPolicy', _crud_str),
     '--anchor-at': ('fields', 'anchorAt', _crud_str),
     '--not-before': ('fields', 'notBefore', _crud_str),
+    '--deadline': ('fields', 'deadline', _crud_str),
+    '--tracking-issue': ('fields', 'trackingIssue', _crud_str),
+    '--on-end': ('fields', 'onEnd', _crud_str),
     '--redact-profile': ('fields', 'redactProfile', _crud_str),
     '--allowed-tools': ('fields', 'allowedTools', _crud_csv),
     '--success-exit-codes': ('fields', 'successExitCodes', _crud_int_csv),
@@ -2777,6 +3348,12 @@ def _crud_add(data, base, as_json, task_id, fields, payload, argv, disabled):
         parse_dt(task.get('notBefore'), 'notBefore')
         # #2314: --at overrides the creation clock, as it does for due/run.
         created = parse_dt(at_raw, '--at') if at_raw else datetime.now(timezone.utc).replace(microsecond=0)
+        # #3102: a deadline that is already over would end the task on the
+        # next tick, and with onEnd=report post a comment for a task that
+        # never ran. On `add` that is a typo; `edit` may set one to end early.
+        deadline = parse_deadline(task.get('deadline'), 'deadline')
+        if deadline is not None and deadline <= created:
+            raise ValueError(f"deadline {task['deadline']} is not in the future")
     except ValueError as e:
         return {**base, 'ok': False, 'error': f'invalid schedule bounds: {e}'}, as_json, 2
     # #2314: a never-run cron task scans occurrences from 366 days back, so a
@@ -2817,9 +3394,15 @@ def _crud_edit(data, base, as_json, task_id, fields, payload, argv, disabled):
         merged_payload.update(payload)
         merged_payload.setdefault('kind', 'prompt')
         updated['payload'] = merged_payload
+    if 'deadline' in fields and fields['deadline'] != task.get('deadline'):
+        # #3102: a new deadline is a new window — forget how the old one ended,
+        # so the task can end (and report) again once it is enabled.
+        for field in END_STATE_FIELDS:
+            updated.pop(field, None)
     try:
         parse_schedule(updated.get('schedule') or '', updated.get('timezone', 'UTC'))
         parse_dt(updated.get('notBefore'), 'notBefore')
+        parse_deadline(updated.get('deadline'), 'deadline')
     except ValueError as e:
         return {**base, 'ok': False, 'error': f'invalid schedule bounds: {e}'}, as_json, 2
     candidate = {**data, 'tasks': [updated if t is task else t for t in tasks]}
