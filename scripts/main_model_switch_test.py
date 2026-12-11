@@ -105,6 +105,14 @@ FAKE_SYSTEMCTL = textwrap.dedent(
         print(state["pids"].get(unit, 0))
         print(fixture.get("environment", {}).get(unit, ""))
         sys.exit(0)
+    if argv[:1] == ["is-enabled"]:
+        # Only units named in the fixture answer; others look unknown (exit 3,
+        # no output), which the switch treats as in scope.
+        enablement = fixture.get("enablement", {}).get(argv[1])
+        if enablement is None:
+            sys.exit(3)
+        print(enablement)
+        sys.exit(0 if enablement in ("enabled", "static") else 1)
     if argv[:1] == ["is-active"]:
         active = argv[1] in fixture.get("active", [])
         print("active" if active else "inactive")
@@ -631,6 +639,66 @@ class RestartTests(SwitchTestBase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("systemd-run", proc.stdout)
         self.assertFalse(any(c[:1] in (["restart"], ["stop"], ["start"]) for c in self._calls()))
+
+
+
+class RetiredUnitTests(SwitchTestBase):
+    """#3113: a disabled/masked, inactive bridge keeps a stale main drop-in."""
+
+    def _retire_matrix_on_new_env(self, enablement: str = "disabled") -> Path:
+        # The live hande bridge still uses the old matrix env; the retired matrix
+        # bridge was left on an env that already has the target name.
+        stale = self.envd / "matrix-new-high.env"
+        stale.write_text(f"ANTHROPIC_MODEL=claude-stale-0\nCLAUDE_CLI_PATH=/opt/{SENTINEL}\n")
+        stale.chmod(0o600)
+        self.mx_drop.unlink()
+        self._dropin("ccc-matrix-bridge.service", stale, slug="stale-high")
+        self.fixture["enablement"] = {"ccc-matrix-bridge.service": enablement}
+        return self.sysd / "ccc-matrix-bridge.service.d" / f"{MAIN}stale-high.conf"
+
+    def test_disabled_inactive_unit_is_skipped_and_untouched(self) -> None:
+        for enablement in ("disabled", "masked"):
+            with self.subTest(enablement=enablement):
+                self.tearDown()
+                self.setUp()
+                stale_drop = self._retire_matrix_on_new_env(enablement)
+                before = stale_drop.read_bytes()
+                proc = self._run()
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn(f"ccc-matrix-bridge.service: {enablement} and not active; skipped",
+                              proc.stdout + proc.stderr)
+                self.assertEqual(stale_drop.read_bytes(), before)
+                hd = self.sysd / "ccc-hande-bridge.service.d" / f"{MAIN}new-high.conf"
+                self.assertIn(f"EnvironmentFile={self.envd / 'matrix-new-high.env'}\n",
+                              hd.read_text())
+                self.assertEqual(
+                    self._env_value(self.envd / "matrix-new-high.env", "ANTHROPIC_MODEL"),
+                    NEW_MODEL)
+
+    def test_include_disabled_keeps_the_old_refusal(self) -> None:
+        self._retire_matrix_on_new_env()
+        before = self._snapshot()
+        proc = self._run("--include-disabled")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("two env files would both become", proc.stdout + proc.stderr)
+        self.assertEqual(self._snapshot(), before)
+
+    def test_disabled_but_active_unit_is_still_switched(self) -> None:
+        self.fixture["enablement"] = {"ccc-matrix-bridge.service": "disabled"}
+        self.fixture["active"] = ["ccc-matrix-bridge.service"]
+        proc = self._run()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("skipped, drop-ins", proc.stdout + proc.stderr)
+        d = self.sysd / "ccc-matrix-bridge.service.d"
+        self.assertTrue((d / f"{MAIN}new-high.conf").exists())
+        self.assertFalse(self.mx_drop.exists())
+
+    def test_enabled_unit_is_switched(self) -> None:
+        self.fixture["enablement"] = {"ccc-matrix-bridge.service": "enabled"}
+        proc = self._run()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(
+            (self.sysd / "ccc-matrix-bridge.service.d" / f"{MAIN}new-high.conf").exists())
 
 
 if __name__ == "__main__":
