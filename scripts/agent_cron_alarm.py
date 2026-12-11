@@ -421,11 +421,11 @@ def dead_lock_transition(prev: Any, *, dead: bool, scheduled_at: str | None,
 # Relay condition markers (#2674): a firing alarm *opens* `ac:<scope>:<id>:<alertedAt>`,
 # its "cleared" notice *resolves* the same key, so the fleet alert relay stops
 # re-notifying the alarm once it cleared. The id is a short digest of the task
-# id (scope `task`/`dead`/`end`, #3102) or `node`: a raw task id can be longer than the owner
+# id (scope `task`/`dead`/`end`/`book`, #3102) or `node`: a raw task id can be longer than the owner
 # spool's 24-char masking run, and `:` keeps every key segment under it.
 def condition_marker(scope: str, ident: str, event: dict[str, Any] | None) -> str | None:
     """`@fleet-alert opens=…`/`resolves=…` for one alarm event, or None without an alertedAt."""
-    if not isinstance(event, dict) or scope not in ('task', 'node', 'dead', 'end'):
+    if not isinstance(event, dict) or scope not in ('task', 'node', 'dead', 'end', 'book'):
         return None
     stamp = re.sub(r'[^0-9TZ]', '', str(event.get('alertedAt') or ''))
     if not re.fullmatch(r'\d{8}T\d{6}Z', stamp):

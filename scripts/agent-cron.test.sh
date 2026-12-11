@@ -1450,5 +1450,34 @@ ok "#3102 a later tick posts nothing more" 'jq -e ".deadlineEnd.reports == []" <
 out="$(dl list 2>&1)"
 ok "#3102 list shows the deadline table with the end state" 'grep -q "^## Deadlines" <<<"$out" && grep -qF "| \`dl-watch\` | \`2026-12-08T23:59:00+09:00\` | \`example-org/example-repo#12\` | \`report\` | \`2026-12-08T15:00:00Z\` | \`posted\` |" <<<"$out"'
 
+# #3102 stage 2: the reservation comment, through the shell wrapper. The engine
+# cases and the deadline-scanner checks live in agent_cron_reservation_test.py;
+# these pin the operator surface: add only records the request (no gh call),
+# the next tick posts one comment that states the end in KST without the words
+# the scanner reads as a verdict, and registering the same task again posts
+# nothing. Same recorder gh as above — nothing here reaches GitHub.
+RS="$TMP/reservation"; mkdir -p "$RS/gh"
+cp "$DL/gh/gh" "$RS/gh/gh"
+rs() { CCC_AGENT_CRON_STORE="$RS/tasks.json" CCC_PUSH_SPOOL="$RS/spool" CCC_AGENT_CRON_GH_BIN="$RS/gh/gh" CCC_NODE=rs-node-zq7 bash "$CMD" "$@"; }
+rs_add() { rs add --at "$1" rs-watch --schedule "0 0 1 1 *" --prompt "RS-PROMPT-TEXT" --deadline 2026-12-20T23:59:00+09:00 --tracking-issue "example-org/example-repo#12" --on-end report --json 2>&1; }
+# shellcheck disable=SC2034  # read via eval inside ok()
+{ out="$(rs_add 2026-12-01T00:00:00Z)"; rc=$?; }
+ok "#3102 add records the reservation request and calls no gh" '[ "$rc" = 0 ] && jq -e ".reservation.state == \"pending\" and .reservation.requested == true and .task.reservationDeadline == \"2026-12-20T14:59:00Z\" and .task.reservationRequestedAt == \"2026-12-01T00:00:00Z\"" <<<"$out" >/dev/null && [ ! -e "$RS/gh/argv.log" ]'
+out="$(rs scheduler --dry-run --json --at 2026-12-01T00:01:00Z)"
+ok "#3102 scheduler --dry-run previews the reservation without posting it" 'jq -e ".reservation == {wouldPost: [\"rs-watch\"]}" <<<"$out" >/dev/null && [ ! -e "$RS/gh/argv.log" ]'
+out="$(rs scheduler --execute --json --at 2026-12-01T00:01:00Z)"
+ok "#3102 the next tick posts the reservation comment on the tracking issue" 'jq -e ".reservation.state == \"handled\" and .reservation.comments[0].state == \"posted\" and .deadlineEnd.state == \"none\"" <<<"$out" >/dev/null && [ "$(grep -c "^issue comment" "$RS/gh/argv.log")" = 1 ] && grep -qx "issue comment 12 --repo example-org/example-repo --body-file -" "$RS/gh/argv.log" && jq -e ".tasks[0] | .enabled == true and .reservationPostedAt == \"2026-12-01T00:01:00Z\" and .reservationAttempts == 1" "$RS/tasks.json" >/dev/null'
+ok "#3102 the reservation states the end in KST and is marked for this task and deadline" '[ "$(head -1 "$RS/gh/comments")" = "## 감시 예약 — \`rs-watch\`" ] && grep -qx -- "- 종료 일시: 2026-12-20 23:59 KST" "$RS/gh/comments" && grep -qE "^<!-- agent-cron:reservation task=rs-watch origin=[0-9a-f]{12} until=2026-12-20T14:59:00Z -->$" "$RS/gh/comments"'
+ok "#3102 the reservation carries no verdict word, prompt or node name" '! grep -q "종료 보고\|판정\|완료\|RS-PROMPT-TEXT\|rs-node-zq7\|노드" "$RS/gh/comments" "$RS/gh/argv.log"'
+rs remove rs-watch >/dev/null 2>&1
+rs_add 2026-12-01T00:10:00Z >/dev/null
+out="$(rs scheduler --execute --json --at 2026-12-01T00:11:00Z)"
+ok "#3102 registering the same task again posts no second comment" 'jq -e ".reservation.comments[0].state == \"already-posted\"" <<<"$out" >/dev/null && [ "$(grep -c "^issue comment" "$RS/gh/argv.log")" = 1 ] && jq -e ".tasks[0].reservationPostedAt == \"2026-12-01T00:11:00Z\"" "$RS/tasks.json" >/dev/null'
+out="$(rs scheduler --execute --json --at 2026-12-01T00:12:00Z)"
+ok "#3102 a later tick has no reservation left to post" 'jq -e ".reservation == {state: \"none\", comments: []}" <<<"$out" >/dev/null && [ "$(grep -c "^issue comment" "$RS/gh/argv.log")" = 1 ]'
+# shellcheck disable=SC2034  # read via eval inside ok()
+out="$(rs list 2>&1)"
+ok "#3102 list shows the reservation state next to the end state" 'grep -qF "| id | deadline | tracking issue | on end | ended at | end report | reservation |" <<<"$out" && grep -qF "| \`rs-watch\` | \`2026-12-20T23:59:00+09:00\` | \`example-org/example-repo#12\` | \`report\` | \`\` | \`\` | \`posted\` |" <<<"$out"'
+
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]
