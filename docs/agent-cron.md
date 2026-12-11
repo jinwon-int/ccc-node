@@ -9,7 +9,9 @@
   (timezone, notify, allowed-tools, `--success-exit-codes 0,1`, payload `--argv/--cwd/--model/--timeout-sec`,
   `--not-before`, `--max-runs`, `--keep-after-run`, `--disabled`, ...;
   `--deadline`, `--tracking-issue`, `--on-end` — see
-  [Deadlines and the end report](#deadlines-and-the-end-report-3102)).
+  [Deadlines and the end report](#deadlines-and-the-end-report-3102)). A task
+  with a deadline and a tracking issue also gets a reservation comment on that
+  issue, posted by the next scheduler tick.
 - `scripts/agent-cron.sh edit <task-id> [same flags as add] [--json]` — set-only
   partial update (schedule/timezone re-validated; payload flags merge, `--argv`
   replaces the whole argv). No clear semantics — unset by remove+add.
@@ -20,7 +22,7 @@
 - `scripts/agent-cron.sh status [--at ISO8601] [--json]` — read-only operator rollup for task health, retry wait/exhaustion, lock state, and last run state.
 - `scripts/agent-cron.sh run <task-id> --dry-run` — execution-plan preview only.
 - `scripts/agent-cron.sh scheduler --dry-run` — one scheduler tick preview.
-- `scripts/agent-cron.sh scheduler --execute` — explicit one-shot execution path for an already-approved scheduler unit. Each tick also ends the tasks whose `deadline` has passed.
+- `scripts/agent-cron.sh scheduler --execute` — explicit one-shot execution path for an already-approved scheduler unit. Each tick also ends the tasks whose `deadline` has passed, and posts the reservation comment a newly registered deadline task owes its tracking issue.
 
 If headless work completes but its run-state commit fails, agent-cron reports
 `status=persist-failed` and converts that run's lock into a non-expiring
@@ -591,18 +593,143 @@ A failed post leaves the task disabled and the report pending
   `agent_cron.end_report` and `agent_cron.end_report_alarm` in
   `architecture/side-effect-contract-v1.json` (`docs/side-effect-contract.md`).
 
+### The reservation comment (#3102 stage 2)
+
+The end report settles a deadline that somebody booked on the issue. Until
+stage 2 that booking was still written by hand — or forgotten, and
+`timed_test_deadline_scan.py` tracks an issue only from a booking. A task that
+is **registered** with a `deadline` that is still ahead and a `trackingIssue`
+now gets the booking from agent-cron: one comment on the tracking issue with
+the end date/time, what happens at the end, how to check it and how a failure
+is classified.
+
+```markdown
+## 감시 예약 — `mail-watch`
+
+- 종료 일시: 2026-12-20 23:59 KST
+- 종료 시 동작: 종료 일시가 지난 뒤 첫 스케줄러 틱에 agent-cron이 작업을 비활성화하고, 이 이슈에 자동 보고 코멘트(실행 횟수 · 성공/실패 횟수 · 마지막 실행 시각)를 남깁니다.
+- 확인 방법: 작업이 등록된 곳에서 `agent-cron.sh list`의 Deadlines 표, 또는 `agent-cron.sh run mail-watch --dry-run --json`의 `end` 항목을 봅니다(둘 다 읽기 전용).
+- 확인 기준: 종료 일시 뒤 이 이슈에 자동 보고 코멘트가 올라오면 정상입니다.
+- 실패 분류:
+  - 게시 실패: 종료 일시 뒤 첫 틱에 자동 보고 코멘트가 올라오지 않은 경우입니다. agent-cron이 간격을 늘려 가며 최대 8회까지(약 10시간 35분에 걸쳐) 게시를 시도하고, 3회째 실패와 마지막 실패 때 오너에게 경보를 보냅니다.
+  - 조기 삭제: 종료 일시 전에 작업이 저장소에서 삭제되면 자동 보고 코멘트는 없습니다. 이때는 사람이 이 이슈에 결과를 직접 적어야 합니다.
+  - 저장소 읽기 실패: 작업 저장소를 읽지 못하는 동안에는 비활성화도 게시도 하지 않습니다. 저장소를 고친 뒤 첫 틱에 처리합니다.
+
+agent-cron이 작업 등록 때 남긴 자동 예약 코멘트입니다. 작업 지시문 · 명령 · 실행 출력은 싣지 않습니다.
+
+<!-- agent-cron:reservation task=mail-watch origin=3f9c1a7b2d4e until=2026-12-20T14:59:00Z -->
+```
+
+With `onEnd: none` the comment says so plainly instead: no automatic report
+follows, a person has to write the result on the issue (확인 기준), and the
+failure to name is 기록 누락, which agent-cron does not detect.
+
+**When it is requested.** `add` and `edit` only *record* that the comment is
+owed, in the same store write as the registration; they stay store-only, call
+no `gh`, and therefore cannot fail or hang because GitHub is unreachable. A
+request is recorded when
+
+- `add` creates a task with both fields;
+- `edit` first gives a task both fields, or changes its deadline (to another
+  instant — the same instant written with another offset is not a change) or
+  its tracking issue;
+- `edit` names `--deadline` or `--tracking-issue` again while the current
+  booking is not on the issue yet. That is how to re-arm a booking that was
+  given up on, and how to book a task that was stored before stage 2 —
+  agent-cron never books such a task by itself, because its owner wrote the
+  booking by hand.
+
+Nothing is requested for a deadline that is not ahead (`add` rejects one;
+`edit` uses one to end a task early) or for a task that has already ended.
+Changing only `onEnd` does not post a second comment: the booking describes
+the `onEnd` the task had when it was posted. `add --disabled` is booked like
+any other task — an `onEnd: report` task is reported at its deadline whether
+or not it is enabled. `--at` sets the clock of the request for `edit` as it
+does for `add`.
+
+**When it is posted.** The next `scheduler --execute` tick posts it, before
+it runs anything, with the same `gh` (and the same account) as the end
+report. `scheduler --dry-run` lists what the next tick would try in
+`reservation.wouldPost`; the tick's result carries
+`reservation` (`state`, `comments`). Nothing is ever posted once the deadline
+has passed — a request that no tick served in time, or whose retries ran into
+the deadline, is shown as `lapsed`. If the scheduler is not running, nothing is
+posted at all.
+
+**Never twice.** The last line is a hidden marker — task id, the same
+`origin` digest as the end report, and the deadline as a UTC instant. Before
+posting, the issue's comments are read; if the marker is there, nothing is
+posted and the booking is recorded as done. So the same task, deadline and
+node never produce a second comment: not after `remove` + `add`, not after a
+`gh` failure or timeout whose request did arrive, not after a crash before
+`reservationPostedAt` was written. A **changed deadline** is a new booking and
+gets a new comment; when the issue already carries a booking of the same task
+for another deadline, the new comment adds a line saying that it replaces the
+earlier one (the earlier comment is left as it is). A changed tracking issue
+gets its comment on the new issue.
+
+**What the deadline scanner reads.** The wording is fixed so that
+`timed_test_deadline_scan.py` takes the comment for a booking and for nothing
+else (`scripts/agent_cron_reservation_test.py` runs the scanner's own
+functions over it):
+
+- exactly one line holds a deadline keyword (`종료 일시`) together with a
+  date, in the form the scanner reads at high confidence
+  (`YYYY-MM-DD HH:MM KST`), and that line holds nothing else. The task id is
+  kept off every such line, because an id may contain a date;
+- the marker's key is `until`, not `deadline` as in the end-report marker: the
+  scanner takes a line with the bare word `deadline` and a date for a booking;
+- none of the words the scanner reads as a verdict or as a finished test
+  appear anywhere — in particular not `종료 보고`, which is the end report's
+  heading, and not `판정` (the comment says 확인 기준);
+- no duration is written as an offset (`N시간 후`), which the scanner's
+  relative mode would report.
+
+The end report that follows the deadline is then the verdict that settles
+this booking.
+
+**What is published.** The task id, the deadline, the `onEnd` choice and fixed
+text. As in the end report: never the prompt, the payload `argv` or `cwd`, the
+schedule, anything a run printed, or the node name; the body is refused when
+the canonical redactor is unavailable or flags it.
+
+**Failure, retry and the alarm** follow the end report exactly, counted from
+`reservationRequestedAt` instead of `endedAt`: at most 8 attempts
+(`reservationAttempts`), at once and then 5, 15, 35, 75, 155, 315 and 635
+minutes later, one per tick, the attempt counted before anything is sent and
+`reservationPostedAt` written only once the comment is on the issue. The
+failure-alarm spool gets one `action` alarm when the 3rd attempt fails
+(`reservation=failed`), one when the last attempt fails
+(`reservation=gave-up`) and an `info` notice when a later attempt succeeds
+(`reservation=recovered`). A booking that cannot be posted never stops or
+disables the task. After giving up, write the end date/time on the issue by
+hand or re-arm with `agent-cron.sh edit <task-id> --deadline <same value>`: a
+request whose alarm is open keeps its `reservationRequestedAt` and continues
+from attempt 4, so the success that follows clears that alarm. The two effects
+are registered as `agent_cron.reservation_comment` and
+`agent_cron.reservation_alarm` in the side-effect contract.
+
+| Field | Meaning |
+|---|---|
+| `reservationDeadline` | The deadline, as a UTC instant, that the reservation comment is (to be) for. Present only on a task whose `add`/`edit` requested one. |
+| `reservationRequestedAt` | When it was requested; retries count from here. |
+| `reservationAttempts` | Posting attempts made so far. |
+| `reservationPostedAt` | When the comment was confirmed on the issue. |
+
 `list` shows a `## Deadlines` table (deadline, tracking issue, on end, ended at,
-end report: `posted`, `pending`, `gave-up` or `not-requested`). `list --json`
-and `due --json` carry the fields; `status --json` carries `deadline` and the
-`end` state.
+end report: `posted`, `pending`, `gave-up` or `not-requested`; reservation:
+`posted`, `pending`, `gave-up`, `lapsed` or empty). `list --json` carries the
+fields; `due --json`, `status --json` and `run --dry-run --json` carry
+`deadline`, the `end` state and a `reservation` block.
 
 A store that contains these fields cannot be read by a build from before
-#3102 (the task schema rejects unknown fields): remove the fields before
-rolling a node back.
+#3102, and one that contains the `reservation*` fields not by the stage-1
+build either (the task schema rejects unknown fields): remove the fields
+before rolling a node back.
 
 ## Safety boundaries
 
-Read-only/status modes never acquire locks, execute prompts, write bridge spools, install timers, edit crontab/systemd, send Telegram, call providers, or touch remotes. Execution mode may write task history and owner-only redacted spool entries, but still does not install timers or call Telegram/provider APIs directly. The one exception is opt-in per task: `scheduler --execute` posts the `onEnd: report` end-report comment through `gh` once a task's deadline has passed ([Deadlines and the end report](#deadlines-and-the-end-report-3102)). `add`/`remove`/`enable`/`disable` mutate only the validated task store via the same atomic private write path.
+Read-only/status modes never acquire locks, execute prompts, write bridge spools, install timers, edit crontab/systemd, send Telegram, call providers, or touch remotes. Execution mode may write task history and owner-only redacted spool entries, but still does not install timers or call Telegram/provider APIs directly. The one exception is opt-in per task and made only by `scheduler --execute`, through `gh`, on the task's tracking issue: the reservation comment after a task was registered with a `deadline` and a `trackingIssue`, and the `onEnd: report` end-report comment once that deadline has passed ([Deadlines and the end report](#deadlines-and-the-end-report-3102)). `add`/`edit`/`remove`/`enable`/`disable` mutate only the validated task store via the same atomic private write path.
 
 ### Edits during a tick, and per-task lock errors (#2741)
 

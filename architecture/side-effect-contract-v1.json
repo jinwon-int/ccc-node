@@ -181,6 +181,56 @@
       }
     },
     {
+      "operation": "agent_cron.reservation_comment",
+      "owner": "agent-cron deadline reservation issue comment",
+      "registration": {
+        "kind": "python-symbol",
+        "path": "scripts/agent_cron.py",
+        "symbol": "post_reservation"
+      },
+      "external": true,
+      "idempotency": "local-ledger",
+      "idempotency_key": "agent-cron:reservation task=<task-id> origin=<node-name-digest> until=<deadline-utc> (hidden marker line in the comment)",
+      "retry_class": "conditional",
+      "ambiguous_window": "comment accepted by GitHub before reservationPostedAt is written to tasks.json (gh timeout or non-zero exit after the request arrived, a crash before the stamp, or the task removed and added again)",
+      "reconcile": "query",
+      "compensation": "delete",
+      "audit_surface": "tasks.json reservationDeadline/reservationRequestedAt/reservationPostedAt/reservationAttempts plus the tick's reservation.comments rows; the comment body is the task id, the deadline and fixed text (no prompt, argv, schedule, run output or node name)",
+      "approval_boundary": "opt-in per task: add/edit with a deadline still ahead and a trackingIssue record the request (no gh call); one comment on that issue through the scheduler account's gh login; at most 8 attempts, none past the deadline; refused when the canonical redactor is unavailable or flags the body",
+      "recovery": {
+        "before_intent": "safe-replay",
+        "after_intent_before_call": "safe-replay",
+        "after_external_success_before_ack": "reconcile",
+        "after_ack_before_terminal": "safe-replay",
+        "duplicate_restart_replay": "reconcile"
+      }
+    },
+    {
+      "operation": "agent_cron.reservation_alarm",
+      "owner": "agent-cron reservation posting failure owner alarm",
+      "registration": {
+        "kind": "python-symbol",
+        "path": "scripts/agent_cron.py",
+        "symbol": "record_reservation_alarm"
+      },
+      "external": true,
+      "idempotency": "local-ledger",
+      "idempotency_key": "agent-cron-alarm:<task-id>:reservation-<attempt>:reservation=<reason>",
+      "retry_class": "conditional",
+      "ambiguous_window": "tasks.json reservationAttempts already counts the attempt when the spool file is created, so a spool failure loses that one alert instead of repeating it",
+      "reconcile": "receipt",
+      "compensation": "delete",
+      "audit_surface": "body-free spool path plus tasks.json reservationAttempts; alarm text is task id, issue reference, declared deadline, attempt, bounded error class and owner-redacted gh stderr",
+      "approval_boundary": "owner-only recipient; only for tasks that requested a reservation comment; fires on the 3rd failed posting attempt, on giving up after the 8th, and once as an info notice when it clears; ignores the task notify setting",
+      "recovery": {
+        "before_intent": "safe-replay",
+        "after_intent_before_call": "safe-replay",
+        "after_external_success_before_ack": "reconcile",
+        "after_ack_before_terminal": "safe-replay",
+        "duplicate_restart_replay": "reconcile"
+      }
+    },
+    {
       "operation": "external_wait.wake_resume",
       "owner": "bridge external-wait monitor",
       "registration": {

@@ -10,7 +10,7 @@ import shlex as _shlex
 import sys as _sys
 from pathlib import Path as _Path
 
-_USAGE = "Usage: agent-cron.sh [list|validate|status] [--store PATH] [--json]\n       agent-cron.sh add [--at ISO8601] <task-id> --schedule EXPR --prompt TEXT [--name N] [--timezone IANA] [--notify none|owner|owner-on-failure|telegram-chat|telegram-chat-on-failure] [--notify-chat-id ID] [--allowed-tools a,b] [--success-exit-codes 0,1] [--permission-mode M] [--catch-up-policy P] [--max-catchup N] [--lock-timeout-sec N] [--anchor-at ISO] [--not-before ISO] [--max-runs N] [--deadline ISO8601-with-offset] [--tracking-issue OWNER/REPO#N] [--on-end report|none] [--failure-alert-after N] [--failure-tier action|info|notice] [--keep-after-run] [--disabled] [--argv WORD ...] [--cwd DIR] [--model M] [--timeout-sec N] [--output-max-bytes N] [--json]\n       agent-cron.sh edit <task-id> [same flags as add; set-only partial update] [--json]\n       agent-cron.sh remove|enable|disable <task-id> [--json]\n       agent-cron.sh due [--store PATH] [--at ISO8601] [--json]\n       agent-cron.sh lock <task-id> --action acquire|release|probe --run-id ID [--scheduled-at ISO8601] [--at ISO8601] [--json]\n       agent-cron.sh run <task-id> --dry-run [--at ISO8601] [--json]\n       agent-cron.sh scheduler --dry-run|--execute [--at ISO8601] [--max-runs N] [--json]\n\nImplemented slices:\n- list/validate: inspect and validate the task definition store.\n- due: read-only dry-run schedule resolver. It reports due tasks, missed windows,\n  catch-up policy, retryEligibleAt state, and lock paths, but never executes\n  prompts or writes state.\n- lock: local atomic task-lock acquire/release/probe primitives only. It writes\n  lock files under the task store's sibling locks/ directory, but never executes\n  prompts, sends notifications, installs schedulers, or updates task history.\n- run --dry-run: read-only execution-plan preview. It combines due, lock probe,\n  task policy, and headless command metadata, but never acquires locks, executes\n  prompts, sends notifications, installs schedulers, or updates task history.\n- scheduler --dry-run: read-only single-tick scheduler plan. It reports which\n  tasks would run or skip, including retry-due tasks, but never installs timers,\n  acquires locks, executes prompts, writes task state, or sends notifications.\n- scheduler --execute: explicit one-shot scheduler executor for approved live/systemd\n  use. It runs at most --max-runs due/retry-due tasks through the existing run path;\n  it never installs timers or edits crontab/systemd. Each tick also ends the tasks whose\n  deadline has passed: it disables them and, for onEnd=report, posts one end-report\n  comment (counts, ids and timestamps only) on the task's trackingIssue through gh.\n- run: explicit manual execution for due enabled tasks. It acquires the task lock,\n  invokes ccc-headless, records lastRunAt/lastStatus/lastRunId, writes a\n  redacted owner-only bridge spool entry when notify=owner (alias: telegram-owner), appends a\n  bounded runHistory entry, records retryState/retryEligibleAt on failure (a prompt task's\n  auth_failed/cli_missing skips the retry and alerts at once), clears retryState on success, and releases the lock in all normal failure/success\n  paths. Failed runs get a bounded failureClass\n  (auth_failed|cli_missing|timeout|other) in failure-alarm.json next to the\n  store (never in tasks.json); after N consecutive failures (failureAlertAfter,\n  default 3, 0 disables) one owner alarm is spooled regardless of notify;\n  a failing prompt run with no prompt success for more than 7 days (CCC_AGENT_CRON_PROMPT_STALE_DAYS,\n  0 disables) spools one node stale alarm per stale stretch. It still does not call Telegram\n  or provider APIs, install schedulers, mutate crontab/systemd, or touch remotes.\n\nNo direct Telegram/API send, scheduler bootstrap, systemd/crontab writes,\nprovider sends, or remote-node actions are performed by agent-cron itself. The one\nexception is opt-in per task: the onEnd=report end-report comment that\nscheduler --execute posts through gh once a task's deadline has passed.\n"
+_USAGE = "Usage: agent-cron.sh [list|validate|status] [--store PATH] [--json]\n       agent-cron.sh add [--at ISO8601] <task-id> --schedule EXPR --prompt TEXT [--name N] [--timezone IANA] [--notify none|owner|owner-on-failure|telegram-chat|telegram-chat-on-failure] [--notify-chat-id ID] [--allowed-tools a,b] [--success-exit-codes 0,1] [--permission-mode M] [--catch-up-policy P] [--max-catchup N] [--lock-timeout-sec N] [--anchor-at ISO] [--not-before ISO] [--max-runs N] [--deadline ISO8601-with-offset] [--tracking-issue OWNER/REPO#N] [--on-end report|none] [--failure-alert-after N] [--failure-tier action|info|notice] [--keep-after-run] [--disabled] [--argv WORD ...] [--cwd DIR] [--model M] [--timeout-sec N] [--output-max-bytes N] [--json]\n       agent-cron.sh edit <task-id> [same flags as add; set-only partial update] [--json]\n       agent-cron.sh remove|enable|disable <task-id> [--json]\n       agent-cron.sh due [--store PATH] [--at ISO8601] [--json]\n       agent-cron.sh lock <task-id> --action acquire|release|probe --run-id ID [--scheduled-at ISO8601] [--at ISO8601] [--json]\n       agent-cron.sh run <task-id> --dry-run [--at ISO8601] [--json]\n       agent-cron.sh scheduler --dry-run|--execute [--at ISO8601] [--max-runs N] [--json]\n\nImplemented slices:\n- list/validate: inspect and validate the task definition store.\n- due: read-only dry-run schedule resolver. It reports due tasks, missed windows,\n  catch-up policy, retryEligibleAt state, and lock paths, but never executes\n  prompts or writes state.\n- lock: local atomic task-lock acquire/release/probe primitives only. It writes\n  lock files under the task store's sibling locks/ directory, but never executes\n  prompts, sends notifications, installs schedulers, or updates task history.\n- run --dry-run: read-only execution-plan preview. It combines due, lock probe,\n  task policy, and headless command metadata, but never acquires locks, executes\n  prompts, sends notifications, installs schedulers, or updates task history.\n- scheduler --dry-run: read-only single-tick scheduler plan. It reports which\n  tasks would run or skip, including retry-due tasks, but never installs timers,\n  acquires locks, executes prompts, writes task state, or sends notifications.\n- scheduler --execute: explicit one-shot scheduler executor for approved live/systemd\n  use. It runs at most --max-runs due/retry-due tasks through the existing run path;\n  it never installs timers or edits crontab/systemd. Each tick also ends the tasks whose\n  deadline has passed: it disables them and, for onEnd=report, posts one end-report\n  comment (counts, ids and timestamps only) on the task's trackingIssue through gh.\n  A task registered (add/edit) with a deadline that is still ahead and a trackingIssue\n  also gets one reservation comment there, posted by the next tick: the end date/time,\n  what happens at the end and how a failure is classified.\n- run: explicit manual execution for due enabled tasks. It acquires the task lock,\n  invokes ccc-headless, records lastRunAt/lastStatus/lastRunId, writes a\n  redacted owner-only bridge spool entry when notify=owner (alias: telegram-owner), appends a\n  bounded runHistory entry, records retryState/retryEligibleAt on failure (a prompt task's\n  auth_failed/cli_missing skips the retry and alerts at once), clears retryState on success, and releases the lock in all normal failure/success\n  paths. Failed runs get a bounded failureClass\n  (auth_failed|cli_missing|timeout|other) in failure-alarm.json next to the\n  store (never in tasks.json); after N consecutive failures (failureAlertAfter,\n  default 3, 0 disables) one owner alarm is spooled regardless of notify;\n  a failing prompt run with no prompt success for more than 7 days (CCC_AGENT_CRON_PROMPT_STALE_DAYS,\n  0 disables) spools one node stale alarm per stale stretch. It still does not call Telegram\n  or provider APIs, install schedulers, mutate crontab/systemd, or touch remotes.\n\nNo direct Telegram/API send, scheduler bootstrap, systemd/crontab writes,\nprovider sends, or remote-node actions are performed by agent-cron itself. The one\nexception is opt-in per task and made only by scheduler --execute, through gh, on the\ntask's trackingIssue: the reservation comment after a task is registered with a\ndeadline and a trackingIssue, and the onEnd=report end-report comment once that\ndeadline has passed. add/edit themselves stay store-only.\n"
 
 
 def _die(message, code=2):
@@ -525,6 +525,7 @@ def due_plan(data):  # noqa: C901 -- #348 baseline hotspot
             'trackingIssue': task.get('trackingIssue'),
             'onEnd': task.get('onEnd'),
             'end': end_view(task),
+            'reservation': reservation_view(task, at),
             'retryEligibleAt': None,
             'retryAttempt': None,
             'due': False,
@@ -736,6 +737,7 @@ def agent_cron_status(data):
             'lockPath': row.get('lockPath'),
             'deadline': row.get('deadline'),
             'end': row.get('end'),
+            'reservation': row.get('reservation'),
             'error': row.get('error'),
         })
     return {
@@ -834,6 +836,7 @@ def scheduler_plan(data):
                 'at': plan.get('at'),
                 'actions': actions,
                 'deadlineEnd': deadline_end_preview(data, plan.get('at')),
+                'reservation': reservation_preview(data, plan.get('at')),
                 'errors': plan.get('errors', []),
                 'mutations': mutation_flags(False, False, False),
             }, as_json, 0 if plan.get('ok', False) else 1
@@ -868,8 +871,11 @@ def scheduler_execute(data, plan, actions, at_value, as_json, max_runs):
     deadline_end = process_deadlines(data, plan.get('at') or at_value)
     any_task_write = bool(deadline_end.get('ended')) or any(
         report.get('attempt') for report in deadline_end.get('reports') or [])
-    any_spool = any((report.get('alarm') or {}).get('delivery') == 'spooled'
-                    for report in deadline_end.get('reports') or [])
+    # #3102 stage 2: the reservation comments that add/edit left to this tick.
+    reservation = process_reservations(data, plan.get('at') or at_value)
+    posts = (deadline_end.get('reports') or []) + reservation['comments']
+    any_task_write = any_task_write or any(post.get('attempt') for post in reservation['comments'])
+    any_spool = any((post.get('alarm') or {}).get('delivery') == 'spooled' for post in posts)
     for action in selected:
         if _TERMINATION['signum'] is not None:
             break  # #2741: asked to stop; the remaining tasks stay due
@@ -893,6 +899,7 @@ def scheduler_execute(data, plan, actions, at_value, as_json, max_runs):
         **({'terminatedBySignal': terminated} if terminated is not None else {}),
         'deadLockAlarm': dead_lock,
         'deadlineEnd': deadline_end,
+        'reservation': reservation,
         'store': str(store),
         'at': plan.get('at'),
         'plannedActions': len(actions),
@@ -992,6 +999,7 @@ def run_dry_plan(data):
             'headless': headless_metadata(task, execute=False),
             'runLimit': run_limit_metadata(task),
             'end': end_metadata(task, plan.get('at')),
+            'reservation': reservation_view(task, _as_dt(plan.get('at'))),
             'notification': {
                 'policy': notify,
                 'canonicalPolicy': canonical_notify(notify),
@@ -2391,9 +2399,18 @@ def task_deadline(task):
     return parse_deadline(task.get('deadline')) if isinstance(task, dict) else None
 
 
-def _end_attempts(task):
-    value = task.get('endReportAttempts')
+def _attempt_count(task, field):
+    value = task.get(field)
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _end_attempts(task):
+    return _attempt_count(task, 'endReportAttempts')
+
+
+def _post_attempt_due(anchor, attempts, at):
+    """True when posting attempt `attempts + 1` may be made at `at` (see END_REPORT_RETRY_BASE_SEC)."""
+    return at >= anchor + timedelta(seconds=END_REPORT_RETRY_BASE_SEC * (2 ** attempts - 1))
 
 
 def end_view(task):
@@ -2445,7 +2462,7 @@ def end_report_due(task, at):
         ended = parse_dt(task.get('endedAt'), 'endedAt')
     except ValueError:
         return True  # an unreadable stamp must not strand the report
-    return at >= ended + timedelta(seconds=END_REPORT_RETRY_BASE_SEC * (2 ** attempts - 1))
+    return _post_attempt_due(ended, attempts, at)
 
 
 def _past_deadline(tasks, at):
@@ -2648,6 +2665,31 @@ def _gh(args, stdin_text=''):
     return proc.stdout or ''
 
 
+def _require_publishable(body):
+    """Raise EndReportError unless `body` may leave the node.
+
+    Same stance as the owner spool: without the canonical redactor nothing
+    leaves the node, and a body that looks like a credential is not sent.
+    """
+    if _canonical_redaction is None:
+        raise EndReportError('redaction-unavailable')
+    try:
+        blocked = bool(_canonical_redaction.contains_credential(body))
+    except Exception:
+        blocked = True
+    if blocked:
+        raise EndReportError('body-blocked')
+
+
+def _issue_comment_bodies(repo, number):
+    return _gh(['api', '--paginate', f'repos/{repo}/issues/{number}/comments',
+                '--jq', '.[].body'])
+
+
+def _post_issue_comment(repo, number, body):
+    _gh(['issue', 'comment', str(number), '--repo', repo, '--body-file', '-'], body)
+
+
 # ccc-side-effect: agent_cron.end_report
 def post_end_report(task):
     """Put the task's end report on its tracking issue; `posted` or `already-posted`.
@@ -2661,21 +2703,10 @@ def post_end_report(task):
         body, marker = build_end_report(task)
     except ValueError as e:
         raise EndReportError('invalid-task', short_text(str(e), 300)) from None
-    # Same stance as the owner spool: without the canonical redactor nothing
-    # leaves the node, and a body that looks like a credential is not sent.
-    if _canonical_redaction is None:
-        raise EndReportError('redaction-unavailable')
-    try:
-        blocked = bool(_canonical_redaction.contains_credential(body))
-    except Exception:
-        blocked = True
-    if blocked:
-        raise EndReportError('body-blocked')
-    existing = _gh(['api', '--paginate', f'repos/{repo}/issues/{number}/comments',
-                    '--jq', '.[].body'])
-    if marker in existing:
+    _require_publishable(body)
+    if marker in _issue_comment_bodies(repo, number):
         return 'already-posted'
-    _gh(['issue', 'comment', str(number), '--repo', repo, '--body-file', '-'], body)
+    _post_issue_comment(repo, number, body)
     return 'posted'
 
 
@@ -2736,19 +2767,24 @@ def record_end_report_alarm(task, attempt, reason, at, error=None):
         task_id, f'end-report-{attempt}', text, [f'end-report={reason}'], at)
 
 
-def _settle_end_report(task_id, at):
-    """One posting attempt for one ended task. Never raises.
+def _settle_issue_post(task_id, at, kind):
+    """One posting attempt for one tracking-issue comment of one task. Never raises.
+
+    `kind` names what differs between the end report and the reservation
+    comment: the due test, the two state fields, the poster and the alarm.
 
     Order matters: the attempt is counted in the store BEFORE anything is sent,
     so a crash or a kill between the two can cost an attempt but never produce
-    an unbounded series of comments; `endReportedAt` is written only after the
-    report is known to be on the issue. If that last write fails, the next
+    an unbounded series of comments; the posted stamp is written only after
+    the comment is known to be on the issue. If that last write fails, the next
     attempt finds the comment by its marker and records it without posting.
     """
+    attempts_field, posted_field = kind['attemptsField'], kind['postedField']
+
     def claim(task):
-        if not end_report_due(task, at):
+        if not kind['due'](task, at):
             return False  # another tick got here first, or the task changed
-        task['endReportAttempts'] = _end_attempts(task) + 1
+        task[attempts_field] = _attempt_count(task, attempts_field) + 1
         return True
 
     try:
@@ -2757,11 +2793,11 @@ def _settle_end_report(task_id, at):
         return {'taskId': task_id, 'state': 'store-error', 'error': short_text(str(e), 300)}
     if task is None:
         return {'taskId': task_id, 'state': 'skipped'}
-    attempt = _end_attempts(task)
+    attempt = _attempt_count(task, attempts_field)
     result = {'taskId': task_id, 'trackingIssue': task.get('trackingIssue'),
               'attempt': attempt, 'maxAttempts': END_REPORT_MAX_ATTEMPTS}
     try:
-        outcome = post_end_report(task)
+        outcome = kind['post'](task)
     except Exception as e:
         error = e if isinstance(e, EndReportError) else EndReportError('error', short_text(str(e), 300))
         gave_up = attempt >= END_REPORT_MAX_ATTEMPTS
@@ -2771,24 +2807,42 @@ def _settle_end_report(task_id, at):
         if detail:
             result['error'] = detail
         if gave_up or attempt == END_REPORT_ALERT_AFTER:
-            result['alarm'] = record_end_report_alarm(
+            result['alarm'] = kind['alarm'](
                 task, attempt, 'gave-up' if gave_up else 'failed', at, error)
         return result
 
-    def mark(task):
-        task['endReportedAt'] = fmt_dt(at)
+    same = kind.get('same')
+
+    def mark(stored):
+        if same is not None and not same(task, stored):
+            return False  # registered for something else while gh was running
+        stored[posted_field] = fmt_dt(at)
         return True
 
     try:
-        _update_end_state(task_id, mark)
+        marked = _update_end_state(task_id, mark)
     except Exception as e:
         result.update({'state': 'posted-unrecorded', 'outcome': outcome,
                        'error': short_text(str(e), 300)})
         return result
-    result.update({'state': outcome, 'reportedAt': fmt_dt(at)})
+    if marked is None and same is not None:
+        # The comment is on the issue, but the stored task no longer asks for
+        # it (removed, or its deadline / issue changed meanwhile).
+        result.update({'state': 'superseded', 'outcome': outcome})
+        return result
+    result.update({'state': outcome, kind['stampKey']: fmt_dt(at)})
     if attempt > END_REPORT_ALERT_AFTER:
-        result['alarm'] = record_end_report_alarm(task, attempt, 'recovered', at)
+        result['alarm'] = kind['alarm'](task, attempt, 'recovered', at)
     return result
+
+
+def _settle_end_report(task_id, at):
+    """One posting attempt for one ended task's end report. Never raises."""
+    return _settle_issue_post(task_id, at, {
+        'due': end_report_due, 'post': post_end_report, 'alarm': record_end_report_alarm,
+        'attemptsField': 'endReportAttempts', 'postedField': 'endReportedAt',
+        'stampKey': 'reportedAt',
+    })
 
 
 def _end_passed_deadlines(at):
@@ -2851,6 +2905,334 @@ def process_deadlines(data, at):
         return {**out, 'state': 'error', 'error': short_text(str(e), 300)}
     if out['ended'] or out['deferred'] or out['reports']:
         out['state'] = 'handled'
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Reservation comment (#3102 stage 2)
+#
+# The owner rule asks every future-ending test to carry its absolute KST end
+# in the tracking issue, and timed_test_deadline_scan.py tracks an issue only
+# from such a booking. Stage 1 made agent-cron write the end; this writes the
+# booking: a task registered with a `deadline` that is still ahead and a
+# `trackingIssue` gets one comment on that issue stating the end date/time,
+# what happens then and how a failure is classified.
+#
+# `add`/`edit` only record that the comment is owed (in the same store write
+# as the registration, so they stay store-only and cannot fail or hang on
+# GitHub); the next `scheduler --execute` tick posts it, with the same gh
+# account, marker check, bounded retry and owner alarm as the end report.
+# A task that carries no request — every task stored before this, and every
+# task without both fields — is never touched.
+RESERVATION_STATE_FIELDS = (
+    'reservationDeadline', 'reservationRequestedAt', 'reservationPostedAt', 'reservationAttempts',
+)
+
+
+def reservation_target(task):
+    """`(deadline, issue)` a reservation comment of this task is for, or None.
+
+    The deadline is the UTC instant as text, so the same moment written with
+    another offset is the same booking.
+    """
+    if not isinstance(task, dict):
+        return None
+    issue = task.get('trackingIssue')
+    try:
+        deadline = task_deadline(task)
+        if deadline is None or not issue:
+            return None
+        parse_tracking_issue(issue)
+    except ValueError:
+        return None
+    return fmt_dt(deadline), issue
+
+
+def _reservation_open(task, at=None):
+    """True while the recorded request still describes the task and its deadline is ahead."""
+    target = reservation_target(task)
+    if target is None or target[0] != task.get('reservationDeadline') or task.get('endedAt'):
+        return False
+    return at is None or task_deadline(task) > at
+
+
+def request_reservation(task, previous, at, renew):
+    """Record on `task`, about to be stored by add/edit, the reservation comment it owes.
+
+    `previous` is the task as it was stored (None on `add`); `renew` says the
+    command named `--deadline` or `--tracking-issue`. A request is recorded
+    when the booking is new or changed, and when one of the two flags is
+    given again while the current booking is not on the issue yet — that is
+    how a booking that was given up on, or a task stored before this
+    existed, is (re-)armed. Nothing is owed for a deadline that is not ahead
+    or a task that has ended; a booking that changed to one of those forgets
+    its state. Returns True when a request was recorded.
+    """
+    target = reservation_target(task)
+    changed = previous is None or reservation_target(previous) != target
+    if target is None or task.get('endedAt') or task_deadline(task) <= at:
+        if changed:
+            for field in RESERVATION_STATE_FIELDS:
+                task.pop(field, None)
+        return False
+    posted = bool(task.get('reservationPostedAt')) and task.get('reservationDeadline') == target[0]
+    if not changed and (posted or not renew):
+        return False
+    # A request whose alarm is open (the 3rd attempt failed, nothing posted)
+    # keeps its stamp and continues from the alarm threshold, like a re-armed
+    # end report: the alarm before it is not repeated, the attempts after it
+    # are made again, and a success is still announced as "cleared" for the
+    # same relay condition. Any other request starts from nothing.
+    alarmed = (not task.get('reservationPostedAt') and task.get('reservationRequestedAt')
+               and _attempt_count(task, 'reservationAttempts') >= END_REPORT_ALERT_AFTER)
+    requested_at = task.get('reservationRequestedAt') if alarmed else fmt_dt(at)
+    for field in RESERVATION_STATE_FIELDS:
+        task.pop(field, None)
+    task['reservationDeadline'] = target[0]
+    task['reservationRequestedAt'] = requested_at
+    if alarmed:
+        task['reservationAttempts'] = END_REPORT_ALERT_AFTER
+    return True
+
+
+def reservation_view(task, at=None):
+    """How a task's reservation comment stands — ids, counts and timestamps only."""
+    if not isinstance(task, dict) or not task.get('reservationDeadline'):
+        return None
+    attempts = _attempt_count(task, 'reservationAttempts')
+    if task.get('reservationPostedAt'):
+        state = 'posted'
+    elif attempts >= END_REPORT_MAX_ATTEMPTS:
+        state = 'gave-up'
+    elif not _reservation_open(task, at):
+        state = 'lapsed'  # ended, past its deadline, or no longer the task's deadline
+    else:
+        state = 'pending'
+    return {'deadline': task.get('reservationDeadline'), 'state': state,
+            'requestedAt': task.get('reservationRequestedAt'),
+            'postedAt': task.get('reservationPostedAt'),
+            'attempts': attempts, 'maxAttempts': END_REPORT_MAX_ATTEMPTS}
+
+
+def reservation_due(task, at):
+    """True when a posting attempt for this task's reservation comment is due at `at`.
+
+    Never past the deadline: a booking posted after the end it announces is
+    not a booking (the deadline scanner reads it as a record, too).
+    """
+    if not isinstance(task, dict) or not task.get('reservationDeadline'):
+        return False
+    attempts = _attempt_count(task, 'reservationAttempts')
+    if task.get('reservationPostedAt') or attempts >= END_REPORT_MAX_ATTEMPTS:
+        return False
+    if not _reservation_open(task, at):
+        return False
+    try:
+        requested = parse_dt(task.get('reservationRequestedAt'), 'reservationRequestedAt')
+    except ValueError:
+        requested = None
+    # An unreadable or missing stamp must not strand the comment.
+    return requested is None or _post_attempt_due(requested, attempts, at)
+
+
+def reservation_preview(data, at):
+    """Read-only: the reservation comments a `scheduler --execute` tick at `at` would try."""
+    at = _as_dt(at)
+    tasks = data.get('tasks') if isinstance(data, dict) else None
+    return {'wouldPost': [task.get('id') for task in tasks or []
+                          if at is not None and reservation_due(task, at)]}
+
+
+def _reservation_marker_prefix(task):
+    return f"<!-- agent-cron:reservation task={task.get('id')} origin={end_report_origin()} until="
+
+
+def reservation_marker(task, deadline):
+    """Hidden line that identifies this task's reservation for this deadline.
+
+    Same job as the end-report marker: a later attempt, a re-registration
+    (`remove` + `add`) or a retry after an ambiguous failure recognises the
+    comment that is already on the issue. The key is `until`, not `deadline`:
+    the deadline scanner takes a line with the bare word `deadline` and a date
+    for a booking of its own, and a task id may well contain a date.
+    """
+    return f'{_reservation_marker_prefix(task)}{fmt_dt(deadline)} -->'
+
+
+def _retry_span_text():
+    minutes = END_REPORT_RETRY_BASE_SEC * (2 ** (END_REPORT_MAX_ATTEMPTS - 1) - 1) // 60
+    return f'{minutes // 60}시간 {minutes % 60}분' if minutes % 60 else f'{minutes // 60}시간'
+
+
+def build_reservation(task, replaces=False):
+    """`(body, marker)` of the reservation comment. Raises ValueError.
+
+    Like the end report: numbers, ids and timestamps only — never the prompt,
+    the payload argv or cwd, the schedule or the node name. It is written to
+    be read by timed_test_deadline_scan.py as a booking and as nothing else:
+
+    - exactly one line carries both a deadline keyword (`종료 일시`) and a
+      date, and that line holds nothing but the deadline. The task id stays
+      on lines without such a keyword, because an id may contain a date;
+    - no word the scanner takes for a verdict or a finished test appears
+      anywhere: not the end report's own heading words, not `판정` (hence
+      `확인 기준`), not `완료`, `통과`, `합격`, `연장`, `재관측`;
+    - no duration is written as an offset the scanner would take for a
+      relative-only test (`N시간 후/뒤`).
+
+    `replaces` adds a line saying this booking takes the place of an earlier
+    one of the same task.
+    """
+    task_id = str(task.get('id') or '')
+    if _VALID_TASK_ID.fullmatch(task_id) is None:
+        raise ValueError('task id is not valid')
+    deadline = task_deadline(task)
+    if deadline is None:
+        raise ValueError('task has no deadline')
+    marker = reservation_marker(task, deadline)
+    check = (f'- 확인 방법: 작업이 등록된 곳에서 `agent-cron.sh list`의 Deadlines 표, 또는 '
+             f'`agent-cron.sh run {task_id} --dry-run --json`의 `end` 항목을 봅니다(둘 다 읽기 전용).')
+    if end_action(task) == 'report':
+        lines = [
+            '- 종료 시 동작: 종료 일시가 지난 뒤 첫 스케줄러 틱에 agent-cron이 작업을 비활성화하고, '
+            '이 이슈에 자동 보고 코멘트(실행 횟수 · 성공/실패 횟수 · 마지막 실행 시각)를 남깁니다.',
+            check,
+            '- 확인 기준: 종료 일시 뒤 이 이슈에 자동 보고 코멘트가 올라오면 정상입니다.',
+            '- 실패 분류:',
+            '  - 게시 실패: 종료 일시 뒤 첫 틱에 자동 보고 코멘트가 올라오지 않은 경우입니다. agent-cron이 '
+            f'간격을 늘려 가며 최대 {END_REPORT_MAX_ATTEMPTS}회까지(약 {_retry_span_text()}에 걸쳐) '
+            f'게시를 시도하고, {END_REPORT_ALERT_AFTER}회째 실패와 마지막 실패 때 오너에게 경보를 보냅니다.',
+            '  - 조기 삭제: 종료 일시 전에 작업이 저장소에서 삭제되면 자동 보고 코멘트는 없습니다. '
+            '이때는 사람이 이 이슈에 결과를 직접 적어야 합니다.',
+            '  - 저장소 읽기 실패: 작업 저장소를 읽지 못하는 동안에는 비활성화도 게시도 하지 않습니다. '
+            '저장소를 고친 뒤 첫 틱에 처리합니다.',
+        ]
+    else:
+        lines = [
+            '- 종료 시 동작: 종료 일시가 지난 뒤 첫 스케줄러 틱에 agent-cron이 작업을 비활성화합니다. '
+            '자동 보고 코멘트는 남기지 않습니다(`onEnd: none`).',
+            check,
+            '- 확인 기준: 종료 일시 뒤 사람이 이 이슈에 결과를 직접 적어야 마무리됩니다.',
+            '- 실패 분류:',
+            '  - 기록 누락: 종료 일시가 지났는데 이 이슈에 사람이 적은 결과가 없는 경우입니다. '
+            'agent-cron은 이를 알리지 않습니다.',
+            '  - 조기 삭제: 종료 일시 전에 작업이 저장소에서 삭제되면 비활성화 기록(`endedAt`)도 남지 않습니다.',
+            '  - 저장소 읽기 실패: 작업 저장소를 읽지 못하는 동안에는 비활성화하지 않습니다. '
+            '저장소를 고친 뒤 첫 틱에 처리합니다.',
+        ]
+    body = [f'## 감시 예약 — `{task_id}`', '', f'- 종료 일시: {_fmt_kst(deadline)}', *lines, '']
+    if replaces:
+        body += ['같은 작업의 이전 예약 코멘트를 대신합니다(종료 일시가 바뀌었습니다).', '']
+    body += ['agent-cron이 작업 등록 때 남긴 자동 예약 코멘트입니다. '
+             '작업 지시문 · 명령 · 실행 출력은 싣지 않습니다.', '', marker]
+    return '\n'.join(body) + '\n', marker
+
+
+# ccc-side-effect: agent_cron.reservation_comment
+def post_reservation(task):
+    """Put the task's reservation comment on its tracking issue; `posted` or `already-posted`.
+
+    The issue is read first: when it already carries this task's marker for
+    this deadline nothing is posted — whether an earlier attempt, an earlier
+    registration of the same task or a crash before the stamp left it there.
+    A marker of the same task for another deadline makes the new comment say
+    that it replaces the earlier booking. Raises EndReportError when the
+    comment is not known to be on the issue.
+    """
+    try:
+        repo, number = parse_tracking_issue(task.get('trackingIssue'))
+        body, marker = build_reservation(task)
+    except ValueError as e:
+        raise EndReportError('invalid-task', short_text(str(e), 300)) from None
+    _require_publishable(body)
+    existing = _issue_comment_bodies(repo, number)
+    if marker in existing:
+        return 'already-posted'
+    if _reservation_marker_prefix(task) in existing:
+        body, _marker = build_reservation(task, replaces=True)
+        _require_publishable(body)
+    _post_issue_comment(repo, number, body)
+    return 'posted'
+
+
+# ccc-side-effect: agent_cron.reservation_alarm
+def record_reservation_alarm(task, attempt, reason, at, error=None):
+    """Owner alarm for a reservation comment that cannot be posted, through the failure-alarm spool."""
+    task_id = str(task.get('id'))
+    issue = task.get('trackingIssue')
+    if reason == 'recovered':
+        text = (f'agent-cron reservation alarm cleared: the reservation comment of task {task_id} '
+                f'is on {issue} (attempt {attempt}/{END_REPORT_MAX_ATTEMPTS})')
+    else:
+        lines = [
+            f"agent-cron reservation alarm: task {task_id} was registered with deadline "
+            f"{task.get('deadline')} but its reservation comment could not be posted to "
+            f"{issue} (attempt {attempt}/{END_REPORT_MAX_ATTEMPTS}, "
+            f"{getattr(error, 'error_class', 'error')})"]
+        # gh's own stderr is the only free text here; it goes through the
+        # owner redaction, and is dropped when that cannot be guaranteed.
+        detail = redact_for_owner(getattr(error, 'detail', ''), 300)
+        if detail:
+            lines.append(f'detail: {detail}')
+        if reason == 'gave-up':
+            lines.append(
+                'no further attempt is made; write the end date/time on the issue by hand, or '
+                f"re-arm with: agent-cron.sh edit {task_id} --deadline {task.get('deadline')} "
+                '(a comment already on the issue is not repeated)')
+        else:
+            lines.append(
+                f'the task itself is not affected; the post is retried with backoff until attempt '
+                f'{END_REPORT_MAX_ATTEMPTS} or until the deadline passes; check that gh is '
+                'installed and authenticated for the scheduler account')
+        text = '\n'.join(lines)
+    # One relay condition per request, keyed by its reservationRequestedAt, so
+    # the "cleared" notice stops the re-notify chain of the alarm before it.
+    text = with_condition_markers(text, [condition_marker(
+        'book', task_id, {'alertedAt': task.get('reservationRequestedAt'), 'reason': reason})])
+    return write_failure_alarm_spool(
+        task_id, f'reservation-{attempt}', text, [f'reservation={reason}'], at)
+
+
+def _settle_reservation(task_id, at):
+    """One posting attempt for one task's reservation comment. Never raises."""
+    return _settle_issue_post(task_id, at, {
+        'due': reservation_due, 'post': post_reservation, 'alarm': record_reservation_alarm,
+        'attemptsField': 'reservationAttempts', 'postedField': 'reservationPostedAt',
+        'stampKey': 'postedAt',
+        # The comment that went out is for the claimed booking; stamp only a
+        # task that still asks for exactly that one.
+        'same': lambda claimed, stored: (
+            reservation_target(stored) == reservation_target(claimed)
+            and stored.get('reservationDeadline') == claimed.get('reservationDeadline')),
+    })
+
+
+def process_reservations(data, at):
+    """Reservation comments for one `scheduler --execute` tick. Never raises.
+
+    `data` (the store as this process read it) only selects the candidates, so
+    a node with no open request pays nothing per tick and takes no lock; each
+    attempt is then claimed on a fresh read under the store lock. The network
+    calls run outside that lock, under the same non-blocking sweep lock as the
+    end reports, so two overlapping ticks cannot both post.
+    """
+    out = {'state': 'none', 'comments': []}
+    try:
+        at = _as_dt(at) or datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        tasks = data.get('tasks') if isinstance(data, dict) else None
+        due = [task.get('id') for task in tasks or [] if reservation_due(task, at)]
+        if not due:
+            return out
+        path = end_sweep_lock_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _secure_fs.flock_guard(path, blocking=False) as acquired:
+            if not acquired:
+                return {**out, 'state': 'busy'}
+            for task_id in due:
+                out['comments'].append(_settle_reservation(task_id, at))
+    except Exception as e:
+        return {**out, 'state': 'error', 'error': short_text(str(e), 300)}
+    out['state'] = 'handled'
     return out
 
 
@@ -3220,11 +3602,12 @@ def emit_list(data, as_json):
     if with_deadline:
         # #3102: a separate table so the main one keeps its columns.
         print('\n## Deadlines\n')
-        print('| id | deadline | tracking issue | on end | ended at | end report |')
-        print('|---|---|---|---|---|---|')
+        print('| id | deadline | tracking issue | on end | ended at | end report | reservation |')
+        print('|---|---|---|---|---|---|---|')
         for task in with_deadline:
             view = end_view(task) or {}
-            print(f"| `{task['id']}` | `{task['deadline']}` | `{task.get('trackingIssue') or ''}` | `{end_action(task)}` | `{view.get('endedAt') or ''}` | `{view.get('report') or ''}` |")
+            booked = reservation_view(task) or {}
+            print(f"| `{task['id']}` | `{task['deadline']}` | `{task.get('trackingIssue') or ''}` | `{end_action(task)}` | `{view.get('endedAt') or ''}` | `{view.get('report') or ''}` | `{booked.get('state') or ''}` |")
 
 
 def _crud_str(value, flag):
@@ -3354,6 +3737,8 @@ def _crud_add(data, base, as_json, task_id, fields, payload, argv, disabled):
         deadline = parse_deadline(task.get('deadline'), 'deadline')
         if deadline is not None and deadline <= created:
             raise ValueError(f"deadline {task['deadline']} is not in the future")
+        # #3102 stage 2: recorded here, posted by the next scheduler tick.
+        requested = request_reservation(task, None, created, True)
     except ValueError as e:
         return {**base, 'ok': False, 'error': f'invalid schedule bounds: {e}'}, as_json, 2
     # #2314: a never-run cron task scans occurrences from 366 days back, so a
@@ -3371,7 +3756,14 @@ def _crud_add(data, base, as_json, task_id, fields, payload, argv, disabled):
     tasks.append(task)
     write_doc(data)
     return {**base, 'ok': True, 'task': {k: v for k, v in task.items() if k != 'prompt'},
+            **_crud_reservation(task, created, requested),
             'mutations': {'taskStoreWrite': True}}, as_json, 0
+
+
+def _crud_reservation(task, at, requested):
+    """`reservation` block of an add/edit result (absent when the task has none)."""
+    view = reservation_view(task, at)
+    return {} if view is None else {'reservation': {**view, 'requested': requested}}
 
 
 def _crud_edit(data, base, as_json, task_id, fields, payload, argv, disabled):
@@ -3403,6 +3795,12 @@ def _crud_edit(data, base, as_json, task_id, fields, payload, argv, disabled):
         parse_schedule(updated.get('schedule') or '', updated.get('timezone', 'UTC'))
         parse_dt(updated.get('notBefore'), 'notBefore')
         parse_deadline(updated.get('deadline'), 'deadline')
+        # #3102 stage 2: a booking that is new, changed or named again while it
+        # is not on the issue yet is owed a reservation comment; --at overrides
+        # the clock as it does for add.
+        edited = parse_dt(at_raw, '--at') if at_raw else datetime.now(timezone.utc).replace(microsecond=0)
+        requested = request_reservation(
+            updated, task, edited, 'deadline' in fields or 'trackingIssue' in fields)
     except ValueError as e:
         return {**base, 'ok': False, 'error': f'invalid schedule bounds: {e}'}, as_json, 2
     candidate = {**data, 'tasks': [updated if t is task else t for t in tasks]}
@@ -3413,6 +3811,7 @@ def _crud_edit(data, base, as_json, task_id, fields, payload, argv, disabled):
     task.update(updated)
     write_doc(data)
     return {**base, 'ok': True, 'task': {k: v for k, v in task.items() if k != 'prompt'},
+            **_crud_reservation(task, edited, requested),
             'mutations': {'taskStoreWrite': True}}, as_json, 0
 
 
@@ -3452,6 +3851,9 @@ def emit_crud(result, as_json):
         return
     if result.get('ok'):
         print(f"agent-cron {result['mode']} OK: {result.get('taskId')}")
+        if (result.get('reservation') or {}).get('requested'):
+            print('reservation comment requested: the next scheduler --execute tick posts it on '
+                  f"{(result.get('task') or {}).get('trackingIssue')}")
     else:
         print(f"agent-cron {result['mode']} failed: {result.get('error')}", file=sys.stderr)
 

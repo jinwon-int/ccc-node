@@ -45,6 +45,11 @@ def normalize(data: dict[str, Any]) -> dict[str, Any]:
                 "endedAt": task.get("endedAt"),
                 "endReportedAt": task.get("endReportedAt"),
                 "endReportAttempts": task.get("endReportAttempts", 0),
+                # Reservation comment (#3102 stage 2).
+                "reservationDeadline": task.get("reservationDeadline"),
+                "reservationRequestedAt": task.get("reservationRequestedAt"),
+                "reservationPostedAt": task.get("reservationPostedAt"),
+                "reservationAttempts": task.get("reservationAttempts", 0),
                 "redactProfile": task.get("redactProfile", "default"),
                 "lastRunAt": task.get("lastRunAt"),
                 "lastStatus": task.get("lastStatus"),

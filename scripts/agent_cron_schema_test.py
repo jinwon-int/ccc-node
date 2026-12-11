@@ -172,6 +172,16 @@ class DeadlineFieldTests(unittest.TestCase):
              "enabled": False, "endedAt": "2026-12-08T15:00:00Z",
              "endReportedAt": "2026-12-08T15:00:00Z", "endReportAttempts": 1},
             {"deadline": self.DEADLINE, "endedAt": None, "endReportedAt": None},
+            # The reservation comment's state (#3102 stage 2).
+            {"deadline": self.DEADLINE, "trackingIssue": self.ISSUE, "onEnd": "none",
+             "reservationDeadline": "2026-12-08T14:59:00Z",
+             "reservationRequestedAt": "2026-12-01T00:00:00Z"},
+            {"deadline": self.DEADLINE, "trackingIssue": self.ISSUE, "onEnd": "report",
+             "reservationDeadline": "2026-12-08T14:59:00Z",
+             "reservationRequestedAt": "2026-12-01T00:00:00Z",
+             "reservationPostedAt": "2026-12-01T00:01:00Z", "reservationAttempts": 1},
+            {"reservationDeadline": None, "reservationRequestedAt": None,
+             "reservationPostedAt": None, "reservationAttempts": 0},
         )
         for fields in cases:
             with self.subTest(fields=fields):
@@ -226,6 +236,14 @@ class DeadlineFieldTests(unittest.TestCase):
             ({"endReportedAt": 1}, "tasks[0].endReportedAt"),
             ({"endReportAttempts": -1}, "tasks[0].endReportAttempts"),
             ({"endReportAttempts": "1"}, "tasks[0].endReportAttempts"),
+            ({"reservationDeadline": 1}, "tasks[0].reservationDeadline"),
+            ({"reservationRequestedAt": 1}, "tasks[0].reservationRequestedAt"),
+            ({"reservationPostedAt": True}, "tasks[0].reservationPostedAt"),
+            ({"reservationAttempts": -1}, "tasks[0].reservationAttempts"),
+            ({"reservationAttempts": 1001}, "tasks[0].reservationAttempts"),
+            ({"reservationAttempts": "1"}, "tasks[0].reservationAttempts"),
+            ({"reservationAttempts": True}, "tasks[0].reservationAttempts"),
+            ({"reservationIssue": "o/r#1"}, "tasks[0].reservationIssue is not allowed"),
         )
         for fields, path in cases:
             with self.subTest(fields=fields):

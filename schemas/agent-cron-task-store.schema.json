@@ -88,6 +88,10 @@
           "endedAt": { "type": ["string", "null"] },
           "endReportedAt": { "type": ["string", "null"] },
           "endReportAttempts": { "type": "integer", "minimum": 0, "maximum": 1000 },
+          "reservationDeadline": { "type": ["string", "null"] },
+          "reservationRequestedAt": { "type": ["string", "null"] },
+          "reservationPostedAt": { "type": ["string", "null"] },
+          "reservationAttempts": { "type": "integer", "minimum": 0, "maximum": 1000 },
           "failureAlertAfter": { "type": "integer", "minimum": 0, "maximum": 1000 },
           "failureTier": { "enum": ["action", "info", "notice"], "default": "action" },
           "runHistory": {

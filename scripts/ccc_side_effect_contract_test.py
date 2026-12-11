@@ -123,6 +123,8 @@ class SideEffectContractTest(unittest.TestCase):
                 "agent_cron.dead_lock_alarm",
                 "agent_cron.end_report",
                 "agent_cron.end_report_alarm",
+                "agent_cron.reservation_comment",
+                "agent_cron.reservation_alarm",
                 "external_wait.wake_resume",
                 "skill_autosave.sweep",
                 "service_control.restart",
@@ -132,7 +134,7 @@ class SideEffectContractTest(unittest.TestCase):
                 "matrix.external_wait_status",
             ],
         )
-        self.assertEqual(len(observations), 70)
+        self.assertEqual(len(observations), 80)
         by_op = {
             operation.operation: {
                 item.boundary: item for item in observations if item.operation == operation.operation
