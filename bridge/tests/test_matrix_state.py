@@ -623,7 +623,11 @@ class TestMatrixStore:
             s.finish(self_job, "")
             s.accept_batch([request("$open", sender=OTHER)], "t2")
             assert s.prune() == 0  # nothing is old yet
-            later = time_of_done(s, "$old") + m.PRUNE_AFTER_S + 1
+            # The three done rows finish at different moments, so "old" is
+            # measured from the last of them: on a slow runner the notice and
+            # the self-job can be done more than a second after "$old" (#3116).
+            last_done = max(time_of_done(s, event_id) for event_id in ("$old", notice, self_job))
+            later = last_done + m.PRUNE_AFTER_S + 1
             assert s.prune(now=later) == 3
             remaining = [row[0] for row in s.db.execute("SELECT event_id FROM jobs")]
             assert remaining == ["$open"]  # live work is never pruned
