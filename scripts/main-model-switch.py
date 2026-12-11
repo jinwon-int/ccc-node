@@ -12,7 +12,11 @@ What it changes (only paths are ever printed, never env file contents):
 * Targets: every ``ccc-*-bridge.service.d/`` under ``--systemd-dir`` holding a
   main drop-in, ``z...-main-*.conf`` with any number of leading ``z`` (older
   hand-rolled switches added more ``z`` each time; #3094). No channel list is
-  hard-coded.
+  hard-coded. A unit that ``systemctl is-enabled`` reports ``disabled`` or
+  ``masked`` and that is not active is a retired bridge: it is skipped and
+  reported, its drop-ins untouched (#3113; its stale main drop-in used to make
+  the plan collide with the live unit's). ``--include-disabled`` keeps it in
+  scope. A unit whose state systemctl cannot report stays in scope.
 * The drop-in that is switched is the EFFECTIVE one: systemd reads a unit's
   drop-ins in file-name order and a later ``EnvironmentFile`` overrides an
   earlier one, so the last env file that sets ``ANTHROPIC_MODEL`` decides the
@@ -128,6 +132,23 @@ def systemctl(*args: str) -> subprocess.CompletedProcess:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return subprocess.CompletedProcess(cmd, 255, "", str(exc))
+
+
+RETIRED_ENABLEMENT = frozenset({"disabled", "masked"})
+
+
+def retired_state(unit: str) -> str | None:
+    """``disabled``/``masked`` when the unit is switched off and not running.
+
+    Anything else -- enabled, static, active, or a state systemctl cannot
+    report -- returns None and keeps the unit in scope (#3113).
+    """
+    enablement = systemctl("is-enabled", unit).stdout.strip()
+    if enablement not in RETIRED_ENABLEMENT:
+        return None
+    if systemctl("is-active", unit).stdout.strip() == "active":
+        return None
+    return enablement
 
 
 def daemon_reload() -> bool:
@@ -286,12 +307,19 @@ def model_refs(unit_dir: Path) -> list[tuple[Path, Path]]:
     return [(env, source) for env, source in ordered_env_refs(unit_dir) if env_sets_model(env)]
 
 
-def discover(systemd_dir: Path, env_dir: Path) -> list[MainDropIn]:
+def discover(
+    systemd_dir: Path, env_dir: Path, include_disabled: bool = False
+) -> list[MainDropIn]:
     found = []
     for unit_dir in sorted(systemd_dir.glob(UNIT_DIR_GLOB)):
         if not any(MAIN_RE.match(path.name) for path in unit_dir.glob("*.conf")):
             continue
         unit = unit_dir.name[: -len(".d")]
+        state = None if include_disabled else retired_state(unit)
+        if state:
+            say(f"{unit}: {state} and not active; skipped, drop-ins left as they are "
+                "(--include-disabled to switch it too)")
+            continue
         refs = model_refs(unit_dir)
         if not refs:
             warn(f"{unit_dir}: no EnvironmentFile sets {MODEL_KEY}; skipped")
@@ -470,7 +498,7 @@ def _plan_sessions(plan: Plan, args: argparse.Namespace) -> None:
 
 def build_plan(args: argparse.Namespace, backup_dir: Path) -> Plan:
     plan = Plan()
-    mains = discover(args.systemd_dir, args.env_dir)
+    mains = discover(args.systemd_dir, args.env_dir, args.include_disabled)
     if not mains:
         raise SwitchError(f"no {UNIT_DIR_GLOB}/{MAIN_GLOB} under {args.systemd_dir}")
     mapping = _plan_envs(plan, mains, args)
@@ -857,6 +885,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--slug", help="file-name slug, e.g. fable51-high")
     p.add_argument("--dry-run", action="store_true", help="show the plan; write nothing")
     p.add_argument("--restart", action="store_true", help="restart active units (idle-gated)")
+    p.add_argument(
+        "--include-disabled",
+        action="store_true",
+        help="also switch bridge units that are disabled/masked and not active",
+    )
     p.add_argument("--rollback", type=Path, metavar="BACKUP_DIR", help="undo a switch")
     p.add_argument("--backup-root", type=Path, default=Path("~/.ccc-node/backups"))
     p.add_argument("--node", default=_node_name(), help="node label for the backup dir")
