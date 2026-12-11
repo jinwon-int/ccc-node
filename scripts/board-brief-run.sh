@@ -86,7 +86,7 @@ PROMPT="너는 ${NODE} 노드의 현황판 지시문을 사람 없이 처리하�
 - 지금 시각은 ${NOW_KST} KST이다. 기한(due)은 날짜와 시각을 함께 이 시각과 비교한다. 아직 오지 않은 기한은 지난 것으로 보지 않고, 미루는 표식도 남기지 않는다.
 - 건마다 지금 상태를 먼저 확인하고(gh issue view / gh pr view), 「공통 규칙」대로 처리한다. 이 지시문은 승인이 아니다.
 - 이 실행에서 쓸 수 있는 것은 Bash 한 줄 명령뿐이고 다음만 통과한다: gh issue view|list|comment|close, gh pr view|list|checks (모두 --repo ${ORG}/<저장소>, 이슈·PR은 번호로), python3 ${STATUS} show|set, python3 ${BOARD} my-brief --node ${NODE}. 옵션 사용법을 보려고 --help를 붙이지 않는다(거부된다). 파이프·세미콜론·리다이렉션·백틱·\$ 기호·줄바꿈이 있으면 거부된다. 코멘트는 한 줄로 쓴다.
-- 표식은 python3 ${STATUS} set --replace 로 남긴다: 이슈의 가장 최근 표식이 이 계정의 것이면 그 표식 줄만 고치고, 아니면 새 코멘트로 남긴다. --note는 --replace와 함께 쓸 수 없다. next는 한국어 80자 이하, node=${NODE}.
+- 표식은 python3 ${STATUS} set --replace 로 남긴다: 이슈의 가장 최근 표식이 이 계정의 것이고 node=${NODE}이면 그 표식 줄만 고치고, 아니면 새 코멘트로 남긴다. --note는 --replace와 함께 쓸 수 없다. next는 한국어 80자 이하, node=${NODE}.
 - 머지·배포·재시작·삭제·코드 수정이 필요한 건은 하지 말고, 표식을 waiting=owner 로 남겨 무엇을 승인받아야 하는지 next에 적는다.
 - 거부된 명령을 다른 방법으로 우회하지 않는다. 할 수 없는 건은 그대로 두고 요약에 적는다.
 - 끝에 건마다 한 줄로 요약한다: 확인한 것과 바꾼 것."

@@ -115,10 +115,29 @@ def test_own_marker_comment_only_when_newest_marker_is_ours():
     mine = {"id": 1, "user": "me", "body": mk}
     theirs = {"id": 2, "user": "them", "body": mk}
     plain = {"id": 3, "user": "them", "body": "result without marker"}
-    assert st.own_marker_comment([theirs, mine, plain], "me")["id"] == 1
-    assert st.own_marker_comment([mine, theirs], "me") is None
-    assert st.own_marker_comment([plain], "me") is None
-    assert st.own_marker_comment([mine], "") is None
+    assert st.own_marker_comment([theirs, mine, plain], "me", "a")["id"] == 1
+    assert st.own_marker_comment([mine, theirs], "me", "a") is None
+    assert st.own_marker_comment([plain], "me", "a") is None
+    assert st.own_marker_comment([mine], "", "a") is None
+
+
+def test_own_marker_comment_needs_the_same_node_on_a_shared_account():
+    """#3118: several nodes write through one account, so the account alone does
+    not make a marker ours — the newest marker must also name --node."""
+    other = {"id": 4, "user": "me", "body": '<!-- status:v1 waiting=node node=b next="b의 다음 단계" -->\n' + BODY}
+    mine = {"id": 1, "user": "me", "body": '<!-- status:v1 waiting=node node=a -->'}
+    no_node = {"id": 6, "user": "me", "body": '<!-- status:v1 waiting=owner -->'}
+    broken = {"id": 7, "user": "me", "body": '<!-- status:v1 waiting=soon node=a -->'}
+    assert st.own_marker_comment([mine, other], "me", "a") is None
+    assert st.replace_refusal(other, "me", "a") == "newest marker belongs to node=b"
+    assert st.own_marker_comment([other, mine], "me", "a")["id"] == 1
+    assert st.own_marker_comment([mine], "me", "") is None
+    assert st.replace_refusal(mine, "me", "").startswith("--node is empty")
+    assert st.replace_refusal(no_node, "me", "a") == "newest marker has no node"
+    assert st.replace_refusal(broken, "me", "a") == "newest marker is invalid"
+    assert st.replace_refusal(None, "me", "a") == "no status marker on the issue"
+    assert st.replace_refusal(mine, "you", "a") == "newest marker was written by another account"
+    assert BODY not in st.replace_refusal(other, "me", "a")
 
 
 def _status_gh(tmp: Path, comments: list) -> Path:
@@ -178,6 +197,25 @@ def test_cli_set_replace_posts_when_newest_marker_is_not_ours(tmp_path, capsys):
     assert st.main(["set", "--repo", "o/r", "--issue", "7", "--waiting", "node", "--replace", "--note", "x",
                     "--gh-bin", str(gh)]) == 2
     assert "--note cannot be combined" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_cli_set_replace_posts_when_newest_marker_is_another_nodes_on_our_account(tmp_path, capsys):
+    """#3118 regression: same account, other node — post, never touch its comment."""
+    theirs = '<!-- status:v1 waiting=node node=beta next="beta step" -->\n' + BODY
+    gh = _status_gh(tmp_path, [{"id": 9, "user": "me", "body": '<!-- status:v1 waiting=node node=alpha -->'},
+                               {"id": 12, "user": "me", "body": theirs}])
+    base = ["set", "--repo", "o/r", "--issue", "7", "--waiting", "owner", "--node", "alpha", "--next", "approve",
+            "--replace", "--gh-bin", str(gh)]
+    assert st.main(base + ["--dry-run"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "post" and out["reason"] == "newest marker belongs to node=beta"
+    assert BODY not in json.dumps(out) and _calls(tmp_path) == []
+    assert st.main(base) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "post" and out["reason"] == "newest marker belongs to node=beta"
+    (call,) = _calls(tmp_path)
+    assert call["op"] == "post" and call["path"].endswith("/issues/7/comments")
+    assert call["body"] == '<!-- status:v1 waiting=owner node=alpha next="approve" -->'
 
 
 # ---------------------------------------------------------------- stubbed GitHub
