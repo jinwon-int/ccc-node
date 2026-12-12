@@ -38,33 +38,33 @@ w open "{\"version\":1,\"questions\":[
  {\"id\":\"t-1\",\"room\":\"agent\",\"turn_id\":\"t-1\",\"ts\":$((NOW-3600)),\"kind\":\"choice\",\"mode\":\"one\",\"count\":3,\"seq\":4821,\"state\":\"open\"},
  {\"id\":\"t-0\",\"room\":\"agent\",\"turn_id\":\"t-0\",\"ts\":$((NOW-100)),\"kind\":\"choice\",\"mode\":\"many\",\"count\":2,\"seq\":null,\"state\":\"dismissed\"}]}"
 out="$(python3 "$MOD" "$TMP/open.json" --now "$NOW")"
-ok "lists open questions only" '[ "$(printf "%s\n" "$out" | grep -c "^- ")" = 2 ]'
-ok "oldest first, with the management number" 'printf "%s\n" "$out" | head -1 | grep -q "^- Q4821 · 하나만 선택 · 3개"'
-ok "no number yet is said plainly" 'printf "%s\n" "$out" | sed -n 2p | grep -q "^- 번호 모름 · 직접 답변"'
-ok "times are KST" 'printf "%s\n" "$out" | grep -q "KST 질문"'
-ok "no reminder section when nothing is a week old" '! printf "%s\n" "$out" | grep -q "⏰"'
+ok "lists open questions only" '[ "$(grep -c "^- " <<<"$out")" = 2 ]'
+ok "oldest first, with the management number" '[[ "${out%%$'"'"'\n'"'"'*}" == "- Q4821 · 하나만 선택 · 3개"* ]]'
+ok "no number yet is said plainly" '[[ "$(sed -n 2p <<<"$out")" == "- 번호 모름 · 직접 답변"* ]]'
+ok "times are KST" 'grep -q "KST 질문" <<<"$out"'
+ok "no reminder section when nothing is a week old" '! grep -q "⏰" <<<"$out"'
 
 # ---- seven-day reminder: once -------------------------------------------------
 w stale "{\"questions\":[{\"id\":\"old\",\"room\":\"agent\",\"turn_id\":\"t-9\",\"ts\":$((NOW-8*86400)),\"kind\":\"ask\",\"state\":\"open\"}]}"
 cp "$TMP/stale.json" "$TMP/stale.before"
 out="$(python3 "$MOD" "$TMP/stale.json" --now "$NOW" --reminded "$TMP/state/reminded.json")"
-ok "a week-old question is marked" 'printf "%s\n" "$out" | grep -q "(7일+)"'
-ok "and reminded the first time" 'printf "%s\n" "$out" | grep -q "^⏰"'
+ok "a week-old question is marked" 'grep -q "(7일+)" <<<"$out"'
+ok "and reminded the first time" 'grep -q "^⏰" <<<"$out"'
 ok "reminder file is 0600" '[ "$(stat -c %a "$TMP/state/reminded.json")" = 600 ]'
 ok "the bridge ledger is never written" 'cmp -s "$TMP/stale.json" "$TMP/stale.before"'
 out="$(python3 "$MOD" "$TMP/stale.json" --now "$NOW" --reminded "$TMP/state/reminded.json")"
-ok "second session: still listed" 'printf "%s\n" "$out" | grep -q "(7일+)"'
-ok "second session: not reminded again" '! printf "%s\n" "$out" | grep -q "^⏰"'
+ok "second session: still listed" 'grep -q "(7일+)" <<<"$out"'
+ok "second session: not reminded again" '! grep -q "^⏰" <<<"$out"'
 
 # ---- bounds -------------------------------------------------------------------
 rows=""
 for i in $(seq 1 12); do rows="$rows{\"id\":\"r$i\",\"room\":\"agent\",\"turn_id\":\"r$i\",\"ts\":$((NOW-i)),\"kind\":\"ask\",\"state\":\"open\"},"; done
 w many "{\"questions\":[${rows%,}]}"
 out="$(python3 "$MOD" "$TMP/many.json" --now "$NOW" --max-rows 5)"
-ok "row cap with a remainder line" 'printf "%s\n" "$out" | grep -q "^- …외 7건"'
+ok "row cap with a remainder line" 'grep -q "^- …외 7건" <<<"$out"'
 # shellcheck disable=SC2034  # read via eval inside ok()
 out="$(python3 "$MOD" "$TMP/many.json" --now "$NOW" --max-bytes 200)"
-ok "byte cap holds" '[ "$(printf "%s" "$out" | wc -c)" -le 200 ]'
+ok "byte cap holds" '[ "$(wc -c <<<"$out")" -le 201 ]'
 
-echo "open_questions: $pass passed, $fail failed"
+echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]
