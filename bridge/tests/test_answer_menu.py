@@ -19,6 +19,10 @@ from telegram_bot.core.answer_menu import ANSWER_NEEDED_ONE, MAX_CARD_ITEMS, men
         ("  2.  Plan trip [claude]  ", 2),
         ("10. 💬 2 minutes ago hello", 10),
         ("1. A\r\n", 1),
+        # #3120: a Hande card answer may lead with a quote naming the question
+        ("> 에이전트 #4821: [답변 필요] 하나만 선택 · 3개\n\n2. 이어서 진행", 2),
+        ("> [답변 필요] 하나만 선택 · 3개\n3", 3),
+        ("> #12: x\n\n  1  ", 1),
     ],
 )
 def test_menu_answers(text: str, expected: int) -> None:
@@ -30,6 +34,7 @@ def test_menu_answers(text: str, expected: int) -> None:
     [
         "", " ", "one", "1번", "1,", "1, 2", "1.", "1.A", "1. A\n2. B", "1. A\nplease", "123. A",
         "１", "x" * 401, None, 1,
+        "> 인용만", "> 에이전트 #1: x\n\n1. A\n2. B", "> q\n\n" + "x" * 401, "> q\n" * 600,
     ],
 )
 def test_not_menu_answers(text: object) -> None:

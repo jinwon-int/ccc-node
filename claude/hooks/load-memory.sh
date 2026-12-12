@@ -112,6 +112,13 @@ EXTERNAL_WAIT_HOME="${CCC_EXTERNAL_WAIT_HOME:-${HOME:-/root}/.telegram_bot/exter
 # EXIT marker at SessionStart needs no surviving process at all.
 DETACHED_JOBS_INJECT="${CCC_MEMORY_INJECT_DETACHED_JOBS:-1}"
 MAX_DETACHED_JOBS="${CCC_DETACHED_JOBS_MAX_BYTES:-1024}"
+# Open questions the owner has not answered yet (#3120, family-messenger#1039
+# §10). The 「한데」 bridge keeps the ledger; same default-ON, silent-when-empty
+# contract as the promises block. The seven-day one-time reminder state lives
+# in a hook-owned file so this loader never writes the bridge's ledger.
+OPEN_QUESTIONS_INJECT="${CCC_MEMORY_INJECT_OPEN_QUESTIONS:-1}"
+MAX_OPEN_QUESTIONS="${CCC_OPEN_QUESTIONS_MAX_BYTES:-1024}"
+QUESTION_LEDGER="${CCC_QUESTION_LEDGER_FILE:-${HOME:-/root}/.telegram_bot/question-ledger.json}"
 FLEET_ALERTS_INJECT="${CCC_MEMORY_INJECT_FLEET_ALERTS:-1}"
 MAX_FLEET_ALERTS="${CCC_FLEET_ALERTS_MAX_BYTES:-1024}"
 DETACHED_JOBS_REGISTRY="${CCC_DETACHED_JOBS_REGISTRY:-$STATE_DIR/detached-jobs.jsonl}"
@@ -138,6 +145,8 @@ PENDING_PROMISES_PY="$LOAD_MEMORY_LIB_DIR/lib/pending_promises.py"
 # Detached-job completion sweep (#1258); same stdlib-only, fail-open contract.
 DETACHED_JOBS_PY="$LOAD_MEMORY_LIB_DIR/lib/detached_jobs.py"
 FLEET_ALERTS_PY="$LOAD_MEMORY_LIB_DIR/lib/fleet_alerts.py"
+# Open-question ledger renderer (#3120); same stdlib-only, fail-open contract.
+OPEN_QUESTIONS_PY="$LOAD_MEMORY_LIB_DIR/lib/open_questions.py"
 
 # Stage timing instrumentation (#897 step 1): EPOCHREALTIME marks around the
 # expensive stages, appended as ONE body-free JSON line per run to
@@ -685,6 +694,23 @@ ${detached}
   fi
 fi
 
+# Open-question block (#3120). A question the owner has not answered stays in
+# the bridge's ledger until it is answered, dismissed or superseded; this tells
+# the next session about it (a newer question, a compaction or a session
+# rotation used to bury it). Fail-open and silent when nothing is open.
+questions_block=""
+if ! is_disabled "$OPEN_QUESTIONS_INJECT" && [ -r "$OPEN_QUESTIONS_PY" ] && [ -r "$QUESTION_LEDGER" ]; then
+  questions="$(python3 "$OPEN_QUESTIONS_PY" "$QUESTION_LEDGER" \
+    --reminded "$STATE_DIR/question-ledger-reminded.json" \
+    --max-bytes "$MAX_OPEN_QUESTIONS" 2>/dev/null)" || questions=""
+  if [ -n "$questions" ]; then
+    questions_block="
+## ❓ 답을 기다리는 질문 (미답 질문 대장 — 오래된 것부터, 자동으로 닫지 않음)
+${questions}
+"
+  fi
+fi
+
 # Unread fleet alerts. Sits with the promises and detached blocks because it is
 # the same kind of thing: a durable record that nothing else re-reads.
 #
@@ -784,7 +810,7 @@ Memory profile: ${PROFILE}; last refresh: ${stamp:-never}; ${wiki_note}. ${refre
 
 ${persona_block}## Built-in MEMORY + USER
 ${mem:-(memory files unavailable)}
-${ws_block}${promises_block}${detached_block}${alerts_block}
+${ws_block}${promises_block}${questions_block}${detached_block}${alerts_block}
 ## Local hot memory (task-conditioned cache search)
 ${local_hot:-(local hot memory disabled or no hits)}
 ${skills_block}${wiki_block}"

@@ -822,11 +822,16 @@ option carrying `<n> 외부 승인`. A reply of `답변 안 함` (Hande's
 [답변 안 함] button, #3098 · #3103) closes one question without a pick: it is
 **not** an approval and it is not a reason to ask again — leave the PR
 unmerged, answer in a line or two, and correct a `waiting=owner` status marker
-to what is now true. The button sends it under a quote line naming the
-question (`> [답변 필요] 하나만 선택 · 3개`, `> [직접 답변] <question>`) — the
-one you asked last in that room. The quote carries no option label, and
-nothing inside it is a selection or an approval. Only that question is closed:
-other work in progress and other open PRs are unaffected.
+to what is now true. The button sends it under a quote naming the
+question: with a management number (`> name #<seq>: [답변 필요] 하나만 선택 · 3개`
+plus a blank line, which the bot may expand to `[답장 대상 #<seq> · name]` and
+the original question — family-messenger#1039 §10, #3120) it is that question;
+without one (`> [답변 필요] 하나만 선택 · 3개`, `> [직접 답변] <question>`) it is
+the most recent question you asked in that room that is still open. The quote
+carries no option label, and nothing inside it or inside an expanded original
+— even the approval phrases of its options — is a selection or an approval.
+Only that question is closed: other work in progress and other open PRs are
+unaffected.
 
 **5. Evidence.** Post each step's evidence (step, result, IDs, SHAs, PIDs,
 timestamps) to the PR as it completes, and cite the bundle approval message in

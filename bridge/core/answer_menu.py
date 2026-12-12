@@ -13,6 +13,12 @@ single-choice card sends one ``N. label`` line. So every menu renders as::
 and every menu answer accepts either a bare number (typed by hand, unchanged)
 or exactly one ``N. label`` / ``N) label`` line (the card). Labels are not
 compared, matching the card's own answer rule. Pure helpers, no bot state.
+
+Since Hande's numbered questions (family-messenger#1039 §10.3, #3120) a card
+answer may start with a quote naming the question — a ReplyQuote v2 head
+(``> name #seq: [답변 필요] 하나만 선택 · 3개`` + blank line) or the older
+one-line quote. Leading quote lines and blank lines are dropped before the
+answer is read; the quote is never part of the answer.
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ MAX_CARD_ITEMS = 9
 _BARE = re.compile(r"[0-9]+")  # any length, as the menus accepted before
 _LINE = re.compile(r" {0,3}([0-9]{1,2})[.)][ \t]+\S[^\n]*")
 _MAX_REPLY_CHARS = 400
+_MAX_RAW_CHARS = 2000  # the quote head (≤200-char summary + name) rides on top
 
 
 def menu_reply_number(text: object) -> Optional[int]:
@@ -41,10 +48,23 @@ def menu_reply_number(text: object) -> Optional[int]:
     not menu answers; range checks stay with the caller.
     """
 
-    if not isinstance(text, str) or len(text) > _MAX_REPLY_CHARS:
+    if not isinstance(text, str) or len(text) > _MAX_RAW_CHARS:
         return None
-    body = text.replace("\r\n", "\n").strip(" \t\r\n")
+    body = _without_leading_quote(text.replace("\r\n", "\n"))
+    if len(body) > _MAX_REPLY_CHARS:
+        return None
+    body = body.strip(" \t\r\n")
     if _BARE.fullmatch(body):
         return int(body)
     match = _LINE.fullmatch(body)
     return int(match.group(1)) if match else None
+
+
+def _without_leading_quote(text: str) -> str:
+    """Drop leading quote lines (``>`` after optional spaces/tabs) and blank lines (#3120)."""
+
+    lines = text.split("\n")
+    start = 0
+    while start < len(lines) and (lines[start].lstrip(" \t").startswith(">") or not lines[start].strip(" \t")):
+        start += 1
+    return "\n".join(lines[start:])
