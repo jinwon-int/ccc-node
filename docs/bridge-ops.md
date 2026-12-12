@@ -721,8 +721,16 @@ fleet-alerts digest (owner decision on #3125 — no separate message).
   one owner-only `tier=info` push-spool record (`event=FleetAwards`, dedup
   `FleetAwards:<YYYY-Www>`) and a `<state>/spans-awards/sent-<week>` marker,
   so a rerun of the same week is skipped (`--force` writes again).
-- **Schedule:** not installed by this change; run after the weekly section
-  on the hub (Monday, before 09:00 KST) once the owner approves.
+- **Schedule:** `scripts/install-spans-awards-timer.sh --nodes "…"` prints
+  the service + timer (Monday 05:40 Asia/Seoul — after the 04:30 view and the
+  05:00 weekly section, well before the 09:00 digest; `Persistent=true`, the
+  sent marker keeps a catch-up run from sending a week twice, 300 s cap).
+  The unit has no network (`PrivateNetwork=true`) and a read-only system
+  except the state folder (`ProtectSystem=strict`, `ReadWritePaths`). A
+  successful run adds no extra line — the awards are the result; a failed
+  run is sent at once as a notice through `detached_jobs.py` when present.
+  `--apply` installs, `--uninstall --apply` removes the units and keeps the
+  sent markers. Hub only, after owner approval.
 
 ## Group rows still holding a DM session (#2075)
 
