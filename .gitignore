@@ -24,6 +24,9 @@ backups/
 *.key
 *token*
 *secret*
+# fleet-eval CI bundle (#3124): regex patterns that detect secrets, not a secret.
+# The bundle digest in eval/fleet-eval.lock.json fails CI if this file is missing.
+!/eval/fleet-eval/bundle/scripts/lib/secret-patterns.js
 
 # Local convenience symlink to bridge/ (created per-node, not part of the template)
 /telegram_bot
