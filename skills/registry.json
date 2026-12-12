@@ -373,7 +373,7 @@
       "name": "nclex-a2a-content-pipeline",
       "source": "skills/nclex-a2a-content-pipeline",
       "status": "active",
-      "tree_sha256": "6a643fa1b0b19a7a380970a436c9455db3350312aaf1d22fe6f30e7dcd550c8d"
+      "tree_sha256": "44099ccb70e7ed60b386b943f1ffcefae1180ad524176996568394b67a649f59"
     },
     {
       "audience": "claude",
