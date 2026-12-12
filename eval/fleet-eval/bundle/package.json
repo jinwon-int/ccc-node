@@ -1,0 +1,11 @@
+{
+  "name": "agent-olympics-fleet-eval-ci-bundle",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "dependencies": {
+    "ajv": "^8.17.0",
+    "ajv-formats": "^3.0.1",
+    "js-yaml": "^5.5.0"
+  }
+}
