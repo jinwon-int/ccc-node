@@ -91,7 +91,8 @@ class TemplateMarkers(unittest.TestCase):
             self.assertTrue(mg.stale_memory_guidance_hits(span))
             self.assertNotEqual(span, mg.memory_stack_span(CLAUDE_TEMPLATE))
         for known in mg.CLAUDE_KNOWN_LINES + mg.MEMORY_KNOWN_LINES:
-            self.assertTrue(mg.stale_memory_guidance_hits(known.old), known.old)
+            # A superseded-but-not-retired line (#3130) must stay invisible to detection.
+            self.assertEqual(bool(mg.stale_memory_guidance_hits(known.old)), known.stale, known.old)
 
     def test_old_fixture_span_is_a_known_variant(self) -> None:
         """The doctor's stale fixture was cut from 89314d75^; its span must be recognized."""
@@ -177,6 +178,27 @@ class RefreshText(unittest.TestCase):
         out = mg.refresh_memory_md(variant, MEMORY_TEMPLATE)
         self.assertIn("do not match the known template line exactly", out.refused)
         self.assertEqual(out.text, variant)
+
+    def test_session_search_lines_are_rewritten(self) -> None:
+        # #3130: a node refreshed before #3130 still names session_search in the
+        # marker block, the Wiki-first line and the MEMORY.md stack line.
+        current = current_node_claude()
+        self.assertNotIn("session_search", current)
+        policy = next(line for line in CLAUDE_TEMPLATE.splitlines() if line.startswith("- Consult the Seoyoon"))
+        old_policy = "- Consult the Seoyoon Family Wiki **first** → then web/GitHub/session_search as needed."
+        node = (
+            current.replace(policy, old_policy, 1)
+            .replace("+ Family Wiki**.", "+ Family Wiki + session_search**.", 1)
+            .replace("(before web / GitHub):", "(before web / GitHub / session_search):", 1)
+        )
+        self.assertEqual(node.count("session_search"), 3)
+        out = mg.refresh_claude_md(node, CLAUDE_TEMPLATE)
+        self.assertEqual((out.text, out.refused), (current, ""))
+        clean_memory = (FIXTURES / "clean-MEMORY.md").read_text(encoding="utf-8")
+        old_memory = clean_memory.replace("+ Family Wiki.", "+ Family Wiki + session_search.", 1)
+        self.assertNotEqual(old_memory, clean_memory)
+        out = mg.refresh_memory_md(old_memory, MEMORY_TEMPLATE)
+        self.assertEqual((out.text, out.refused), (clean_memory, ""))
 
 
 class RefreshFiles(unittest.TestCase):
