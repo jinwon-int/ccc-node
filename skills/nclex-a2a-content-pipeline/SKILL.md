@@ -197,5 +197,6 @@ T2 레인은 **역할마다 lineage 1개**에 묶는다(PR×역할). lineage는 
 
 - edge secret·토큰 값 출력/복사/이동 금지. 원격 브로커 작업은 그 노드에서 실행.
 - head 동결 후 sync push 금지(모든 PASS 무효). 리베이스는 디스패치 전에만.
+- 충돌·base 어긋남으로 `main`을 병합했다면 3레인을 다시 보내기 **전에** Family Wiki 런북 `pages/runbooks/nclex-content-pr-merge-continuity`(병합 연속성·디스패치 전 충돌 점검)를 확인한다 — main 병합만 있었다면 이전 receipt가 유효할 수 있다.
 - 이 파이프라인은 GitHub 머지 승인·면허 RN 검토를 대체하지 않으며
   `source.verified=false`·paid-pool 자격 불변.

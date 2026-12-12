@@ -698,6 +698,40 @@ Wiki page so agents on any node can read fleet trends (`wiki-agent find`).
   when present); `--apply` installs, `--uninstall --apply` removes the units
   and keeps the page. Hub only, after owner approval.
 
+### Weekly fleet awards (#3125)
+
+A light-hearted read of the same week, delivered inside the 09:00 KST
+fleet-alerts digest (owner decision on #3125 — no separate message).
+
+- **Input:** the same hub records as the weekly section; no node is
+  contacted. Only nodes with ≥5 collected days compete; ties share an award
+  (max three names); there is no last-place award.
+- **Awards** (`scripts/spans-awards.py`, provisional thresholds): 🏃 most
+  turns · 🎯 lowest tool error rate (≥300 calls) · 🪙 lowest cost per turn
+  (≥50 turns) · 💸 highest cost per turn with its share of fleet cost and a
+  「모델·캐시 확인」 hint · 🤝 most a2a ok spans · 📈/😴 turns per collected
+  day vs the week before at the weekly big-change thresholds · 🔧 largest
+  tool-error-rate drop · 🐛 the tool with the highest fleet-wide error rate
+  (≥3 calls).
+- **Shape:** the digest shows an item's first line (120 bytes) and two detail
+  lines (100 bytes each), so awards are packed in priority order into lines
+  of that size; later lines stay in the stored alert. No wording that the
+  digest treats as an attention line (`실패 <n>`, `FAILED` …).
+- **Delivery:** default is a dry run that prints the text. `--apply` writes
+  one owner-only `tier=info` push-spool record (`event=FleetAwards`, dedup
+  `FleetAwards:<YYYY-Www>`) and a `<state>/spans-awards/sent-<week>` marker,
+  so a rerun of the same week is skipped (`--force` writes again).
+- **Schedule:** `scripts/install-spans-awards-timer.sh --nodes "…"` prints
+  the service + timer (Monday 05:40 Asia/Seoul — after the 04:30 view and the
+  05:00 weekly section, well before the 09:00 digest; `Persistent=true`, the
+  sent marker keeps a catch-up run from sending a week twice, 300 s cap).
+  The unit has no network (`PrivateNetwork=true`) and a read-only system
+  except the state folder (`ProtectSystem=strict`, `ReadWritePaths`). A
+  successful run adds no extra line — the awards are the result; a failed
+  run is sent at once as a notice through `detached_jobs.py` when present.
+  `--apply` installs, `--uninstall --apply` removes the units and keeps the
+  sent markers. Hub only, after owner approval.
+
 ## Group rows still holding a DM session (#2075)
 
 Before #2092, a group/room row in `sessions.json` could end up holding the

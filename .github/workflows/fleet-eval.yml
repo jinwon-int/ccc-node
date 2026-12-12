@@ -6,9 +6,12 @@ name: fleet-eval
 # Compares an operator-recorded, body-free Q-set run of this PR's overlay
 # (eval/fleet-eval.lock.json: claude/output-styles/ccc-report.md +
 # claude/CLAUDE.md.template) with the newest main run for the previous overlay.
-# CI never calls a model and uses no secret: it checks out agent-olympics at the
-# pinned commit and runs scripts/fleet-eval-ci.js, which only reads git objects
-# of this checkout. See eval/README.md.
+# CI never calls a model and uses no secret. It runs scripts/fleet-eval-ci.js
+# from the CI bundle committed under eval/fleet-eval/bundle/ (exported from the
+# pinned agent-olympics commit, body-free Q-set manifest — ccc-node#3124), so it
+# does not check out agent-olympics. The bundle digest is verified against the
+# lock's bundleSha256 with coreutils before any bundled code runs. See
+# eval/README.md.
 #
 # Required context `fleet-eval-gate` (.github/required-checks.json); every
 # non-zero exit blocks the PR and its merge-queue group. The fail and re-record
@@ -38,21 +41,23 @@ jobs:
           # fleet-eval-ci.js diffs base...HEAD and reads base run files.
           fetch-depth: 0
           persist-credentials: false
-      - name: Read the agent-olympics pin
-        id: lock
+      - name: Verify the CI bundle against the lock (before running it)
         run: |
           set -euo pipefail
-          sha="$(jq -r .agentOlympics eval/fleet-eval.lock.json)"
-          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "lock agentOlympics is not a 40-hex sha" >&2; exit 2; }
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: jinwon-int/agent-olympics
-          ref: ${{ steps.lock.outputs.sha }}
-          path: .fleet-eval-agent-olympics
-          persist-credentials: false
-      - name: Install agent-olympics dependencies (no scripts)
-        working-directory: .fleet-eval-agent-olympics
+          lock=eval/fleet-eval.lock.json
+          dir=eval/fleet-eval/bundle
+          pin="$(jq -r .agentOlympics "$lock")"
+          want="$(jq -r .bundleSha256 "$lock")"
+          [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || { echo "lock agentOlympics is not a 40-hex sha" >&2; exit 2; }
+          [[ "$want" =~ ^[0-9a-f]{64}$ ]] || { echo "lock bundleSha256 is not a 64-hex sha256" >&2; exit 2; }
+          [[ ! -e "$dir/node_modules" ]] || { echo "$dir/node_modules must not be committed" >&2; exit 2; }
+          got="$(cd "$dir" && find . -type f -print | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)"
+          [[ "$got" == "$want" ]] || { echo "bundle digest $got != lock bundleSha256 $want (re-export, see eval/README.md)" >&2; exit 2; }
+          from="$(jq -r .agentOlympics "$dir/BUNDLE.json")"
+          [[ "$from" == "$pin" ]] || { echo "bundle was exported from $from but the lock pins $pin" >&2; exit 2; }
+          echo "bundle $got from agent-olympics $pin"
+      - name: Install bundle dependencies (no scripts)
+        working-directory: eval/fleet-eval/bundle
         run: |
           node --version
           npm ci --ignore-scripts --no-audit --no-fund
@@ -62,7 +67,8 @@ jobs:
         run: |
           set -uo pipefail
           head="$(git rev-parse HEAD)"
-          node .fleet-eval-agent-olympics/scripts/fleet-eval-ci.js \
+          node eval/fleet-eval/bundle/scripts/fleet-eval-ci.js \
+            --qset-manifest eval/fleet-eval/bundle/qset-manifest.json \
             --repo-dir . --base "$BASE_SHA" --head "$head" | tee fleet-eval.txt
           rc=${PIPESTATUS[0]}
           {
