@@ -285,7 +285,7 @@
       "name": "gh-pr-flow",
       "source": "skills/gh-pr-flow",
       "status": "active",
-      "tree_sha256": "a9635f0b9f6fcf5419e902d1e76da52d87fe9c081a5e9adbc03ccab8419f8c7e"
+      "tree_sha256": "223d7a201505b94199df2f6bf23cab84903de23b7c67ad82f0e82a0b9b80c60e"
     },
     {
       "audience": "claude",
