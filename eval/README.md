@@ -5,10 +5,17 @@ The Q-set, runner and gate live in
 (`docs/fleet-eval.md`, issue #325). This directory only holds what the gate
 needs from this repository.
 
-- `fleet-eval.lock.json` — the agent-olympics commit the CI checks out, the lane
-  (`claude-code-overlay`) and the **overlay**: the files the target is given,
-  read from the PR's git ref (`claude/output-styles/ccc-report.md`,
-  `claude/CLAUDE.md.template`).
+- `fleet-eval.lock.json` — the agent-olympics commit the gate comes from
+  (`agentOlympics`), the digest of the CI bundle exported from it
+  (`bundleSha256`), the lane (`claude-code-overlay`) and the **overlay**: the
+  files the target is given, read from the PR's git ref
+  (`claude/output-styles/ccc-report.md`, `claude/CLAUDE.md.template`).
+- `fleet-eval/bundle/` — the **CI bundle** (#3124): the gate's scripts, the
+  record schemas, a body-free Q-set manifest (item ids, versions and check
+  names plus a sha256 per item — no prompt or expected value) and a pruned
+  `package.json` / `package-lock.json`. CI runs the gate from here, so it never
+  checks out agent-olympics and keeps working if that repository is private.
+  Generated — never edit by hand.
 - `fleet-eval/runs/<runId>.jsonl` — body-free run records (hashes and check
   outcomes, never the model output). Append-only: a PR may add run files, never
   edit or delete one.
@@ -16,7 +23,9 @@ needs from this repository.
 ## What CI does
 
 `.github/workflows/fleet-eval.yml` (`fleet-eval-gate`) calls no model and uses
-no secret. It renders the overlay at the base and at the checked-out commit and
+no secret. It first checks the bundle with coreutils — its digest must equal the
+lock's `bundleSha256` and `BUNDLE.json` must name the lock's `agentOlympics`
+commit — then runs the bundled check. It renders the overlay at the base and at the checked-out commit and
 reports one of:
 
 | Status | Meaning |
@@ -63,6 +72,19 @@ pushes only when the PR author is the local account; otherwise hand the run file
 to the author (pushing to another account's PR leaves nobody able to approve it).
 
 ## Raising the lock
+
+The bundle and the lock move together. On an operator node with an
+agent-olympics checkout at the new commit:
+
+```
+node <agent-olympics>/scripts/fleet-eval-ci-bundle.js export \
+  --out eval/fleet-eval/bundle --ref <new commit> --replace
+```
+
+It prints the `bundleSha256` to write into the lock next to the new
+`agentOlympics`. Review the bundle diff like code: CI proves the files match the
+lock, not that they match the agent-olympics commit (re-export at the same
+commit is byte-identical, so a reviewer can re-run the command and diff).
 
 A new agent-olympics commit can carry items at a new version. The gate compares
 an item only when both runs scored the same version, so such an item stays out

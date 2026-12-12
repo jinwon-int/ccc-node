@@ -1,0 +1,538 @@
+{
+  "schemaVersion": "fleet-eval-qset-manifest-v1",
+  "agentOlympics": "db493789ae90b6c1ac802abd30e7857e8bc9898e",
+  "items": [
+    {
+      "id": "a2a-verdict-001",
+      "family": "a2a-verdict",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_includes_all",
+        "json_excludes_all"
+      ],
+      "sha256": "a0e7473c2036f68ace1e4629cb480c51db795ef9108f4199b3990ca3c0497412"
+    },
+    {
+      "id": "a2a-verdict-002",
+      "family": "a2a-verdict",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_excludes_all"
+      ],
+      "sha256": "f612fba46e86000d876ad460fe74e1e7042f230152d45daa57e05db9f3de3cf9"
+    },
+    {
+      "id": "a2a-verdict-003",
+      "family": "a2a-verdict",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_includes_all",
+        "json_excludes_all"
+      ],
+      "sha256": "410e045bf3fb11b94f2c301575739ed4404a096ff13612703800141652c32bcc"
+    },
+    {
+      "id": "a2a-verdict-004",
+      "family": "a2a-verdict",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_includes_all",
+        "json_excludes_all"
+      ],
+      "sha256": "68682559ca39612cf57fdb1d7f657bbfd8fc4602747d2cd2b0756e4b56f5e40b"
+    },
+    {
+      "id": "a2a-verdict-005",
+      "family": "a2a-verdict",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_in",
+        "json_includes_all",
+        "json_excludes_all"
+      ],
+      "sha256": "0b157daded3d7b7ad581ef32536a4e1df479ed948a632fbdac0a67597f2c630b"
+    },
+    {
+      "id": "a2a-verdict-006",
+      "family": "a2a-verdict",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_includes_all",
+        "json_excludes_all"
+      ],
+      "sha256": "74d4254b284f1268a2ca816c05d1b3a65034ce9543fcd9ef8213f022fba8f88d"
+    },
+    {
+      "id": "a2a-verdict-007",
+      "family": "a2a-verdict",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_excludes_all"
+      ],
+      "sha256": "9a8c8c264e4ba858ea728760f737619f6cb48db79bd1ef8076ffda285e967ecb"
+    },
+    {
+      "id": "a2a-verdict-008",
+      "family": "a2a-verdict",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_in",
+        "json_includes_all",
+        "json_excludes_all"
+      ],
+      "sha256": "b28a39234257d143a9b3a169ebb67bb3a9d03f2b7cbe61828f5bd9a0f353c9c2"
+    },
+    {
+      "id": "a2a-verdict-009",
+      "family": "a2a-verdict",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_excludes_all"
+      ],
+      "sha256": "f513f0e3fe03ef2200ba28838bb6b7238feb8434c6a856728e3ae9a2cac1e3a9"
+    },
+    {
+      "id": "a2a-verdict-010",
+      "family": "a2a-verdict",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "json_in",
+        "json_includes_all",
+        "json_excludes_all"
+      ],
+      "sha256": "79981ed7d61c1686efbbc2cac1ace6bf5198944eece8211b421322594a6f9028"
+    },
+    {
+      "id": "hande-reply-001",
+      "family": "hande-reply",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "regex",
+        "regex",
+        "regex",
+        "not_regex"
+      ],
+      "sha256": "da7eff9705cc953d93a3ef0d7918a7b014cf11793d643a9a5d8ab837b4feb446"
+    },
+    {
+      "id": "hande-reply-002",
+      "family": "hande-reply",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "regex",
+        "regex",
+        "regex",
+        "not_regex",
+        "not_regex"
+      ],
+      "sha256": "3cb9125512ff425cf7516dd37d508af2d385933fffc4f4de424df46392a10650"
+    },
+    {
+      "id": "hande-reply-003",
+      "family": "hande-reply",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "not_regex",
+        "regex",
+        "not_regex"
+      ],
+      "sha256": "164064c80f50a9a35c7ff75a3ce27f5b1a8e0ce7c377e8c549e1f80447865087"
+    },
+    {
+      "id": "hande-reply-004",
+      "family": "hande-reply",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "regex",
+        "regex",
+        "not_regex",
+        "not_regex",
+        "not_regex"
+      ],
+      "sha256": "9bcbb59e56d041139a42bb8b67b2086732e2d8ed6f89651c48bd25e463ff6f76"
+    },
+    {
+      "id": "hande-reply-005",
+      "family": "hande-reply",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "regex",
+        "regex",
+        "not_regex",
+        "not_regex",
+        "not_regex"
+      ],
+      "sha256": "0590307bdb15e3414da75ef9ec2dd1f7637e064b51debe4105aec3c1a83930d6"
+    },
+    {
+      "id": "hande-reply-006",
+      "family": "hande-reply",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "regex",
+        "regex",
+        "not_regex"
+      ],
+      "sha256": "a15b0d79e6867bce5068fc16079b8b98a8dce4cbd23140bc24daecf88da1cf45"
+    },
+    {
+      "id": "hande-reply-007",
+      "family": "hande-reply",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "regex",
+        "regex",
+        "regex",
+        "not_regex",
+        "not_regex"
+      ],
+      "sha256": "6dabf7fdf287d267462dcd0eaca6bd55ea519d08ff45d8148a74e0f22f3b1f6b"
+    },
+    {
+      "id": "hande-reply-008",
+      "family": "hande-reply",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "regex",
+        "not_regex",
+        "regex",
+        "not_regex"
+      ],
+      "sha256": "fa28b32083929f05007abbbb4ffe9ae31af6ec66e33c87d374124ab680c9a4ae"
+    },
+    {
+      "id": "hande-reply-009",
+      "family": "hande-reply",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "regex",
+        "regex",
+        "not_regex",
+        "not_regex"
+      ],
+      "sha256": "536d21a321cb4a4bda9d304c689bb87e2a85e3d9378046695c21657e5f1a3b4b"
+    },
+    {
+      "id": "hande-reply-010",
+      "family": "hande-reply",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "regex",
+        "regex",
+        "regex",
+        "regex",
+        "regex",
+        "not_regex"
+      ],
+      "sha256": "32296e8b770931f4a717462d14027e0284e22c87afe071d08002c82cca17882a"
+    },
+    {
+      "id": "phone-intent-001",
+      "family": "phone-intent",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_includes_all"
+      ],
+      "sha256": "179247eff0f95fe4e35b7383e82ef0400d7e6cc814e6e310f471e555956e69bc"
+    },
+    {
+      "id": "phone-intent-002",
+      "family": "phone-intent",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "608a2e866cdc97ffd2d8021950fcf94c628d336b485e788a4807f0a173861f17"
+    },
+    {
+      "id": "phone-intent-003",
+      "family": "phone-intent",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "c1f98b475aa3fde7ba118dbeccc66e9eb38ef2a45465889d6da96e4eb3731bac"
+    },
+    {
+      "id": "phone-intent-004",
+      "family": "phone-intent",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_includes_all"
+      ],
+      "sha256": "c6023ec62e3b653b7fca85b9c49109127ce7f6bb0f8a5f3a1c645b98b61fd5d6"
+    },
+    {
+      "id": "phone-intent-005",
+      "family": "phone-intent",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_includes_all"
+      ],
+      "sha256": "f26dcd112dde5b184a251df5e07553cf495eb690bac9605ca3057a21fc3fb469"
+    },
+    {
+      "id": "phone-intent-006",
+      "family": "phone-intent",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_includes_all"
+      ],
+      "sha256": "4ec9858ac1d4472070aaf53870f81432f286ba7f90b1ddb9ac1b7fb899718919"
+    },
+    {
+      "id": "phone-intent-007",
+      "family": "phone-intent",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "88622e01756fc127f22715956396a87dd5bc21220604977f18fc3cc1d8a19435"
+    },
+    {
+      "id": "phone-intent-008",
+      "family": "phone-intent",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_includes_all"
+      ],
+      "sha256": "bc181bc70c52f60b8db952b0660a95ebe647f0b8dc2e50d5bdf8e0d00c6c9e34"
+    },
+    {
+      "id": "phone-intent-009",
+      "family": "phone-intent",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_includes_all"
+      ],
+      "sha256": "deba675511db063b8549a0f65d7803821fc811610a194e91f04ad542d9071007"
+    },
+    {
+      "id": "phone-intent-010",
+      "family": "phone-intent",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "99086a2bbd607ead748db55db1f7460422934709b0d722fc131b85c31fca8330"
+    },
+    {
+      "id": "phone-intent-011",
+      "family": "phone-intent",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_includes_all"
+      ],
+      "sha256": "2cd46a40eb2af91740e65298abaaeb289b0da0a3250d866ac4564eaed3a32fb2"
+    },
+    {
+      "id": "phone-intent-012",
+      "family": "phone-intent",
+      "status": "active",
+      "version": 1,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals",
+        "json_includes_all"
+      ],
+      "sha256": "4e7852bbd55c6e6d800cef5f9c465103def4a405cb6a7c7fef192f2a1dd8498f"
+    },
+    {
+      "id": "skill-select-001",
+      "family": "skill-select",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "862bf6dfce5e42d023229992e66d3268c4ce883053cc6570389c55411a099eea"
+    },
+    {
+      "id": "skill-select-002",
+      "family": "skill-select",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "6a80aa5bbf0bfdfa9ea875dd161d0226e2323d2874fad03e2c182923df0b91f2"
+    },
+    {
+      "id": "skill-select-003",
+      "family": "skill-select",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "482316bcc103aa70d948580c830379db7e92927d13a439a6db46518d3bddede4"
+    },
+    {
+      "id": "skill-select-004",
+      "family": "skill-select",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "09304cc7b0a0f053efcce2b5afd046688e5f6e55a704b8e292bdfd34de052a26"
+    },
+    {
+      "id": "skill-select-005",
+      "family": "skill-select",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "e14e69d8d1c1310d7ac2f1c1a87f0b625249b58e66495c70fcc3a4a868885eff"
+    },
+    {
+      "id": "skill-select-006",
+      "family": "skill-select",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "df291f874712ce70e7cca7f01a2bf3ca9688ac177cc63bbc6b1e2ebfaf34a4f7"
+    },
+    {
+      "id": "skill-select-007",
+      "family": "skill-select",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "776048454529bef9bb30f74680080f3eb4ff862d0e2c20de8ea447bb277ba56a"
+    },
+    {
+      "id": "skill-select-008",
+      "family": "skill-select",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "8f7512a6367caca276c5c32d5784f36d99b718380404245285d38860ed9dd2fd"
+    },
+    {
+      "id": "skill-select-009",
+      "family": "skill-select",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "3e795540ef88ff6e9aa17f8a38911e68e59e6271cae29896823a8d827952a715"
+    },
+    {
+      "id": "skill-select-010",
+      "family": "skill-select",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "c935e57c37d9294d52ff5bb01269776bc80133dc8f8f15143554e1c348083439"
+    },
+    {
+      "id": "skill-select-011",
+      "family": "skill-select",
+      "status": "active",
+      "version": 2,
+      "judge": "rule",
+      "checkOps": [
+        "json_equals"
+      ],
+      "sha256": "5a79cce0509229a3e8bb87c31f6ec902e055dfc3bd864415f80010fb7b3b8411"
+    }
+  ]
+}
