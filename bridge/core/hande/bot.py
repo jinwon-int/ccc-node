@@ -42,6 +42,12 @@ logger = logging.getLogger(__name__)
 _CLIENT_STARTUP_GRACE_S = 120.0
 
 
+
+def _question_ledger_enabled() -> bool:
+    """``CCC_QUESTION_LEDGER`` (#3120): default on; ``0``/``false``/``no``/``off`` disable it."""
+
+    return os.environ.get("CCC_QUESTION_LEDGER", "1").strip().lower() not in {"0", "false", "no", "off"}
+
 class HandeBot(HandeWaitStatusMixin, MatrixBot):
     """``TurnRunner`` over ``ProjectChatHandler`` for the 「한데」 relay bot.
 
@@ -99,6 +105,11 @@ class HandeBot(HandeWaitStatusMixin, MatrixBot):
             runner,
             socket_path=socket_path,
             self_jobs_path=self._data_dir() / "hande-self-jobs.json",
+            # #3120: open-question ledger, read by the SessionStart renderer
+            # (claude/hooks/lib/open_questions.py). CCC_QUESTION_LEDGER=0 turns it off.
+            question_ledger_path=(
+                self._data_dir() / "question-ledger.json" if _question_ledger_enabled() else None
+            ),
         )
 
     def _transport_verdict(self) -> tuple[str, str, int]:

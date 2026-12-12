@@ -87,6 +87,7 @@ from telegram_bot.core.skill_display import bounded_skills
 from . import outbound
 from .attachments import AttachmentFrameError, parse_frame_attachment
 from .failure_reason import failure_reason
+from .question_ledger import QuestionLedger
 from .reply_split import split_reply
 from .state import (
     DEFAULT_BOT_INTERIM_MAX,
@@ -657,6 +658,7 @@ class HandeTransport:
         socket_path: str | os.PathLike[str] | None = None,
         listen_fd: int | None = None,
         self_jobs_path: str | os.PathLike[str] | None = None,
+        question_ledger_path: str | os.PathLike[str] | None = None,
     ) -> None:
         self.c = dict(config)
         self.runner = runner
@@ -759,6 +761,9 @@ class HandeTransport:
         # ``self_jobs_path`` when set), key -> (event id, body digest) for
         # idempotency, the drain task, and the bot turn held behind a self-job.
         self.self_jobs_path = Path(self_jobs_path).expanduser() if self_jobs_path else None
+        # #3120: node-local open-question ledger (family-messenger#1039 §10). Off when no path.
+        self.question_ledger = QuestionLedger(question_ledger_path) if question_ledger_path else None
+        self._ledger_errors = 0
         self._self_jobs: deque[dict[str, Any]] = deque()
         self._self_job_keys: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._self_job_task: asyncio.Task[None] | None = None
@@ -1203,7 +1208,9 @@ class HandeTransport:
         if self._stopping.is_set():
             return
         if result is not None and getattr(result, "status", "complete") == "complete":
-            await self._post_notice(room, str(getattr(result, "text", "") or ""))
+            text = str(getattr(result, "text", "") or "")
+            self._ledger("on_agent_text", room, str(job.get("event_id") or turn.turn_id), text)
+            await self._post_notice(room, text)
         else:
             self._self_jobs_uncertain += 1
             if not turn.cancelled:  # a /stop is answered by the held turn
@@ -1214,6 +1221,18 @@ class HandeTransport:
                 )
         self._hook("turn_closed", job)
         self._hook("delivered", job)
+
+    def _ledger(self, method: str, room: str, turn_id: str, text: object) -> None:
+        """Best-effort ledger update (#3120): a failure is counted and logged, never raised."""
+
+        ledger = self.question_ledger
+        if ledger is None:
+            return
+        try:
+            getattr(ledger, method)(room, turn_id, text)
+        except Exception as error:
+            self._ledger_errors += 1
+            logger.warning("hande: question ledger %s failed: %s", method, type(error).__name__)
 
     async def _stop_self_job(self) -> None:
         turn = self._active
@@ -1402,6 +1421,9 @@ class HandeTransport:
         if not isinstance(room, str) or not ROOM_PATTERN.fullmatch(room) or room not in self.rooms:
             return None, "room-not-allowed"
         device = str(frame.get("sender") or "")[1:].split(":", 1)[0]
+        if via != "moderator":
+            # #3120: an owner message may answer (or dismiss) an open question.
+            self._ledger("on_owner_text", room, turn_id, prompt)
         job: dict[str, Any] = {
             "event_id": turn_id,
             "room_id": room,
@@ -1497,6 +1519,8 @@ class HandeTransport:
         self._turns_served += 1
         if result is not None and getattr(result, "status", "complete") == "complete":
             text = _bounded_text(str(getattr(result, "text", "") or ""), MAX_RESULT_TEXT_BYTES)
+            # #3120: record the question this answer asks (and its ``대체:`` lines).
+            self._ledger("on_agent_text", str(turn.job["room_id"]), turn.turn_id, text)
             session_id = getattr(result, "session_id", None)
             if session_id:
                 await client.send(

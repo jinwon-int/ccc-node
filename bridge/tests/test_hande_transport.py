@@ -2001,3 +2001,98 @@ async def test_moderated_rooms_empty_keeps_old_refusal(tmp_path: Path) -> None:
         await bot.close()
     finally:
         await _stop(served)
+
+
+# ---- #3120 open-question ledger --------------------------------------------
+
+_LEDGER_CARD = "확인했습니다.\n\n**[답변 필요]** 하나만 선택\n1. (권장) 진행\n2. 보류"
+
+
+async def test_question_ledger_records_an_answer_and_closes_it_on_the_owner_reply(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "responder.sock"
+    runner = FakeRunner()
+    ledger_path = tmp_path / "data" / "question-ledger.json"
+    transport = HandeTransport(_config(), runner, socket_path=path, question_ledger_path=ledger_path)
+    served = await _serve_transport(transport, path)
+
+    async def ask(job: Any, sink: Any) -> TurnResult:
+        if job["event_id"] == "t-1":
+            return TurnResult(text=_LEDGER_CARD, session_id="s-1")
+        return TurnResult(text="알겠습니다.", session_id="s-1")
+
+    runner.behaviour = ask
+    try:
+        bot = await FakeBot.connect(path)
+        await bot.send(bot.turn("t-1", "상태 봐 줘"))
+        assert (await bot.recv_kind("result"))["text"] == _LEDGER_CARD
+        rows = json.loads(ledger_path.read_text(encoding="utf-8"))["questions"]
+        assert [(r["turn_id"], r["state"], r["kind"], r["count"]) for r in rows] == [("t-1", "open", "choice", 2)]
+        assert "진행" not in ledger_path.read_text(encoding="utf-8")  # no question text
+        await bot.send(bot.turn("t-2", "> 에이전트 #77: [답변 필요] 하나만 선택 · 2개\n\n1. (권장) 진행"))
+        await bot.recv_kind("result")
+        rows = json.loads(ledger_path.read_text(encoding="utf-8"))["questions"]
+        assert [(r["state"], r["seq"], r["closed_by"]) for r in rows] == [("answered", 77, "t-2")]
+        await bot.close()
+    finally:
+        await _stop(served)
+
+
+async def test_question_ledger_records_a_self_job_reply(tmp_path: Path) -> None:
+    runner = FakeRunner()
+
+    async def ask(job: Any, sink: Any) -> TurnResult:
+        return TurnResult(text=_LEDGER_CARD, session_id="s-1")
+
+    runner.behaviour = ask
+    ledger_path = tmp_path / "data" / "question-ledger.json"
+    transport = HandeTransport(
+        _config(notice_frames=True),
+        runner,
+        socket_path=tmp_path / "responder.sock",
+        self_jobs_path=tmp_path / "data" / "hande-self-jobs.json",
+        question_ledger_path=ledger_path,
+    )
+    served = await _serve_transport(transport, tmp_path / "responder.sock")
+    try:
+        event = transport.enqueue_self_job("agent", '{"kind":"resume"}', key="wait:q")
+        bot = await FakeBot.connect(served.path)
+        assert (await bot.recv_kind("notice"))["text"] == _LEDGER_CARD
+        rows = json.loads(ledger_path.read_text(encoding="utf-8"))["questions"]
+        assert [(r["turn_id"], r["room"], r["state"]) for r in rows] == [(event, "agent", "open")]
+        await bot.close()
+    finally:
+        await _stop(served)
+
+
+async def test_question_ledger_failure_never_touches_the_turn(tmp_path: Path) -> None:
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x", encoding="utf-8")
+    path = tmp_path / "responder.sock"
+    runner = FakeRunner()
+
+    async def ask(job: Any, sink: Any) -> TurnResult:
+        return TurnResult(text=_LEDGER_CARD, session_id="s-1")
+
+    runner.behaviour = ask
+    transport = HandeTransport(
+        _config(), runner, socket_path=path, question_ledger_path=blocker / "question-ledger.json"
+    )
+    served = await _serve_transport(transport, path)
+    try:
+        bot = await FakeBot.connect(path)
+        await bot.send(bot.turn("t-1", "상태 봐 줘"))
+        result = await bot.recv_kind("result")
+        assert result["status"] == "complete" and result["text"] == _LEDGER_CARD
+        assert transport._ledger_errors == 1
+        await bot.close()
+    finally:
+        await _stop(served)
+
+
+def test_question_ledger_is_off_without_a_path(tmp_path: Path) -> None:
+    transport = HandeTransport(_config(), FakeRunner(), socket_path=tmp_path / "s.sock")
+    assert transport.question_ledger is None
+    transport._ledger("on_agent_text", "agent", "t-1", _LEDGER_CARD)  # no-op, no error
+    assert transport._ledger_errors == 0
