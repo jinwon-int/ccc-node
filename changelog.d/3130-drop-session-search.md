@@ -1,0 +1,1 @@
+- **agent guidance**: `claude/CLAUDE.md.template` and `hermes/memories/MEMORY.template.md` no longer name `session_search` (a tool of the retired Hermes runtime that no Claude Code node has). `setup.sh --refresh-guidance` rewrites the previous Wiki-first line and MEMORY stack line exactly, and the marker block as before; stale-guidance detection is unchanged (#3130).

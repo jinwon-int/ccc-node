@@ -173,11 +173,14 @@ class KnownLine:
     """One old template line, rewritten only on an exact (trailing-space-insensitive) match.
 
     ``template_prefix`` locates the replacement in the *current* template: the
-    single line that starts with it.
+    single line that starts with it. ``stale`` is False for a line that names no
+    retired layer but was superseded anyway (#3130); detection ignores it, so
+    doctor stays quiet until a refresh rewrites it.
     """
 
     old: str
     template_prefix: str
+    stale: bool = True
 
 
 # Outside the Memory Stack span, the old CLAUDE.md template also named Honcho
@@ -192,6 +195,13 @@ CLAUDE_KNOWN_LINES: tuple[KnownLine, ...] = (
         "PR with dated evidence. |",
         "| Wiki / memory reads |",
     ),
+    # Wiki-first policy line as shipped until #3130 named session_search, a
+    # tool of the retired Hermes runtime that no Claude Code node has.
+    KnownLine(
+        "- Consult the Seoyoon Family Wiki **first** → then web/GitHub/session_search as needed.",
+        "- Consult the Seoyoon Family Wiki **first**",
+        stale=False,
+    ),
 )
 # The memory-stack line of hermes/memories/MEMORY.template.md (be9398a4 .. 15746bbd).
 MEMORY_KNOWN_LINES: tuple[KnownLine, ...] = (
@@ -199,6 +209,13 @@ MEMORY_KNOWN_LINES: tuple[KnownLine, ...] = (
         "- Supermemory is retired/legacy. Current memory stack: built-in MEMORY/USER + Honcho + "
         "Family Wiki + session_search.",
         "- Supermemory is retired/legacy.",
+    ),
+    # The nunchi-era line (until #3130) still listed session_search (see above).
+    KnownLine(
+        "- Supermemory is retired/legacy. Honcho is retired fleet-wide (2026-09-01). Current memory "
+        "stack: built-in MEMORY/USER + nunchi + Family Wiki + session_search.",
+        "- Supermemory is retired/legacy.",
+        stale=False,
     ),
 )
 
