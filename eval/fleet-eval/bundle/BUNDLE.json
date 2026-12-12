@@ -1,6 +1,6 @@
 {
   "schemaVersion": "fleet-eval-ci-bundle-v1",
-  "agentOlympics": "db493789ae90b6c1ac802abd30e7857e8bc9898e",
+  "agentOlympics": "f436a0d6240680b564f39a2c2b855da97600f460",
   "run": "node scripts/fleet-eval-ci.js --qset-manifest qset-manifest.json --repo-dir <caller> --base <sha> --head <sha>",
   "items": 43,
   "files": {
@@ -8,7 +8,7 @@
     "fixtures/fleet-eval/run-record.schema.json": "c252e043c3ebfc031d8e010e2c6db0a53feced8bd5ad6b3c004b85cda4d796c6",
     "package-lock.json": "0393dc7a7996b70b495f6a4b76b464da52a273ac13a39c55263e2cdc3f0a87e2",
     "package.json": "6b5e9077b5fb17e7856179b9f2f948d20e583987a2cd82a97178bd177efe1e4b",
-    "qset-manifest.json": "1cf181240fddb0f80044a8b949c39245d8452222b16697031be2c809f2bc0f34",
+    "qset-manifest.json": "1f945d008a21dd5dfdaaa299cd9cbf6742b44ed8ce23fc456d0b564c2dbc3791",
     "scripts/fleet-eval-ci-bundle.js": "4a847cd5990cff0eb4d2784ce05b4e2ab685395215bb1957737b9c184aba0203",
     "scripts/fleet-eval-ci.js": "f70d8add712a706c88ec74cbcb1406a1a089fefb2b55bf5d4f71cb62bb830bc4",
     "scripts/fleet-eval-overlay.js": "dc1aeb4f52ebbe955d703ba5973c2adfd7896bd350c10de2639760b4531276de",
