@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import fcntl
+import logging
+import multiprocessing
 import os
 import stat
+import sys
 from pathlib import Path
 
 import pytest
 
+from telegram_bot.core import continuation
 from telegram_bot.core.continuation import (
     MAX_CONSECUTIVE_FAILURES,
     STATE_CANCELLED,
@@ -233,3 +238,77 @@ def test_terminal_records_prune_after_retention(tmp_path: Path) -> None:
 
 def test_max_consecutive_failures_constant_is_three() -> None:
     assert MAX_CONSECUTIVE_FAILURES == 3
+
+
+# --- cross-process lock (#3137) ------------------------------------------------
+
+
+def _register_many(path: str, worker: int, count: int) -> None:
+    # A distinct conversation per registration, so no register replaces
+    # another and every one of them must survive in the file.
+    queue = ContinuationQueue(Path(path))
+    for i in range(count):
+        queue.register(
+            user_id=7,
+            chat_id=worker * 1000 + i,
+            session_id=None,
+            prompt=f"bundle {worker}-{i}",
+        )
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or "fork" not in multiprocessing.get_all_start_methods(),
+    reason="needs POSIX flock and fork",
+)
+def test_concurrent_writers_in_separate_processes_lose_nothing(tmp_path: Path) -> None:
+    # continuation_cli registers/cancels from the agent's process while the
+    # bridge's monitor mutates the same queue.json; a per-object
+    # threading.Lock let the later os.replace drop the earlier change.
+    path = default_queue_path(tmp_path)
+    ctx = multiprocessing.get_context("fork")
+    workers, count = 4, 15
+    procs = [ctx.Process(target=_register_many, args=(str(path), w, count)) for w in range(workers)]
+    for proc in procs:
+        proc.start()
+    for proc in procs:
+        proc.join(60)
+        assert proc.exitcode == 0
+
+    records = ContinuationQueue(path).records()
+    assert len(records) == workers * count
+    assert {rec["state"] for rec in records} == {STATE_PENDING}
+    lock = path.with_name(path.name + ".lock")
+    assert stat.S_IMODE(os.stat(lock).st_mode) == 0o600
+
+
+def test_a_held_lock_times_out_fail_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(continuation, "_FILE_LOCK_TIMEOUT_SECONDS", 0.1)
+    path = default_queue_path(tmp_path)
+    queue = ContinuationQueue(path)
+    _register(queue, chat_id=1)
+    lock = path.with_name(path.name + ".lock")
+    fd = os.open(lock, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with caplog.at_level(logging.WARNING, logger=continuation.logger.name):
+            cid, _ = _register(queue, chat_id=2)
+    finally:
+        os.close(fd)
+    assert "lock timed out" in caplog.text
+    assert queue.get(cid)["state"] == STATE_PENDING
+
+
+def test_an_unusable_lock_file_does_not_block_the_write(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = default_queue_path(tmp_path)
+    lock = path.with_name(path.name + ".lock")
+    lock.symlink_to(tmp_path / "elsewhere")
+    queue = ContinuationQueue(path)
+    with caplog.at_level(logging.WARNING, logger=continuation.logger.name):
+        cid, _ = _register(queue, chat_id=3)
+    assert "lock unavailable" in caplog.text
+    assert queue.get(cid)["state"] == STATE_PENDING
+    assert not (tmp_path / "elsewhere").exists()

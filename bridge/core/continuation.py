@@ -7,8 +7,9 @@ new registration replaces the previous pending one, so the queue can never
 stack the way external waits once did (#1110).
 
 Records live in ``queue.json`` next to the other bridge state; the file is
-rewritten atomically under a lock with a ``.bak`` backup, the same durability
-contract as the external-wait registry (#740). The daily counter and the
+rewritten atomically with a ``.bak`` backup under an in-process lock plus a
+cross-process ``queue.json.lock`` flock (#3137), the same durability contract
+as the external-wait registry (#740, #2730). The daily counter and the
 consecutive-failure counter live beside the records so a bridge restart never
 loses the loop-guard state.
 
@@ -20,20 +21,27 @@ word always wins). Terminal records are pruned after the retention window.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TypeVar
 
 from telegram_bot.utils.secure_fs import (
     SessionStoreDurabilityError,
     _atomic_write_bytes,
+    _ensure_storage_directory,
+    flock_guard,
 )
 
 logger = logging.getLogger(__name__)
+
+#: How long a writer waits for another process's queue lock before it writes
+#: unlocked (#3137) — the same bound as the external-wait registry (#2730).
+_FILE_LOCK_TIMEOUT_SECONDS = 5.0
 
 _T = TypeVar("_T")
 # The queue file: continuation id -> record, and conversation key -> counters.
@@ -68,6 +76,35 @@ def default_queue_path(home: Path) -> Path:
 
 def conversation_key_of(user_id: Any, chat_id: Any) -> str:
     return f"{int(user_id)}:{int(chat_id)}"
+
+
+@contextlib.contextmanager
+def _queue_file_lock(path: Path) -> Iterator[bool]:
+    """Exclusive ``flock`` on ``<queue>.lock`` shared by every process (#3137).
+
+    ``continuation_cli`` registers and cancels from the agent's own process
+    while the bridge's monitor mutates the same ``queue.json``. The in-process
+    ``threading.Lock`` only serialized one queue object, so two
+    read-modify-writes could interleave and the later ``os.replace`` silently
+    dropped the earlier change — the race #2730 fixed for the external-wait
+    registry. Yields whether the lock is held. When the lock file cannot be
+    opened safely or the wait times out it proceeds unlocked and logs, so a
+    lock problem never blocks a registration (the pre-#3137 behaviour).
+    """
+    lock_path = path.with_name(path.name + ".lock")
+    with contextlib.ExitStack() as stack:
+        try:
+            _ensure_storage_directory(lock_path.parent)
+            locked = stack.enter_context(
+                flock_guard(lock_path, timeout=_FILE_LOCK_TIMEOUT_SECONDS)
+            )
+        except Exception as exc:  # noqa: BLE001 - lock setup must never block the write
+            logger.warning("Continuation queue lock unavailable: %s", type(exc).__name__)
+            locked = False
+        else:
+            if not locked:
+                logger.warning("Continuation queue lock timed out; writing unlocked")
+        yield locked
 
 
 class ContinuationValidationError(ValueError):
@@ -127,7 +164,7 @@ class ContinuationQueue:
             logger.warning("Continuation queue dir-fsync unconfirmed; state written")
 
     def _mutate(self, fn: Callable[[_Records, _Counters], _T]) -> _T:
-        with self._lock:
+        with self._lock, _queue_file_lock(self._path):
             data = self._read()
             result = fn(data["records"], data["counters"])
             self._write(data)
