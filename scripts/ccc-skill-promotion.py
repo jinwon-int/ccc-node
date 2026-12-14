@@ -5537,7 +5537,75 @@ def _sweep_intake_states(
         processed.append(
             {"outcome": "intake-state-recorded", "pr": pr, "state": state}
         )
+    # #3155: close the books on lineages that left (or never reached) the
+    # approve path. Only approve lineages were ever polled, so a PR rejected,
+    # discarded in bulk, closed by hand, or closed while its revision waited
+    # on an offline author kept its last OPEN row — or no row — forever, and
+    # doctor's `revise stall` / `unpromoted` aged 68 long-closed PRs for over
+    # 100 days. Poll each once more, oldest first, inside what is left of the
+    # same window, and record only a terminal state: an OPEN answer writes
+    # nothing and is asked again next cycle.
+    for pr in _closure_owed_prs(rows, recorded):
+        if len(processed) >= config.collect_window:
+            break
+        if dry_run:
+            processed.append({"outcome": "would-poll-closure", "pr": pr})
+            continue
+        state = _pr_state(config, pr)
+        if state is None:
+            processed.append({"outcome": "intake-state-unreadable", "pr": pr})
+            continue
+        if state not in _INTAKE_TERMINAL_STATES:
+            continue
+        _append_ledger(
+            config,
+            {"ts": _utc_now(), "kind": _INTAKE_STATE_KIND, "pr": pr, "state": state, "reconciled": True},
+        )
+        processed.append({"outcome": "intake-closure-recorded", "pr": pr, "state": state})
     return processed
+
+
+_REJECT_CLOSED_KIND = "a2a-reject-closed"
+
+
+def _closure_owed_prs(
+    rows: list[dict[str, object]], recorded: dict[str, dict[str, object]]
+) -> list[str]:
+    """PRs owed a terminal-state record, oldest evidence first (#3155).
+
+    A PR is owed one when the ledger shows it was left waiting — a
+    `revise_author_offline` skip, a deferred revision, or a recorded OPEN
+    state — and nothing since says it ended: no terminal intake state and no
+    superseded/promoted/arbitration/CI-red/reject close row. Approve lineages
+    are left to the approve loop above, which already polls them.
+    """
+    approve = set(_approve_lineage_prs(rows))
+    closed_kinds = {
+        _SUPERSEDED_KIND, _PROMOTED_KIND, _ARBITRATION_CLOSED_KIND,
+        _CI_RED_CLOSED_KIND, _REJECT_CLOSED_KIND,
+    }
+    closed = {str(row.get("pr")) for row in rows if row.get("kind") in closed_kinds}
+    first_seen: dict[str, str] = {}
+    for row in rows:
+        pr, stamp, kind = row.get("pr"), row.get("ts"), row.get("kind")
+        if not isinstance(pr, str) or not pr.isdigit() or not isinstance(stamp, str):
+            continue
+        owed = (
+            kind == "a2a-revise-deferred"
+            or (kind == "a2a-revise-comment" and "revise_author_offline" in str(row.get("marker", "")))
+            or (kind == _INTAKE_STATE_KIND and row.get("state") == "OPEN")
+        )
+        if owed and (pr not in first_seen or stamp < first_seen[pr]):
+            first_seen[pr] = stamp
+    out: list[str] = []
+    for pr, _stamp in sorted(first_seen.items(), key=lambda item: item[1]):
+        if pr in approve or pr in closed:
+            continue
+        last = recorded.get(pr)
+        if last is not None and str(last.get("state", "")) in _INTAKE_TERMINAL_STATES:
+            continue
+        out.append(pr)
+    return out
 
 
 _PROMOTED_KIND = "a2a-intake-promoted"

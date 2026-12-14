@@ -1645,6 +1645,33 @@ arguments with `--dry-run` (it sets `CCC_EXPLICIT_USER_APPROVAL=1` itself):
 profile is missing on `CCC_SKILL_PROMOTION_APPROVE_SSH_TARGET`; point it at the
 relay that holds the profile.
 
+#### Ended lineages: `revise stall` and `unpromoted` (#3155)
+
+Both doctor rows read the publisher ledger only. Until #3155 each read one row
+kind in isolation, so 68 intake PRs that had long been superseded, promoted,
+closed by an arbiter, rejected or closed on GitHub kept counting, aged past 100
+days, and `unpromoted` advised rebuilding lineages whose latest verdict was a
+reject. Now:
+
+- **`skill-promotion revise stall`** counts a `revise_author_offline` skip only
+  while it is still owed: the lineage has not ended (terminal intake state or a
+  superseded/promoted/arbitration/CI-red/reject close row), is not decided
+  (latest verdict `approve`/`reject`), and has had no revise dispatch since its
+  last offline skip. The `정상` status keeps the history size
+  (`skipped=0 (history N)`).
+- **`skill-promotion unpromoted`** takes the last intake-state row per PR even
+  without `approved_at` (close sweeps write CLOSED rows without it), carries
+  the earliest `approved_at` forward, and skips lineages that ended by a close
+  row or whose latest verdict is not `approve`.
+- **Closure reconciliation (promoter).** Only approve lineages were ever polled
+  for their GitHub state, so a lineage that left the approve path never got a
+  terminal row. `_sweep_intake_states` now also polls, oldest first and inside
+  the remaining `CCC_SKILL_PROMOTION_COLLECT_WINDOW`, every PR the ledger shows
+  waiting (an offline revise skip, a deferred revision, or a recorded OPEN
+  state) with no ending since, and records only a terminal state
+  (`a2a-intake-state`, `reconciled: true`, no `approved_at`). An OPEN answer
+  writes nothing and is asked again next cycle.
+
 For separate Danso channel journals, install with `--danso-additional-state-dirs
 /absolute/channel-state:/absolute/another-state` alongside the existing
 `--danso-state-dir` and `--danso-drafting`. The installer preserves this setting on

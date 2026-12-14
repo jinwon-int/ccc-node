@@ -4063,6 +4063,76 @@ class Doctor:
     # broker but runs no worker, and the only trace was one line per PR in a
     # cron log on the publisher.
     _REVISE_STALL_DAYS = 7
+    _PROMOTION_TASK_PR = re.compile(r"-pr(\d+)-")
+    _PROMOTION_CLOSED_KINDS = frozenset({
+        "a2a-intake-superseded", "a2a-intake-promoted", "a2a-arbitration-closed",
+        "a2a-intake-ci-red-closed", "a2a-reject-closed",
+    })
+
+    def _promotion_lineage_index(self, ledger: Path) -> dict | None:
+        """One pass over the publisher ledger for the stall/unpromoted rows.
+
+        #3155: both rows used to read a single row kind in isolation, so a PR
+        that was superseded, promoted, closed by an arbiter, rejected, or
+        simply closed on GitHub kept counting — 68 long-closed PRs aged past
+        100 days. The index carries what ends a lineage: the last intake state
+        (with the earliest `approved_at` carried forward — CLOSED rows written
+        by close sweeps have none), close rows by kind, the latest verdict
+        (task id `-pr<N>-`, the promoter's fallback attribution, which agrees
+        with its dispatch join on every live row), revise dispatch times and
+        `revise_author_offline` skips. None when the ledger is unreadable.
+        """
+        state: dict[str, str] = {}
+        approved_at: dict[str, str] = {}
+        closed: set[str] = set()
+        verdict: dict[str, tuple[str, str]] = {}
+        dispatched: dict[str, str] = {}
+        skips: dict[str, tuple[str, str]] = {}
+        try:
+            with ledger.open(encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    line = line.strip()
+                    if not line.startswith("{") or '"kind"' not in line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    kind, stamp = row.get("kind"), row.get("ts")
+                    if not isinstance(kind, str) or not isinstance(stamp, str):
+                        continue
+                    pr = row.get("pr")
+                    pr = pr if isinstance(pr, str) and pr.isdigit() else None
+                    if kind == "a2a-intake-state" and pr and isinstance(row.get("state"), str):
+                        state[pr] = row["state"]
+                        when = row.get("approved_at")
+                        if isinstance(when, str) and (pr not in approved_at or when < approved_at[pr]):
+                            approved_at[pr] = when
+                    elif kind in self._PROMOTION_CLOSED_KINDS and pr:
+                        closed.add(pr)
+                    elif kind == "a2a-verdict" and isinstance(row.get("verdict"), str):
+                        found = self._PROMOTION_TASK_PR.search(str(row.get("task_id") or ""))
+                        if found and (found.group(1) not in verdict or stamp >= verdict[found.group(1)][0]):
+                            verdict[found.group(1)] = (stamp, row["verdict"])
+                    elif kind == "a2a-revise-dispatch" and pr:
+                        if pr not in dispatched or stamp > dispatched[pr]:
+                            dispatched[pr] = stamp
+                    elif (
+                        kind == "a2a-revise-comment" and pr
+                        and "revise_author_offline" in str(row.get("marker", ""))
+                    ):
+                        first, last = skips.get(pr, (stamp, stamp))
+                        skips[pr] = (min(first, stamp), max(last, stamp))
+        except OSError:
+            return None
+        return {
+            "state": state, "approved_at": approved_at, "closed": closed,
+            "verdict": {pr: value for pr, (_stamp, value) in verdict.items()},
+            "dispatched": dispatched, "skips": skips,
+        }
+
+    def _promotion_lineage_ended(self, index: dict, pr: str) -> bool:
+        return pr in index["closed"] or index["state"].get(pr) in {"CLOSED", "MERGED"}
 
     def check_skill_promotion_revise_stall(self) -> None:
         """Report revision rounds the publisher has been skipping for too long.
@@ -4072,6 +4142,11 @@ class Doctor:
         check exists because nothing ages it, so a permanent condition
         (an author node that will never be a worker) is indistinguishable
         from a transient one (a worker that is briefly offline).
+
+        #3155: only skips that are still owed count — not a lineage that has
+        since ended (closed, superseded, promoted, arbiter- or reject-closed),
+        been decided (latest verdict approve/reject), or received a revise
+        dispatch after its last offline skip.
         """
         item = "skill-promotion revise stall"
         state_dir = Path(
@@ -4081,31 +4156,8 @@ class Doctor:
         if ledger.is_symlink() or not ledger.is_file():
             self.add("정상", item, "ledger=absent", "none")
             return
-        # Oldest still-skipped PR wins: a large but moving set is healthy,
-        # while one old entry means that author will never come back on its own.
-        oldest: str | None = None
-        prs: set[str] = set()
-        try:
-            with ledger.open(encoding="utf-8", errors="replace") as handle:
-                for line in handle:
-                    line = line.strip()
-                    if not line or "revise_author_offline" not in line:
-                        continue
-                    try:
-                        row = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if row.get("kind") != "a2a-revise-comment":
-                        continue
-                    if "revise_author_offline" not in str(row.get("marker", "")):
-                        continue
-                    stamp = row.get("ts")
-                    if not isinstance(stamp, str):
-                        continue
-                    prs.add(str(row.get("pr", "?")))
-                    if oldest is None or stamp < oldest:
-                        oldest = stamp
-        except OSError:
+        index = self._promotion_lineage_index(ledger)
+        if index is None:
             self.add(
                 "수동필요",
                 item,
@@ -4113,15 +4165,24 @@ class Doctor:
                 f"inspect {ledger} permissions; revise stalls cannot be verified",
             )
             return
-
-        if not prs or oldest is None:
-            self.add("정상", item, "skipped=0", "none")
+        owed: dict[str, str] = {}
+        for pr, (first, last) in index["skips"].items():
+            if self._promotion_lineage_ended(index, pr):
+                continue
+            if index["verdict"].get(pr) in {"approve", "reject"}:
+                continue
+            if index["dispatched"].get(pr, "") > last:
+                continue
+            owed[pr] = first
+        if not owed:
+            self.add("정상", item, f"skipped=0 (history {len(index['skips'])})", "none")
             return
+        oldest = min(owed.values())
         age_days = _iso_age_days(oldest)
         if age_days is None:
-            self.add("정상", item, f"skipped={len(prs)}; oldest=unparsable", "none")
+            self.add("정상", item, f"skipped={len(owed)}; oldest=unparsable", "none")
             return
-        status = f"skipped_prs={len(prs)}; oldest={age_days}d"
+        status = f"skipped_prs={len(owed)}; oldest={age_days}d"
         if age_days < self._REVISE_STALL_DAYS:
             self.add("정상", item, status, "none")
             return
@@ -4131,8 +4192,8 @@ class Doctor:
             status,
             f"revision rounds have been skipped for {age_days}d because the "
             "author node is not an online broker worker; confirm whether that "
-            "node is meant to run a worker at all — if it is not, these "
-            "findings need a different route than a broker revision round",
+            "node is meant to run a worker at all — if it is not, route its "
+            "revisions through CCC_SKILL_PROMOTION_REVISE_NON_WORKER_AUTHORS",
         )
 
     # An `approve` verdict is where the automated pipeline ends: it projects
@@ -4155,6 +4216,12 @@ class Doctor:
         The verdict keys off the OLDEST outstanding approval, not the count,
         for the same reason as the backlog check: a large batch approved
         today is healthy, while one old approval means the hand-off stopped.
+
+        #3155: the last intake-state row wins even without `approved_at`
+        (close sweeps write CLOSED rows without it — dropping them left the
+        earlier OPEN row standing), a lineage that ended by any close row is
+        not owed, and neither is one whose latest verdict is no longer
+        `approve` (rebuilding those would bypass a reject or an arbiter close).
         """
         item = "skill-promotion unpromoted"
         state_dir = Path(
@@ -4164,30 +4231,8 @@ class Doctor:
         if ledger.is_symlink() or not ledger.is_file():
             self.add("정상", item, "ledger=absent", "none")
             return
-        # Last row per PR wins: the state is re-polled until it goes terminal,
-        # so an earlier OPEN must never outvote the CLOSED that followed it.
-        latest: dict[str, tuple[str, str]] = {}
-        try:
-            with ledger.open(encoding="utf-8", errors="replace") as handle:
-                for line in handle:
-                    line = line.strip()
-                    if not line or "a2a-intake-state" not in line:
-                        continue
-                    try:
-                        row = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if row.get("kind") != "a2a-intake-state":
-                        continue
-                    pr = row.get("pr")
-                    state = row.get("state")
-                    approved_at = row.get("approved_at")
-                    if not isinstance(pr, str) or not isinstance(state, str):
-                        continue
-                    if not isinstance(approved_at, str):
-                        continue
-                    latest[pr] = (state, approved_at)
-        except OSError:
+        index = self._promotion_lineage_index(ledger)
+        if index is None:
             self.add(
                 "수동필요",
                 item,
@@ -4195,11 +4240,12 @@ class Doctor:
                 f"inspect {ledger} permissions; unpromoted approvals cannot be verified",
             )
             return
-
         outstanding = {
-            pr: approved_at
-            for pr, (state, approved_at) in latest.items()
-            if state == "OPEN"
+            pr: when
+            for pr, when in index["approved_at"].items()
+            if index["state"].get(pr) == "OPEN"
+            and pr not in index["closed"]
+            and index["verdict"].get(pr, "approve") == "approve"
         }
         if not outstanding:
             self.add("정상", item, "unpromoted=0", "none")
@@ -4221,9 +4267,10 @@ class Doctor:
             item,
             status,
             f"{len(outstanding)} intake PRs have carried an approve verdict for "
-            f"up to {age_days}d without being promoted; rebuild them as a "
-            "sanitized approved/* PR from current main, then close the intake "
-            "PRs (policies/REVIEW.md: no auto-close, no auto-merge)",
+            f"up to {age_days}d without being promoted; check the publisher's "
+            "auto-promote (`skill-promotion.auto-promote`) and its last collect, "
+            "or rebuild them as a sanitized approved/* PR from current main and "
+            "close the intake PRs (policies/REVIEW.md: no auto-close, no auto-merge)",
         )
 
     # ---- #3061: silent failures — settings hooks that never load or never fire ----

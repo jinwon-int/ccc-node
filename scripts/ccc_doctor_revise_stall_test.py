@@ -171,5 +171,41 @@ class IsoAgeDaysHelper(unittest.TestCase):
         self.assertEqual(_iso_age_days(future), 0)
 
 
+
+class ReviseStallEndedLineages(ReviseStallCheck):
+    """#3155: only skips still owed count — 62 long-ended PRs aged past 100 days."""
+
+    def test_superseded_promoted_or_closed_lineages_do_not_count(self) -> None:
+        rows = [skip_row(pr, ago(100)) for pr in ("75", "78", "420", "73", "90")]
+        rows += [
+            {"kind": "a2a-intake-superseded", "pr": "75", "superseded_by": "76", "ts": ago(90)},
+            {"kind": "a2a-intake-promoted", "pr": "78", "ts": ago(90)},
+            {"kind": "a2a-arbitration-closed", "pr": "420", "ts": ago(90)},
+            {"kind": "a2a-reject-closed", "pr": "73", "ts": ago(90)},
+            {"kind": "a2a-intake-state", "pr": "90", "state": "CLOSED", "ts": ago(5), "reconciled": True},
+        ]
+        self.assert_row(self.run_check(rows), "정상", "skipped=0 (history 5)")
+
+    def test_decided_lineage_does_not_count(self) -> None:
+        rows = [skip_row("71", ago(100)), skip_row("72", ago(100)),
+                {"kind": "a2a-verdict", "task_id": "skills_intake_review-pr71-x", "verdict": "approve", "ts": ago(80)},
+                {"kind": "a2a-verdict", "task_id": "skills_intake_review-pr72-x", "verdict": "reject", "ts": ago(80)}]
+        self.assert_row(self.run_check(rows), "정상", "skipped=0")
+
+    def test_later_revise_dispatch_settles_the_skip(self) -> None:
+        rows = [skip_row("80", ago(100)),
+                {"kind": "a2a-revise-dispatch", "pr": "80", "task_id": "t", "ts": ago(95)}]
+        self.assert_row(self.run_check(rows), "정상", "skipped=0")
+
+    def test_dispatch_before_a_newer_skip_does_not_settle_it(self) -> None:
+        rows = [{"kind": "a2a-revise-dispatch", "pr": "81", "task_id": "t", "ts": ago(120)},
+                skip_row("81", ago(100))]
+        self.assert_row(self.run_check(rows), "경고", "skipped_prs=1; oldest=100d")
+
+    def test_revise_verdict_keeps_the_skip_owed(self) -> None:
+        rows = [skip_row("82", ago(30)),
+                {"kind": "a2a-verdict", "task_id": "skills_intake_review-pr82-x", "verdict": "revise", "ts": ago(31)}]
+        self.assert_row(self.run_check(rows), "경고", "skipped_prs=1; oldest=30d")
+
 if __name__ == "__main__":
     unittest.main()

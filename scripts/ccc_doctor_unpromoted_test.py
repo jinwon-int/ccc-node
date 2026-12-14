@@ -188,5 +188,41 @@ class UnpromotedCheck(unittest.TestCase):
         self.assertIn(row.klass, {"수동필요", "경고"})
 
 
+
+class UnpromotedEndedLineages(UnpromotedCheck):
+    """#3155: six long-closed PRs read as unpromoted for 103 days."""
+
+    def test_closed_row_without_approved_at_outvotes_earlier_open(self) -> None:
+        """Close sweeps write CLOSED rows without `approved_at`."""
+        rows = [state_row("95", "OPEN", ago(100)),
+                {"ts": ago(90), "kind": "a2a-intake-state", "pr": "95", "state": "CLOSED"}]
+        self.assert_row(self.run_check(rows), "정상", "unpromoted=0")
+
+    def test_close_row_ends_the_lineage(self) -> None:
+        rows = [state_row("538", "OPEN", ago(60)),
+                {"kind": "a2a-arbitration-closed", "pr": "538", "ts": ago(50)},
+                state_row("112", "OPEN", ago(60)),
+                {"kind": "a2a-intake-superseded", "pr": "112", "superseded_by": "256", "ts": ago(50)}]
+        self.assert_row(self.run_check(rows), "정상", "unpromoted=0")
+
+    def test_latest_verdict_not_approve_is_not_owed(self) -> None:
+        """Rebuilding a rejected lineage would bypass the owner's reject."""
+        rows = [state_row("90", "OPEN", ago(100)),
+                {"kind": "a2a-verdict", "task_id": "skills_intake_review-pr90-x", "verdict": "approve", "ts": ago(101)},
+                {"kind": "a2a-verdict", "task_id": "skills_intake_review-pr90-x", "verdict": "reject", "ts": ago(99)}]
+        self.assert_row(self.run_check(rows), "정상", "unpromoted=0")
+
+    def test_genuinely_open_approval_still_warns_and_names_auto_promote(self) -> None:
+        rows = [state_row("700", "OPEN", ago(20)),
+                {"kind": "a2a-verdict", "task_id": "skills_intake_review-pr700-x", "verdict": "approve", "ts": ago(20)}]
+        doctor = self.run_check(rows)
+        self.assert_row(doctor, "경고", "unpromoted=1; oldest=20d")
+        self.assertIn("auto-promote", doctor.rows[-1].action)
+
+    def test_earliest_approved_at_is_carried_forward(self) -> None:
+        rows = [state_row("701", "OPEN", ago(30)),
+                {"ts": ago(2), "kind": "a2a-intake-state", "pr": "701", "state": "OPEN"}]
+        self.assert_row(self.run_check(rows), "경고", "unpromoted=1; oldest=30d")
+
 if __name__ == "__main__":
     unittest.main(verbosity=0)
