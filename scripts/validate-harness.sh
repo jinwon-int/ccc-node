@@ -12,6 +12,9 @@
 #   py_compile          every tracked *.py outside PY_COMPILE_EXCLUDE prefixes
 #   warning-level lint  every tracked *.sh plus SC_SCOPE_EXTRA (no baseline:
 #                       the SC_WARN_BASELINE ratchet was burned down in #1510)
+#   pytest pass         every tracked scripts/ python test named like pytest's
+#                       python_files (test_*.py, *_test.py; pyproject.toml)
+#                       minus PYTEST_EXCLUDE, in ONE pytest run (#3139)
 # The manifests live in the "manifests (#1484)" block below; every entry is
 # guarded (stale entry = FAIL). `--dump-plan` prints the discovered plan as
 # `<kind><TAB><path>` lines and exits (equivalence/diff seam).
@@ -45,17 +48,21 @@ fi
 #   CCC_HARNESS_PHASE=static      everything EXCEPT the hook-test suite runs
 #                                 (JSON, bash -n, shellcheck, py_compile,
 #                                 inline python checks, registration guard,
-#                                 frontmatter, hook wiring, statusline)
+#                                 scripts/ pytest pass, frontmatter, hook
+#                                 wiring, statusline)
 #   CCC_HARNESS_PHASE=hook-tests  only the registration guard + hook-test runs
-#   CCC_HARNESS_PHASE=quick       the static phase minus its two slow parts, for
+#   CCC_HARNESS_PHASE=quick       the static phase minus its slow parts, for
 #                                 a pre-push signal in seconds (#2611): shellcheck
 #                                 lints only the scripts changed since the base
 #                                 ref (CCC_HARNESS_QUICK_BASE, default
 #                                 merge-base with origin/main; full scope when
-#                                 none resolves), and the few inline suites on
+#                                 none resolves), the few inline suites on
 #                                 QUICK_SKIP_SUITES (each measured >= 1 s) are
-#                                 skipped; every other check still runs. Local
-#                                 only — CI keeps running the full static phase.
+#                                 skipped, and the scripts/ pytest pass runs
+#                                 only the test files changed since that base
+#                                 (none without a base); every other check
+#                                 still runs. Local only — CI keeps running
+#                                 the full static phase.
 #                                 Entry point: scripts/quick-check.sh
 #   CCC_HARNESS_SHARD=<i>/<n>     run shard i of n of the hook-test work list
 #                                 (implies PHASE=hook-tests when PHASE is unset)
@@ -129,11 +136,31 @@ PY_COMPILE_EXCLUDE=(bridge/)
 # retired on 2026-09-06 (#1510), so every tracked script is linted at
 # warning level from its first commit.
 SC_SCOPE_EXTRA=(scripts/git-hooks/managed-checkout-guard)
+# scripts/ python tests the pytest pass (#3139) must NOT collect. The pass
+# needs nothing but python3 + pytest — the inline blocks' environment, and a
+# node's — so a test that also needs the bridge venv (pydantic, python-dotenv)
+# stays with the ci.yml python-lint step, which installs it. Each entry
+# carries its reason on the comment line(s) directly above it, must name a
+# tracked test-shaped scripts/ file (an entry that excludes nothing would only
+# hide a test) and must still run somewhere else; the test suite pins all
+# three. Prefer fixing a test over listing it here.
+PYTEST_EXCLUDE=(
+  # not a TestCase: a bare main() guard, so pytest collects 0 tests from it;
+  # its inline block below stays its only runner.
+  scripts/ccc_doctor_marker_registry_test.py
+  # needs the bridge venv: loads bridge/core/danso_memory.py, which imports
+  # telegram_bot.utils.config (python-dotenv); runs in ci.yml python-lint.
+  scripts/danso_native_memory_test.py
+  # needs the bridge venv (pydantic) and is order-dependent in one process:
+  # its health-wire test must be the FIRST importer of telegram_bot.utils.config
+  # (import-time _IMPORT_ENV snapshot); runs alone in ci.yml python-lint.
+  scripts/self_update_activation_test.py
+)
 # --- end manifests -----------------------------------------------------------
 
 # --- discovery (#1484) -------------------------------------------------------
-# discover_plan fills HARNESS_SUITES, UMASK_SUITES, PY_COMPILE_FILES and
-# SC_SCOPE from the git index plus the manifests above. Order is the index's
+# discover_plan fills HARNESS_SUITES, UMASK_SUITES, PY_COMPILE_FILES, SC_SCOPE
+# and PYTEST_FILES from the git index plus the manifests above. Order is the index's
 # byte order (`git ls-files`), which is stable across nodes; no suite depends
 # on another having run first (CI has run them split across shards since
 # #1482, so any such dependency would already have broken). Discovery only
@@ -164,7 +191,7 @@ tracked_guard() { # <label> <path>... -> err for every path not in the index
 }
 plan_findings=0; HARNESS_EXCLUDED_N=0
 discover_plan() {
-  HARNESS_SUITES=(); UMASK_SUITES=(); PY_COMPILE_FILES=(); SC_SCOPE=()
+  HARNESS_SUITES=(); UMASK_SUITES=(); PY_COMPILE_FILES=(); SC_SCOPE=(); PYTEST_FILES=()
   local f
   if ! command -v git >/dev/null 2>&1 || ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     err "git is required to discover the validation plan (suites, py_compile, shellcheck scope)"
@@ -208,6 +235,27 @@ discover_plan() {
     SC_SCOPE+=("$f")
   done < <(git ls-files -- '*.sh' ${SC_SCOPE_EXTRA[@]+"${SC_SCOPE_EXTRA[@]}"})
   tracked_guard SC_SCOPE_EXTRA ${SC_SCOPE_EXTRA[@]+"${SC_SCOPE_EXTRA[@]}"}
+  # 5) pytest pass scope (#3139): every tracked file under scripts/ whose
+  #    BASENAME matches pyproject.toml's python_files (test_*.py, *_test.py —
+  #    the test suite pins the two lists equal) minus PYTEST_EXCLUDE. A path is
+  #    handed to pytest only if it is listed here, so the pass reads the index
+  #    like every other discovery (an untracked test stays invisible).
+  local -a pytest_excluded_seen=()
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "${f##*/}" in test_*.py|*_test.py) ;; *) continue ;; esac
+    if list_has "$f" ${PYTEST_EXCLUDE[@]+"${PYTEST_EXCLUDE[@]}"}; then
+      pytest_excluded_seen+=("$f"); continue
+    fi
+    PYTEST_FILES+=("$f")
+  done < <(git ls-files -- 'scripts/*.py')
+  tracked_guard PYTEST_EXCLUDE ${PYTEST_EXCLUDE[@]+"${PYTEST_EXCLUDE[@]}"}
+  for f in ${PYTEST_EXCLUDE[@]+"${PYTEST_EXCLUDE[@]}"}; do
+    list_has "$f" ${pytest_excluded_seen[@]+"${pytest_excluded_seen[@]}"} && continue
+    git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || continue # stale: reported above
+    err "PYTEST_EXCLUDE entry is not a scripts/ test_*.py / *_test.py file (excludes nothing): $f"
+    plan_findings=$((plan_findings + 1))
+  done
   [ "$plan_findings" -eq 0 ]
 }
 # --- end discovery -----------------------------------------------------------
@@ -221,6 +269,7 @@ if [ "${1:-}" = "--dump-plan" ]; then
   dump_kind umask-rerun ${UMASK_SUITES[@]+"${UMASK_SUITES[@]}"}
   dump_kind py_compile ${PY_COMPILE_FILES[@]+"${PY_COMPILE_FILES[@]}"}
   dump_kind shellcheck-warning ${SC_SCOPE[@]+"${SC_SCOPE[@]}"}
+  dump_kind pytest ${PYTEST_FILES[@]+"${PYTEST_FILES[@]}"}
   exit "$fail"
 fi
 
@@ -931,14 +980,19 @@ fi # phase_static, inline python checks
 # to be trustworthy on a node. Scrub at the runner instead of relying on each
 # suite to remember: it covers the suites that exist and the ones added later.
 # Only CCC_*/NUNCHI_* are removed, so TMPDIR (deliberately exported above) and
-# the rest of the environment still reach the child.
-run_suite() { # <suite-path>
+# the rest of the environment still reach the child. run_scrubbed is the one
+# implementation: the hook-test suites and the scripts/ pytest pass (#3139)
+# both go through it.
+run_scrubbed() { # <command> [arg]...
   local v
   local -a scrub=()
   while IFS= read -r v; do
     [ -n "$v" ] && scrub+=(-u "$v")
   done < <(env | sed -n 's/^\(CCC_[A-Za-z0-9_]*\|NUNCHI_[A-Za-z0-9_]*\)=.*/\1/p' | sort -u)
-  env ${scrub[@]+"${scrub[@]}"} bash "$1"
+  env ${scrub[@]+"${scrub[@]}"} "$@"
+}
+run_suite() { # <suite-path>
+  run_scrubbed bash "$1"
 }
 
 # Discovery report (#1484). HARNESS_SUITES is every tracked *.test.sh minus
@@ -1096,8 +1150,69 @@ for ((i = 0; i < ${#HOOK_RUNS[@]}; i++)); do
 done
 fi # phase_hook_tests
 
-# Static phase, part 2 (sections 5-7).
+# Static phase, part 2 (sections 4b-7).
 if [ "$phase_static" = 1 ]; then
+# 4b) scripts/ python tests: ONE pytest pass (#3139). Every PYTEST_FILES entry
+# (discovered above) goes to a single `python3 -m pytest` with the repo config
+# (pyproject.toml: python_files, pythonpath), run through run_scrubbed — the
+# CCC_*/NUNCHI_* scrub the hook-test suites get (#1064) and the inline
+# `python3 scripts/<x>_test.py` blocks above never had. Those blocks, the
+# *.test.sh wrappers and the ci.yml pytest list still run the same files: the
+# double run is deliberate (#3139 PR1) and proves the wirings agree before
+# PR2-3 delete them. pytest is a CI tool, not a node dependency: when python3
+# cannot import it the pass is skipped with a note — except under GitHub
+# Actions (GITHUB_ACTIONS=true), where that is a FAIL, so CI can never skip
+# it silently (the validate-harness-static job installs pytest).
+# Wall time (2026-12-14, 124 files, shared 8-core host): ~380-450 s in one
+# process, ~115-180 s on 4 pytest-xdist workers, so xdist is used when
+# importable. --dist loadfile keeps every file's tests in one worker, in file
+# order — the unit a file had as its own `python3 <file>` process. (Under
+# xdist, ccc_codex_memory_test.py's multiprocessing fork draws Python 3.12's
+# "multi-threaded, fork() may deadlock" DeprecationWarning; look there first
+# if the pass ever hangs. Sequential and reverse-order runs are clean.)
+# The quick phase runs only the test files changed since its base (the scope
+# rule of its shellcheck pass above): the full pass takes minutes, not seconds.
+say "== scripts/ python tests (one pytest pass, #3139) =="
+PYTEST_RUN=(${PYTEST_FILES[@]+"${PYTEST_FILES[@]}"})
+if [ "${phase_quick:-0}" = 1 ]; then
+  PYTEST_RUN=()
+  if [ "$quick_sc_scoped" = 1 ]; then
+    for f in ${PYTEST_FILES[@]+"${PYTEST_FILES[@]}"}; do
+      [ -n "${QUICK_CHANGED[$f]+x}" ] && PYTEST_RUN+=("$f")
+    done
+  fi
+fi
+if [ "${#PYTEST_FILES[@]}" -eq 0 ]; then
+  err "pytest pass scope is empty (discovery failed?)"
+elif [ "${#PYTEST_RUN[@]}" -eq 0 ]; then
+  if [ "$quick_sc_scoped" = 1 ]; then
+    say "  quick: no scripts/ test file changed since the base — pytest pass skipped (the static phase / CI runs all ${#PYTEST_FILES[@]})"
+  else
+    say "  quick: no base ref resolved — pytest pass skipped (the static phase / CI runs all ${#PYTEST_FILES[@]})"
+  fi
+elif ! command -v python3 >/dev/null 2>&1 \
+     || ! python3 -c 'import sys, pytest; sys.exit(int(pytest.__version__.split(".")[0]) < 7)' >/dev/null 2>&1; then
+  # pytest >= 7: the pass relies on the `pythonpath` ini option (pytest 7.0);
+  # an older pytest (e.g. Ubuntu 22.04's python3-pytest 6.2) would false-red.
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    err "python3 cannot import pytest >= 7 — CI must run the scripts/ pytest pass (#3139); install it in the workflow job"
+  else
+    say "  (python3 cannot import pytest >= 7 — scripts/ pytest pass skipped on this host; CI runs it)"
+  fi
+else
+  pytest_par=()
+  if [ "${phase_quick:-0}" != 1 ] && python3 -c 'import xdist' >/dev/null 2>&1; then
+    pytest_par=(-n auto --maxprocesses 4 --dist loadfile)
+  fi
+  if run_scrubbed python3 -m pytest -q -p no:cacheprovider -rfE ${pytest_par[@]+"${pytest_par[@]}"} \
+       "${PYTEST_RUN[@]}" >"$TMP/pytest-pass.out" 2>&1; then
+    say "  ok $(tail -1 "$TMP/pytest-pass.out") — ${#PYTEST_RUN[@]} of ${#PYTEST_FILES[@]} scripts/ test files$([ "${phase_quick:-0}" = 1 ] && printf ' (quick: changed files)'), CCC_*/NUNCHI_* scrubbed"
+  else
+    err "scripts/ pytest pass failed (#3139) — rerun one file: python3 -m pytest -q <file> with CCC_*/NUNCHI_* unset"
+    suite_failure_detail "$TMP/pytest-pass.out"
+  fi
+fi
+
 # 5) skill + agent frontmatter (must start with --- and carry name: + description:)
 say "== frontmatter =="
 fm_check() { # <file> — nonzero on any finding so the caller's `&& say ok`
