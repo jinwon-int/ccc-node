@@ -41,6 +41,25 @@ jobs:
           later = [idx for idx in headings if idx > start]
           end = later[0] if later else len(lines)
           notes = '\n'.join(lines[start:end]).strip() or f'Release {tag}'
+          # GitHub rejects a release body over 125,000 characters, and the
+          # first train after changelog fragments (#2022) folded ~400k
+          # characters into one section (#3146). Keep the section's summary
+          # (the text before its first bullet) and link the full notes in
+          # CHANGELOG.md at the tag instead of failing the release.
+          limit = 120_000
+          if len(notes) > limit:
+              section = lines[start:end]
+              first_bullet = next(
+                  (i for i, line in enumerate(section) if line.startswith('- ')), len(section)
+              )
+              summary = '\n'.join(section[:first_bullet]).strip()
+              repo = os.environ.get('GITHUB_REPOSITORY', '')
+              link = f'https://github.com/{repo}/blob/{tag}/CHANGELOG.md'
+              notes = (
+                  f'{summary}\n\nThe full notes for {tag} ({len(notes):,} characters) are '
+                  f'longer than a GitHub release can hold; read them in '
+                  f'[CHANGELOG.md at {tag}]({link}).'
+              )[:limit]
           Path('release-notes.md').write_text(notes + '\n', encoding='utf-8')
           PY
       - name: Create GitHub Release
