@@ -14,7 +14,7 @@ import pytest
 from telegram_bot.core.hande import outbound
 from telegram_bot.core.hande.bot import HandeBot
 from telegram_bot.core.hande.state import HandeConfigError, validate_config
-from telegram_bot.core.matrix.bot import FILES_DIRECT_ONLY
+from telegram_bot.core.frontend.room_bot import FILES_DIRECT_ONLY  # #3138 PR 3: not core.matrix
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
 

@@ -21,7 +21,8 @@ from telegram_bot.core.hande.state import (
 )
 from telegram_bot.core.hande.transport import HandeTransport
 from telegram_bot.core.hande.wait_status import HandeWaitStatusMixin
-from telegram_bot.core.matrix.wait_status import MatrixWaitStatusMixin
+# #3138 PR 3: HandeBot gets the shared wait-status half from the room base, not core.matrix.
+from telegram_bot.core.frontend.wait_status import RoomWaitStatusMixin
 
 pytestmark = pytest.mark.anyio
 
@@ -163,7 +164,7 @@ def _wait(pr: int, *, state: str = STATE_MONITORING, user: int = 7, chat: int = 
     }
 
 
-class _Host(HandeWaitStatusMixin, MatrixWaitStatusMixin):
+class _Host(HandeWaitStatusMixin, RoomWaitStatusMixin):
     def __init__(self, *, wait_status_frames: bool = True, notice_frames: bool = True) -> None:
         self._transport = _FakeTransport()
         self.registry = _Registry()

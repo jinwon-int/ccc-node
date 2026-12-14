@@ -4,10 +4,12 @@ Everything a turn gets on Matrix — commands, the redacted approval snapshot
 and audit ledger, continuation, waits, Danso recovery, session continuity,
 health — comes from the room bot core ``RoomFrontendBot`` unchanged; the
 Matrix frontend runs the same core (#3138 PR 2: ``HandeBot`` is no longer a
-``MatrixBot`` subclass). This subclass swaps the two Matrix-specific pieces:
-the private config (``CCC_HANDE_CONFIG_PATH``, :mod:`.state`) and the
-transport (:class:`.transport.HandeTransport`, the FLEET-WORKER port server),
-and words the transport health verdict for a socket instead of a sync loop.
+``MatrixBot`` subclass). This subclass provides the per-frontend pieces: the
+private config (``CCC_HANDE_CONFIG_PATH``, :mod:`.state`), the transport
+(:class:`.transport.HandeTransport`, the FLEET-WORKER port server), the
+transport health verdict for a socket, attachments in and out, and the
+external-wait status line. Nothing on this path imports ``core.matrix``
+(#3138 PR 3).
 """
 
 from __future__ import annotations

@@ -248,7 +248,7 @@ def test_external_wait_resume_becomes_a_hande_self_job(tmp_path: Path, notice_fr
 
     import asyncio
 
-    from telegram_bot.core.matrix.bot import SELF_JOB_EXTERNAL_WAIT_RESUME
+    from telegram_bot.core.frontend.room_bot import SELF_JOB_EXTERNAL_WAIT_RESUME
 
     _write(tmp_path, _config(notice_frames=notice_frames))
     bot = HandeBot(_settings(tmp_path), project_chat=object(), session_manager=object())

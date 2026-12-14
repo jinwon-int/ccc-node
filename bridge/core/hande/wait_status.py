@@ -25,8 +25,9 @@ announces the result, so no "finished" line is sent. While a turn runs in the
 same room nothing is sent — that turn's own ``⏳ Working`` line owns the slot.
 
 Shared with Matrix: the registry, the route selection and the renderer
-(:mod:`telegram_bot.core.external_wait_status`), and the ``CCC_EXTERNAL_WAIT_STATUS``
-flag. Hande-only: the ``wait_status_frames`` config knob (default off — an older
+(:mod:`telegram_bot.core.external_wait_status`), the ``CCC_EXTERNAL_WAIT_STATUS``
+flag, and the store, lock and fail-open entry point
+(:mod:`telegram_bot.core.frontend.wait_status`, #3138). Hande-only: the ``wait_status_frames`` config knob (default off — an older
 bot without ``kind:"status"`` would post every re-send as a plain notice) and
 ``notice_frames``, which it needs as well. With either off nothing changes.
 
@@ -66,10 +67,11 @@ TICK_S = 15.0
 class HandeWaitStatusMixin:
     """External-wait status for ``HandeBot``; placed ahead of ``RoomFrontendBot`` in the MRO.
 
-    Overrides the Matrix mixin's per-route sync, its delivery hook and its
-    one-shot start reconcile (which becomes the re-send loop). The host
-    provides ``_transport``, ``room_for_chat()``, ``_external_wait_registry()``
-    and ``load_config()``.
+    Implements the room wait-status hooks (:class:`telegram_bot.core.frontend.wait_status.RoomWaitStatusMixin`,
+    which Matrix implements as edits/moves/redactions): the per-route sync, the
+    ``turn_closed`` and delivery hooks and the start reconcile (which becomes
+    the re-send loop). The host provides ``_transport``, ``room_for_chat()``,
+    ``_external_wait_registry()`` and ``load_config()``.
     """
 
     _transport: Any
@@ -111,7 +113,7 @@ class HandeWaitStatusMixin:
         except (TypeError, ValueError):
             return 120.0
 
-    # -- overrides of MatrixWaitStatusMixin ---------------------------------------
+    # -- the room wait-status hooks (RoomWaitStatusMixin) -------------------------
 
     async def _wait_status_sync_route(
         self, user_id: int, chat_id: int, *, allow_move: bool = True
