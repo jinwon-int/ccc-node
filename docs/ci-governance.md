@@ -100,9 +100,10 @@ Practical rules:
   `if __name__ == "__main__":` guard so a node without pytest runs it too
   (the python3 fallback), and put what a failure means in its module
   docstring — there is no per-file message in validate-harness.sh any more.
-  There is nothing to register in validate-harness.sh; until #3139 PR3-4
-  land, `tests/test_scripts_test_collection.py` (#1528) counts the discovered
-  pass as wiring by its rule, not by a collected run.
+  There is nothing to register anywhere: `tests/test_scripts_test_collection.py`
+  (#1528, #3139) asks pytest to collect every discovered file and fails on one
+  it collects no test from, and checks that each `PYTEST_EXCLUDE` entry runs its
+  declared way (`:python3` in validate-harness, `:ci.yml` in a ci.yml pytest step).
 - `bash scripts/validate-harness.sh --dump-plan` prints the discovered plan as
   `<kind><TAB><path>` lines (kinds: `suite`, `umask-rerun`, `py_compile`,
   `shellcheck-warning`, `pytest`, `python3`, `python3-fallback`, `quick-skip`)

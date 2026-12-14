@@ -237,44 +237,27 @@ jobs:
         run: python -m pytest -q scripts/timed_test_deadline_scan_test.py
       - name: scripts/ test discovery guard
         # Counterpart of test_root_test_collection.py for scripts/: every
-        # scripts/**/test_*.py and *_test.py must be named in ci.yml,
-        # validate-harness.sh, or a tracked *.test.sh (a directory handed to
-        # pytest counts for the files inside). Separate step on purpose — the
+        # scripts/**/test_*.py and *_test.py is either collected by
+        # validate-harness.sh's discovered pytest pass (pytest must really
+        # collect at least one test from it, #3139) or is a PYTEST_EXCLUDE
+        # entry that runs its declared way (python3 in validate-harness, or a
+        # pytest step in this file). Separate step on purpose — the
         # CI-hardening step above is pinned verbatim by
         # tests/test_owner_operator_ci_gate.py.
         run: python -m pytest -q tests/test_scripts_test_collection.py
-      - name: scripts/ python suites with no *.test.sh wrapper
-        # scripts/ python tests normally run through validate-harness.sh or a
-        # sibling *.test.sh wrapper (discovered as a hook-test suite). The
-        # files below have neither, so this step is the only place they run.
-        # The 2026-09-24 audit (#1528) found ten of them orphaned: eight
-        # scripts/auto-distill/test_*.py (only test_redact.py was wired — the
-        # masker/publish-gate pattern pin that had silently drifted by 10
-        # shapes), agent_cron_store_lock_test.py and danso_native_memory_test.py.
-        # tests/test_scripts_test_collection.py now fails on any scripts/ test
-        # file that is not named here, in validate-harness.sh, or in a tracked
-        # *.test.sh — the same guard test_root_test_collection.py gives tests/.
+      - name: scripts/ python suites that need the bridge venv
+        # Every other scripts/ python test runs in validate-harness-static's
+        # discovered pytest pass (#3139), which replaced the hand-kept list
+        # that used to live here (#1528 found ten files orphaned before it).
+        # The files below are on validate-harness.sh's PYTEST_EXCLUDE with mode
+        # `ci.yml`: they import the bridge venv, so they run only here.
+        # tests/test_scripts_test_collection.py pins that each such entry is
+        # named in a pytest step of this file.
         env:
           PYTHONPATH: ${{ github.workspace }}/.github/pythonpath
         run: |
           python -m pytest -q \
-            scripts/auto-distill \
-            scripts/agent_cron_store_lock_test.py \
-            scripts/danso_native_memory_test.py \
-            scripts/journal_silence_watch_test.py \
-            scripts/memory_guard_observe_test.py \
-            scripts/bridge_idle_gate_test.py \
-            scripts/env_file_guard_test.py \
-            scripts/main_model_switch_test.py \
-            scripts/spans_rollup_test.py \
-            scripts/spans_view_test.py \
-            scripts/spans_weekly_test.py \
-            scripts/spans_awards_test.py \
-            scripts/work_board_test.py \
-            scripts/node_schedules_test.py \
-            scripts/tasker_stall_watchdog_test.py \
-            scripts/hande_bot_divergence_watch_test.py \
-            scripts/device_lease_test.py
+            scripts/danso_native_memory_test.py
 
   secret-scan:
     name: secret-scan
