@@ -26,7 +26,7 @@ except OSError:
 
 sys.argv = [sys.argv[0], CMD, DB, STATE_DIR, MEMORY_DIR, CACHE, INDEX_DISTILL, FACTS_FILE]
 
-import hashlib, json, math, os, re, sqlite3, subprocess, sys
+import hashlib, json, os, re, sqlite3, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -110,9 +110,9 @@ def _load_retention_policy():
 
 
 RETENTION = _load_retention_policy()
-# kind_max_age / nunchi_closed / nunchi: #3150 (body-free counts + store status).
+# nunchi_closed / nunchi: #3150 (body-free count + store status).
 RETENTION_STATS = {"dropped": 0, "guarded": 0, "unknown_kinds": 0,
-                   "kind_max_age": 0, "nunchi_closed": 0, "nunchi": "skipped"}
+                   "nunchi_closed": 0, "nunchi": "skipped"}
 # The literal set below is the fail-open floor: it must still cover the
 # unified 9-kind fact enum (#1837) when the policy file is missing/malformed,
 # otherwise a known kind would be miscounted as unknown_kinds in diagnostics.
@@ -133,35 +133,11 @@ def retention_ttl_days(durability):
         return 0.0
 
 
-def kind_max_age_days(kind):
-    """Age cap in days for a kind, whatever its durability label (0 = none).
-
-    #3150: the distiller labels observations `durable` (ttl 0), so they never
-    aged out of the hot index while nunchi closes them after 7 days. A kind's
-    `max_age_days` caps that. Guard kinds (age_expiry_forbidden) are never
-    capped, even if a policy file names a cap for one.
-    """
-    entry = (RETENTION.get("kinds") or {}).get(kind) or {}
-    if not isinstance(entry, dict) or entry.get("age_expiry_forbidden"):
-        return 0.0
-    try:
-        cap = float(entry.get("max_age_days", 0) or 0)
-    except (TypeError, ValueError):
-        return 0.0
-    return cap if math.isfinite(cap) and cap > 0 else 0.0
-
-
 def retention_keeps(kind, durability, observed_at):
     """True when the fact survives typed retention; updates RETENTION_STATS."""
     if kind not in _KNOWN_KINDS:
         RETENTION_STATS["unknown_kinds"] += 1
         return True  # conservative keep + diagnostics
-    cap = kind_max_age_days(kind)
-    if cap > 0:
-        age = fact_age_days(observed_at)
-        if age is not None and age > cap:
-            RETENTION_STATS["kind_max_age"] += 1
-            return False
     ttl = retention_ttl_days(durability)
     if ttl <= 0:
         return True
@@ -331,27 +307,50 @@ def normalize_for_hash(text: str) -> str:
 _OFF_VALUES = {"0", "false", "no", "off"}
 
 
-def nunchi_closed_texts():
-    """Normalized fact texts the node's nunchi store has closed (#3150).
+def nunchi_store_path():
+    """(path, status) of the nunchi store whose closures apply to this index.
 
-    The distill pipeline writes each fact to both nunchi and the facts cache,
-    with no shared key. nunchi later closes facts (supersede, completion,
-    observation TTL, owner retire) by setting valid_to; the cache row never
-    learns, so the closed fact kept surfacing in session-start hot memory.
-    Normalized text is the join (measured 999/1000 exact on one node). A text
-    that also has an open row stays. Read-only (mode=ro); off, absent or
-    unreadable store -> empty set, i.e. fail open, with the status counted.
-    Store: CCC_MEMORY_NUNCHI_DB, else NUNCHI_DB (an audience-scoped hook env
-    sets it to that audience's store), else the default nunchi location.
+    Audience-scoped (CCC_MEMORY_AUDIENCE_SCOPED=1): only the store beside the
+    index's own state dir, <audience root>/<scope>/nunchi/facts.db — the same
+    place the bridge's audience routes keep it. Env overrides and the HOME
+    default are ignored there: a scoped indexer can inherit a private
+    NUNCHI_DB (a private DM's refresh also rebuilds the shared index) or run
+    with only HOME (the distill worker), and another audience's closures must
+    never shape this one's recall. A state dir outside the audience root
+    turns the filter off. Unscoped: CCC_MEMORY_NUNCHI_DB, else NUNCHI_DB,
+    else the default nunchi location.
     """
     if str(os.environ.get("CCC_MEMORY_NUNCHI_FILTER", "1")).strip().lower() in _OFF_VALUES:
-        RETENTION_STATS["nunchi"] = "off"
-        return frozenset()
-    path = Path(
+        return None, "off"
+    if str(os.environ.get("CCC_MEMORY_AUDIENCE_SCOPED", "")).strip() == "1":
+        root = os.environ.get("CCC_MEMORY_AUDIENCE_ROOT") or ""
+        state = Path(os.path.abspath(state_dir))
+        if not root or state.name != "state" or state.parent.parent != Path(os.path.abspath(root)):
+            return None, "scope-mismatch"
+        return state.parent / "nunchi" / "facts.db", None
+    return Path(
         os.environ.get("CCC_MEMORY_NUNCHI_DB")
         or os.environ.get("NUNCHI_DB")
         or Path(os.environ.get("HOME", "/root")) / ".nunchi" / "facts.db"
-    )
+    ), None
+
+
+def nunchi_closed_texts():
+    """Normalized fact texts the paired nunchi store has closed (#3150).
+
+    The distill pipeline writes each fact to both nunchi and the facts cache,
+    with no shared key. nunchi later closes facts (supersede, completion,
+    owner retire, and observations 7 days after nunchi's own insert time) by
+    setting valid_to; the cache row never learns, so the closed fact kept
+    surfacing in session-start hot memory. Normalized text is the join
+    (measured 999/1000 exact on one node). A text that also has an open row
+    stays. Read-only (mode=ro); off, absent or unreadable store -> empty set,
+    i.e. fail open, with the status counted.
+    """
+    path, status = nunchi_store_path()
+    if path is None:
+        RETENTION_STATS["nunchi"] = status
+        return frozenset()
     if not path.is_file():
         RETENTION_STATS["nunchi"] = "absent"
         return frozenset()
