@@ -1090,7 +1090,11 @@ rm -f "$STATE/self-update.pending-activation.json"
 OLD_HEAD="$(git -C "$REPO" rev-parse HEAD)"
 mkdir -p "$CLAUDE/hooks"
 printf '%s\n' 'old-installed-hook' > "$CLAUDE/hooks/installed-hook.sh"
-printf '%s\n' '{"oldHoncho":true}' > "$HERMES/honcho.json"
+# A leftover legacy ~/.hermes/honcho.json (Honcho retired, #1436) is no longer
+# snapshotted or restored (#3137): rollback must leave it exactly as it was.
+printf '%s\n' '{"legacyHoncho":true}' > "$HERMES/honcho.json"
+# shellcheck disable=SC2034  # HONCHO_INO_BEFORE is read via eval inside ok()
+HONCHO_INO_BEFORE="$(stat -c %i "$HERMES/honcho.json")"
 printf '%s\n' '{"oldLocal":true}' > "$CLAUDE/settings.local.json"
 # The broken setup also rewrites the Codex GitHub policy config the way
 # ccc_codex_github_policy.py does (in place, no backup); rollback must put it
@@ -1110,7 +1114,6 @@ cat > "$TMP/seed/setup.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' 'partially-updated-hook' > "${CCC_CLAUDE_DIR:?}/hooks/installed-hook.sh"
 printf '%s\n' 'partially-created-headless' > "${CCC_CLAUDE_DIR:?}/headless.sh"
-printf '%s\n' '{"newHoncho":true}' > "${CCC_HERMES_DIR:?}/honcho.json"
 printf '%s\n' 'alpha recorded-v2' > "${CCC_CLAUDE_DIR:?}/state/repo-skills.manifest"
 printf '%s\n' 'newcmd recorded-v2' > "${CCC_CLAUDE_DIR:?}/state/repo-commands.manifest"
 printf '%s\n' 'half-written' > "${CCC_CLAUDE_DIR:?}/state/repo-output-styles.manifest.tmp"
@@ -1122,7 +1125,10 @@ git -C "$TMP/seed" add -A && git -C "$TMP/seed" commit -qm broken-setup && git -
 out="$(run_selfup run 2>&1)"; rc=$?
 ok "setup failure exits non-zero and rolls back" '[ "$rc" = 6 ] && [ "$(git -C "$REPO" rev-parse HEAD)" = "$OLD_HEAD" ]'
 ok "setup failure restores installed artifacts" '[ "$(sha256sum "$CLAUDE/hooks/installed-hook.sh")" = "$INSTALLED_BEFORE" ]'
-ok "setup failure restores Hermes honcho artifact" 'grep -q "oldHoncho" "$HERMES/honcho.json"'
+ok "setup failure rollback leaves the retired legacy honcho.json untouched (#3137)" \
+  '[ "$(stat -c %i "$HERMES/honcho.json")" = "$HONCHO_INO_BEFORE" ] && grep -q "legacyHoncho" "$HERMES/honcho.json"'
+ok "rollback notification no longer names the retired honcho.json (#3137)" \
+  '! jq -r .text "$TMP/spool"/*SelfUpdate*.json | qgrep -F "honcho.json"'
 ok "setup failure restores Codex GitHub policy config byte-for-byte (#1131)" \
   '[ "$(sha256sum "$TMP/codex/config.toml")" = "$CODEX_CFG_BEFORE" ]'
 ok "rollback notification names the restored scope honestly (#1131)" \
@@ -1181,7 +1187,9 @@ ok "degraded rollback retains validated private snapshot" \
 # shellcheck disable=SC2034  # retained_snapshot is read via eval inside ok()
 retained_snapshot="$(compgen -G "$STATE/self-update-install-rollback.*" | head -1)"
 ok "retained recovery snapshot is owner-only" \
-  '[ "$(stat -c %a "$retained_snapshot")" = 700 ] && [ "$(stat -c %a "$retained_snapshot/claude.tar.gz")" = 600 ] && [ "$(stat -c %a "$retained_snapshot/hermes.tar.gz")" = 600 ]'
+  '[ "$(stat -c %a "$retained_snapshot")" = 700 ] && [ "$(stat -c %a "$retained_snapshot/claude.tar.gz")" = 600 ] && [ "$(stat -c %a "$retained_snapshot/codex.tar.gz")" = 600 ]'
+ok "retained recovery snapshot carries no Hermes archive (#3137)" \
+  '[ ! -e "$retained_snapshot/hermes.tar.gz" ]'
 rm -f "$FAKEBIN/tar"
 rm -rf "$STATE"/self-update-install-rollback.*
 

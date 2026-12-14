@@ -90,9 +90,12 @@ def self_update_repo(args: list[str]) -> None:
 def managed_artifacts(args: list[str]) -> None:
     if len(args) < 4:
         fail("managed-artifacts: prefix, Claude root, Hermes root, and paths are required")
-    prefix, claude_raw, hermes_raw, *items = args
+    # The Hermes root stays a positional argument so setup.sh and installed
+    # self-update copies of any age call this mode the same way. No file under
+    # it is managed any more: the honcho.json leg retired with Honcho (#1436,
+    # #3137), so there is nothing there to refuse.
+    prefix, claude_raw, _hermes_raw, *items = args
     claude = Path(claude_raw)
-    hermes = Path(hermes_raw)
     for item in items:
         root = claude / item
         candidates = [root]
@@ -107,11 +110,6 @@ def managed_artifacts(args: list[str]) -> None:
                 continue
             if stat.S_ISREG(mode) and candidate.stat().st_nlink != 1:
                 fail(f"{prefix} refusing managed artifact hardlink: {candidate}")
-    honcho = hermes / "honcho.json"
-    if honcho.is_symlink():
-        fail(f"{prefix} refusing managed artifact symlink: {honcho}")
-    if honcho.exists() and honcho.is_file() and honcho.stat().st_nlink != 1:
-        fail(f"{prefix} refusing managed artifact hardlink: {honcho}")
 
 
 def main() -> None:

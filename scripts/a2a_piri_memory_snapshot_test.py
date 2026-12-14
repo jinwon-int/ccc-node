@@ -42,6 +42,14 @@ class ProducerTests(unittest.TestCase):
         self.assertEqual(env["CCC_CODEX_MEMORY_MAX_BYTES"], "1024")
         self.assertEqual(env["CCC_MEMORY_MATERIALIZER_PROVIDER"], "piri")
 
+    def test_settings_shim_carries_no_retired_honcho_fields(self) -> None:
+        # Honcho was retired (#1436); hook_environment never read these (#3137).
+        settings = producer._SharedSettings(
+            audience_root=Path("/tmp/audiences"),
+            claude_settings_path=Path("/home/x/.claude/settings.json"),
+        )
+        self.assertEqual([name for name in vars(settings) if "honcho" in name], [])
+
     def test_publish_snapshot_atomic_private_and_bounded(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             staging = Path(directory) / "AGENTS.md"

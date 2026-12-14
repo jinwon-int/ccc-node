@@ -1775,6 +1775,39 @@ ok "memory eval golden-set reports precision recall mrr" '[ "$rc" = 0 ] && jq -e
 out="$(CCC_STATE_DIR="$TMP/scenario-state" bash "$ROOT/scripts/ccc-memory-eval.sh" --scenario 2>&1)"; rc=$?
 ok "memory eval scenario covers temporal conflict and volatile demotion" '[ "$rc" = 0 ] && jq -e ".ok == true and .mode == \"scenario\" and .metrics.temporal_current_accuracy == 1 and .metrics.volatile_exclusion_accuracy == 1" >/dev/null <<<"$out"'
 
+# #3137: the retired Honcho cache (cache/honcho.txt, #1436) is no longer an
+# index source. A leftover file is ignored and a row an older index kept for it
+# is pruned by the next update.
+hz_state="$TMP/honcho-retired-state"; hz_cache="$TMP/honcho-retired-cache"; hz_mem="$TMP/honcho-retired-mem"
+mkdir -p "$hz_state" "$hz_cache" "$hz_mem"
+printf 'retired source fixture memory\n' > "$hz_mem/MEMORY.md"
+printf 'RETIRED_HONCHO_CACHE_MARKER\n' > "$hz_cache/honcho.txt"
+hz_index() { CCC_STATE_DIR="$hz_state" CCC_MEMORY_CACHE_DIR="$hz_cache" CCC_MEMORY_DIR="$hz_mem" CCC_MEMORY_INDEX_DB="$hz_state/memory-index.sqlite" bash "$ROOT/scripts/ccc-memory-index.sh" "$1" >/dev/null 2>&1; }
+hz_dump() { python3 - "$hz_state/memory-index.sqlite" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+try:
+    print("\n".join(f"{p} {c}" for p, c in con.execute("select path, content from memory_docs")))
+finally:
+    con.close()
+PY
+}
+hz_index rebuild
+# shellcheck disable=SC2034  # hz_out is read via eval inside ok()
+hz_out="$(hz_dump)"
+ok "index rebuild skips the retired honcho.txt cache (#3137)" '! grep -q "honcho.txt\|RETIRED_HONCHO_CACHE_MARKER" <<<"$hz_out" && grep -q "/MEMORY.md " <<<"$hz_out"'
+python3 - "$hz_state/memory-index.sqlite" "$hz_cache/honcho.txt" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("INSERT OR REPLACE INTO memory_docs(source, path, content) VALUES('cache', ?, 'RETIRED_HONCHO_CACHE_MARKER')", (sys.argv[2],))
+con.commit()
+con.close()
+PY
+hz_index update
+# shellcheck disable=SC2034  # hz_out is read via eval inside ok()
+hz_out="$(hz_dump)"
+ok "index update prunes a honcho.txt row left by an older index (#3137)" '! grep -q "honcho.txt\|RETIRED_HONCHO_CACHE_MARKER" <<<"$hz_out" && grep -q "/MEMORY.md " <<<"$hz_out"'
+
 
 printf '%s\n' '{"source":"wiki","status":"ok","refreshed_at":"2000-01-01T00:00:00Z","duration_ms":1,"bytes":10,"error":"","query_hash":"abc","stale":false,"max_age_sec":1}' > "$cache/wiki.meta.json"
 out="$(CCC_STATE_DIR="$state" CCC_MEMORY_CACHE_DIR="$cache" CCC_MEMORY_DIR="$mem" CCC_WIKI_CACHE_MAX_AGE_SEC=1 bash "$ROOT/scripts/ccc-memory-check.sh" --json 2>&1)"; rc=$?
@@ -1784,7 +1817,7 @@ printf '## CAND-001\nProposed wiki fact\n\n## CAND-002\nSecond fact\n' > "$state
 out="$(CCC_STATE_DIR="$state" bash "$ROOT/scripts/ccc-wiki-triage.sh" list 2>&1)"; rc=$?
 ok "wiki triage lists local candidates without writing Wiki" '[ "$rc" = 0 ] && jq -e "(.candidates | length) == 2 and .candidates[0].id == \"CAND-001\"" >/dev/null <<<"$out"'
 
-out="$(CCC_STATE_DIR="$caller_state" CCC_MEMORY_EVAL_KEEP_TMP=0 bash "$ROOT/scripts/ccc-memory-eval.sh" Honcho 2>&1)"; rc=$?
+out="$(CCC_STATE_DIR="$caller_state" CCC_MEMORY_EVAL_KEEP_TMP=0 bash "$ROOT/scripts/ccc-memory-eval.sh" 'concise reports' 2>&1)"; rc=$?
 ok "memory eval harness succeeds with caller state" '[ "$rc" = 0 ] && jq -e ".ok == true" >/dev/null <<<"$out"'
 ok "memory eval does not delete caller-provided state" '[ -f "$caller_state/marker.txt" ]'
 ok "memory eval cleans only its internal temp dir" '! compgen -G "$caller_state/ccc-memory-eval.*" >/dev/null'
@@ -1795,10 +1828,9 @@ mkdir -p "$real_mem" "$real_cache"
 printf 'DO_NOT_OVERWRITE_REAL_MEMORY\n' > "$real_mem/MEMORY.md"
 printf 'DO_NOT_OVERWRITE_REAL_USER\n' > "$real_mem/USER.md"
 printf 'DO_NOT_OVERWRITE_REAL_WIKI\n' > "$real_cache/wiki.txt"
-printf 'DO_NOT_OVERWRITE_REAL_HONCHO\n' > "$real_cache/honcho.txt"
-out="$(CCC_STATE_DIR="$TMP/eval-external-state" CCC_MEMORY_DIR="$real_mem" CCC_MEMORY_CACHE_DIR="$real_cache" CCC_MEMORY_EVAL_KEEP_TMP=0 bash "$ROOT/scripts/ccc-memory-eval.sh" Honcho 2>&1)"; rc=$?
+out="$(CCC_STATE_DIR="$TMP/eval-external-state" CCC_MEMORY_DIR="$real_mem" CCC_MEMORY_CACHE_DIR="$real_cache" CCC_MEMORY_EVAL_KEEP_TMP=0 bash "$ROOT/scripts/ccc-memory-eval.sh" 'concise reports' 2>&1)"; rc=$?
 ok "memory eval succeeds while external memory/cache env vars are set" '[ "$rc" = 0 ] && jq -e ".ok == true" >/dev/null <<<"$out"'
-ok "memory eval does not overwrite external memory/cache dirs by default" 'grep -q DO_NOT_OVERWRITE_REAL_MEMORY "$real_mem/MEMORY.md" && grep -q DO_NOT_OVERWRITE_REAL_USER "$real_mem/USER.md" && grep -q DO_NOT_OVERWRITE_REAL_WIKI "$real_cache/wiki.txt" && grep -q DO_NOT_OVERWRITE_REAL_HONCHO "$real_cache/honcho.txt"'
+ok "memory eval does not overwrite external memory/cache dirs by default" 'grep -q DO_NOT_OVERWRITE_REAL_MEMORY "$real_mem/MEMORY.md" && grep -q DO_NOT_OVERWRITE_REAL_USER "$real_mem/USER.md" && grep -q DO_NOT_OVERWRITE_REAL_WIKI "$real_cache/wiki.txt"'
 
 install_home="$TMP/install-home"
 install_claude="$TMP/install-claude"
@@ -1808,7 +1840,7 @@ install_hermes="$TMP/install-hermes"
 out="$(HOME="$install_home" CCC_CLAUDE_DIR="$install_claude" CCC_HERMES_DIR="$install_hermes" CCC_SYSTEMD_DIR="$TMP/install-systemd-seam" CCC_SYSTEMCTL=/bin/true bash "$ROOT/setup.sh" --no-backup >/dev/null 2>&1; echo rc=$?)"
 ok "setup installs memory helper tools beside hooks" 'grep -q "rc=0" <<<"$out" && [ -x "$install_claude/hooks/ccc-memory-index.sh" ] && [ -x "$install_claude/hooks/ccc-memory-search.sh" ] && [ -x "$install_claude/hooks/ccc-memory-query.sh" ] && [ -x "$install_claude/hooks/ccc-memory-explain.sh" ] && [ -x "$install_claude/hooks/ccc-wiki-triage.sh" ] && [ -x "$install_claude/hooks/ccc-memory-benchmark-export.sh" ]'
 ok "setup installs the shared detached-spawn helper" '[ -x "$install_claude/hooks/lib/spawn-detached.sh" ]'
-out="$(CCC_STATE_DIR="$TMP/install-eval-state" bash "$install_claude/hooks/ccc-memory-eval.sh" Honcho 2>&1)"
+out="$(CCC_STATE_DIR="$TMP/install-eval-state" bash "$install_claude/hooks/ccc-memory-eval.sh" 'concise reports' 2>&1)"
 # shellcheck disable=SC2034  # rc is read via eval inside ok()
 rc=$?
 ok "installed memory eval finds helper tools beside hooks" '[ "$rc" = 0 ] && jq -e ".ok == true" >/dev/null <<<"$out"'
