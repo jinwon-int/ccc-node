@@ -85,7 +85,7 @@ from telegram_bot.core.lifecycle_loops import (
     run_session_resource_guard,
     run_skill_candidate_collector,
 )
-from telegram_bot.core.matrix import lifecycle as matrix_lifecycle
+from telegram_bot.core.frontend import lifecycle as frontend_lifecycle
 from telegram_bot.core.matrix.render import chunk_text, render_matrix_message
 from telegram_bot.core.matrix.wait_status import MatrixWaitStatusMixin
 from telegram_bot.core.matrix_ids import MatrixIdMap
@@ -1019,14 +1019,14 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
 
         asyncio.run(_main())
 
-    def _crash_budget(self) -> "matrix_lifecycle.CrashBudget | None":
+    def _crash_budget(self) -> "frontend_lifecycle.CrashBudget | None":
         try:
-            return matrix_lifecycle.CrashBudget(self._data_dir() / matrix_lifecycle.CRASH_BUDGET_FILENAME)
+            return frontend_lifecycle.CrashBudget(self._data_dir() / frontend_lifecycle.CRASH_BUDGET_FILENAME)
         except Exception as error:
             logger.warning("Matrix crash budget unavailable: %s", type(error).__name__)
             return None
 
-    async def _crash_backoff(self, decision: "matrix_lifecycle.CrashDecision | None") -> None:
+    async def _crash_backoff(self, decision: "frontend_lifecycle.CrashDecision | None") -> None:
         """Delay this start after a streak of rapid unclean exits (Matrix rapid-crash guard).
 
         systemd restarts the unit every ``RestartSec`` forever; this is the
@@ -1042,7 +1042,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
         if decision is None:
             return
         if decision.recovered is not None:
-            self._spool_crash_alert(matrix_lifecycle.crash_loop_recovered_alert(decision.recovered))
+            self._spool_crash_alert(frontend_lifecycle.crash_loop_recovered_alert(decision.recovered))
         if decision.streak:
             logger.warning(
                 "Matrix frontend: %d rapid unclean exit(s) in a row (last: %s); delaying start %ds",
@@ -1051,11 +1051,11 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
                 int(decision.delay_seconds),
             )
         if decision.alert:
-            self._spool_crash_alert(matrix_lifecycle.crash_loop_alert(decision))
+            self._spool_crash_alert(frontend_lifecycle.crash_loop_alert(decision))
         if decision.delay_seconds > 0:
             await asyncio.sleep(decision.delay_seconds)
 
-    async def _crash_stable_watch(self, budget: "matrix_lifecycle.CrashBudget") -> None:
+    async def _crash_stable_watch(self, budget: "frontend_lifecycle.CrashBudget") -> None:
         """Once this run has served for the rapid window, end any streak.
 
         A crash after this point is no longer rapid, so an alerted streak is
@@ -1067,7 +1067,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
         try:
             recovery = budget.mark_stable()
             if recovery is not None:
-                self._spool_crash_alert(matrix_lifecycle.crash_loop_recovered_alert(recovery))
+                self._spool_crash_alert(frontend_lifecycle.crash_loop_recovered_alert(recovery))
         except Exception as error:  # accounting must never take the frontend down
             logger.warning("Matrix crash-loop recovery check failed: %s", type(error).__name__)
 
@@ -1624,7 +1624,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
 
         try:
             interrupted = await asyncio.to_thread(
-                matrix_lifecycle.reconcile_task_ledger, self._settings
+                frontend_lifecycle.reconcile_task_ledger, self._settings
             )
             if interrupted:
                 logger.info(
@@ -1652,7 +1652,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
     def _build_turn_stall_probe(self) -> Any:
         """Silent-death stall probe (#1112); on by default (20 min), ``=0`` opts out (#1741)."""
 
-        return matrix_lifecycle.build_turn_stall_probe(
+        return frontend_lifecycle.build_turn_stall_probe(
             self._project_chat,
             notifier=self._notify_chat,
             recover=self._recover_for_stall_probe,
@@ -1662,7 +1662,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
         """External-wait nudge listener on this frontend's own port; ``None`` when off."""
 
         try:
-            return matrix_lifecycle.build_webhook_nudge_server(self._data_dir())
+            return frontend_lifecycle.build_webhook_nudge_server(self._data_dir())
         except Exception as error:
             logger.warning("Matrix webhook nudge not started: %s", type(error).__name__)
             return None
@@ -1730,7 +1730,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
         direct = bool(room_id) and "*" not in family and room_id not in family
         if not direct or not ExternalWaitMonitor.env_flag("CCC_MATRIX_STREAMING", default=False):
             return {"status_callback": self._make_status_callback(sink), "interim_message_callback": interim}
-        from telegram_bot.core.matrix.streaming import MatrixAnswerPreview, interval_from
+        from telegram_bot.core.frontend.streaming import MatrixAnswerPreview, interval_from
 
         preview = MatrixAnswerPreview(
             sink,

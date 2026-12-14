@@ -100,7 +100,9 @@ from telegram_bot.core.lifecycle_loops import (
     run_skill_candidate_collector,
 )
 from telegram_bot.core import owner_context  # noqa: F401 (re-exported, #3138)
-from telegram_bot.core.matrix import lifecycle as matrix_lifecycle
+# #3138 PR 3: the services moved to core.frontend.lifecycle (core.matrix.lifecycle
+# re-exports them); this name stays bound to the module the bot core uses.
+from telegram_bot.core.frontend import lifecycle as matrix_lifecycle
 from telegram_bot.core.matrix.render import chunk_text, render_matrix_message
 from telegram_bot.core.matrix.wait_status import MatrixWaitStatusMixin
 from telegram_bot.core.matrix_ids import MatrixIdMap

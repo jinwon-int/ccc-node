@@ -23,6 +23,7 @@ import pytest
 
 # #3138 PR 2: the bot core looks the patched names up in core.frontend.room_bot.
 from telegram_bot.core.frontend import room_bot
+from telegram_bot.core.frontend import lifecycle as frontend_lifecycle
 from telegram_bot.core.matrix import lifecycle as ml
 from telegram_bot.core.matrix.bot import MatrixBot
 from telegram_bot.core.task_ledger import INTERRUPTED, TaskLedger, default_task_ledger_path
@@ -891,7 +892,8 @@ async def test_a_failing_startup_sweep_never_blocks_serving(
     def boom(settings: Any) -> int:
         raise OSError("disk")
 
-    monkeypatch.setattr(ml, "reconcile_task_ledger", boom)
+    # #3138 PR 3: the bot core looks it up in core.frontend.lifecycle (ml re-exports it).
+    monkeypatch.setattr(frontend_lifecycle, "reconcile_task_ledger", boom)
     monkeypatch.setenv("CCC_MATRIX_ORPHAN_REAPER", "1")
 
     def sweep() -> list[int]:

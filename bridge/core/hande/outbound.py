@@ -38,8 +38,8 @@ import secrets
 import stat
 from typing import Any
 
-from telegram_bot.core.matrix.media import IMAGE_EXTENSIONS
-from telegram_bot.core.matrix.outbound_media import OutboundMediaError, read_deliverable
+from telegram_bot.core.frontend.media_staging import IMAGE_EXTENSIONS
+from telegram_bot.core.frontend.outbound_media import OutboundMediaError, read_deliverable
 
 from .attachments import CONTROL_PATTERN, MAX_NAME_CHARS, MIME_PATTERN, kind_for_mime
 

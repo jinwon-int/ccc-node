@@ -272,7 +272,7 @@ class HandeBot(HandeWaitStatusMixin, RoomFrontendBot):
         """
 
         from telegram_bot.core import media as core_media
-        from telegram_bot.core.matrix import media as matrix_media
+        from telegram_bot.core.frontend import media_staging
         from telegram_bot.core.frontend.room_bot import (
             ATTACHMENT_FAILED,
             ATTACHMENT_FAILED_DEFAULT,
@@ -285,19 +285,19 @@ class HandeBot(HandeWaitStatusMixin, RoomFrontendBot):
         spool_dir = self.load_config().get("attachment_spool_dir")
         if not isinstance(attachment, Mapping) or not spool_dir:
             return _turn_result(ATTACHMENT_FAILED["invalid"], None)
-        directory = self._data_dir() / matrix_media.MEDIA_DIRNAME
+        directory = self._data_dir() / media_staging.MEDIA_DIRNAME
         shape = matrix_shape(attachment)
-        limit = matrix_media.size_limit(shape, self._settings)
+        limit = media_staging.size_limit(shape, self._settings)
         path: Path | None = None
         try:
             try:
                 core_media.cleanup_stale_document_files(
-                    directory, max_age_seconds=matrix_media.STALE_MEDIA_SECONDS
+                    directory, max_age_seconds=media_staging.STALE_MEDIA_SECONDS
                 )
                 path = await asyncio.to_thread(
                     adopt, attachment, spool_dir=str(spool_dir), staging_dir=directory, limit=limit
                 )
-            except matrix_media.AttachmentError as exc:
+            except media_staging.AttachmentError as exc:
                 logger.warning(
                     "hande attachment unavailable reason=%s kind=%s", exc.reason, attachment.get("kind")
                 )
@@ -313,7 +313,7 @@ class HandeBot(HandeWaitStatusMixin, RoomFrontendBot):
                 turn_marker=str(job.get("event_id") or ""),
             )
         finally:
-            matrix_media.remove(path)
+            media_staging.remove(path)
 
     # -- outbound attachments (#2764) ------------------------------------------
 
