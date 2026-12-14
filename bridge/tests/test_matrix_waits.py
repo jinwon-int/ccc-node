@@ -1,10 +1,9 @@
-"""Matrix /waits and /cancelwait (#2004).
+"""Matrix /cancelwait refreshes the external-wait status message (#2004, #2088).
 
-The Matrix frontend has watched external waits since #1934, but a room had no
-way to list or cancel them. These tests pin the commands: owner-only (#1955),
-scoped to the requester's own waits (legacy records without ``user_id``
-included, as on Telegram), and a wait registered by someone else is never
-cancelled.
+The /waits and /cancelwait commands themselves are the shared room bot core
+and are tested without a channel in ``test_room_waits.py`` (#3138 PR 5). What
+stays here is the Matrix projection: an owner cancellation has no wake, so the
+command itself edits the room's status message.
 """
 
 from __future__ import annotations
@@ -15,17 +14,12 @@ from typing import Any
 import pytest
 
 from telegram_bot.core.external_wait import (
-    STATE_MONITORING,
-    TERMINAL_OWNER_CANCEL,
     ExternalWaitRegistry,
     default_registry_path,
-    render_waits,
 )
-from telegram_bot.core.matrix.bot import OWNER_ONLY_COMMAND, MatrixBot
+from telegram_bot.core.matrix.bot import MatrixBot
 from test_matrix_bot import (
     DM_ROOM,
-    FAMILY_ROOM,
-    KID,
     OWNER,
     FakeSink,
     _bot,
@@ -36,7 +30,6 @@ from test_matrix_bot import matrix_config as _shared  # noqa: F401 - fixture reg
 pytestmark = pytest.mark.anyio
 
 SHA_A = "a" * 40
-SHA_B = "b" * 40
 
 
 @pytest.fixture
@@ -73,43 +66,6 @@ async def _say(bot: MatrixBot, body: str, *, sender: str = OWNER, room: str = DM
     return result.text
 
 
-async def test_waits_lists_only_the_requesters_waits(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
-    bot, chat, _manager = _bot(tmp_path)
-    assert await _say(bot, "/waits") == "No external waits registered."
-    mine = _register(bot, user=OWNER, sha=SHA_A, summary="merge after CI")
-    theirs = _register(bot, user=KID, sha=SHA_B, summary="kid wait")
-    text = await _say(bot, "/waits")
-    assert text.startswith("External waits (GitHub CI):")
-    assert f"`{mine}`" in text and "merge after CI" in text
-    assert theirs not in text and "kid wait" not in text
-    assert chat.calls == []  # a command, never an agent turn
-
-
-async def test_cancelwait_cancels_only_the_requesters_wait(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
-    bot, _chat, _manager = _bot(tmp_path)
-    mine = _register(bot, user=OWNER, sha=SHA_A, summary="mine")
-    theirs = _register(bot, user=KID, sha=SHA_B, summary="theirs")
-
-    assert await _say(bot, "/cancelwait") == "Usage: /cancelwait <wait_id> — see /waits"
-    assert await _say(bot, f"/cancelwait {theirs}") == f"No active external wait with id `{theirs}`."
-    assert _registry(bot).get(theirs)["state"] == STATE_MONITORING
-    assert await _say(bot, "/cancelwait nope") == "No active external wait with id `nope`."
-
-    assert await _say(bot, f"/cancelwait {mine}") == f"Cancelled external wait `{mine}`."
-    assert _registry(bot).get(mine)["state"] == TERMINAL_OWNER_CANCEL
-    # Already terminal: idempotent "not active".
-    assert await _say(bot, f"/cancelwait {mine}") == f"No active external wait with id `{mine}`."
-
-
-async def test_waits_commands_are_owner_only(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
-    bot, chat, _manager = _bot(tmp_path, execution_profile="strict-project")
-    theirs = _register(bot, user=KID, sha=SHA_B, summary="kid wait")
-    for body in ("/waits", f"/cancelwait {theirs}"):
-        assert await _say(bot, body, sender=KID, room=FAMILY_ROOM, kind="family") == OWNER_ONLY_COMMAND
-    assert _registry(bot).get(theirs)["state"] == STATE_MONITORING
-    assert chat.calls == []
-
-
 async def test_cancelwait_refreshes_the_waits_status_message(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
     """Owner cancellation has no wake: the command itself edits the status (#2088)."""
     from telegram_bot.core.matrix.bot import MatrixTurnRunner
@@ -131,19 +87,3 @@ async def test_cancelwait_refreshes_the_waits_status_message(tmp_path: Path, mat
     # A refused cancel touches nothing.
     assert await _say(bot, f"/cancelwait {mine}") == f"No active external wait with id `{mine}`."
     assert len(transport.edits) == 1
-
-
-def test_telegram_and_matrix_share_one_renderer() -> None:
-    from telegram_bot.core.bot_commands import BotCommandMixin
-
-    records = [
-        {"wait_id": "w1", "repo": "o/r", "pr_number": 7, "head_sha": SHA_A, "state": STATE_MONITORING, "summary": "s"},
-        {"wait_id": "w2", "repo": "o/r", "pr_number": 8, "head_sha": SHA_B, "state": "success"},
-    ]
-    assert BotCommandMixin._render_waits(records) == render_waits(records)
-    assert render_waits(records).splitlines() == [
-        "External waits (GitHub CI):",
-        f"⏳ `w1` — o/r#7 @ {SHA_A[:8]} · monitoring",
-        "   ↳ s",
-        f"🏁 `w2` — o/r#8 @ {SHA_B[:8]} · success",
-    ]

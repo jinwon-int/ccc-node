@@ -1,13 +1,16 @@
-"""Matrix frontend: yield-and-continue and dead-session recovery are wired (#1825).
+"""Room frontends: yield-and-continue and dead-session recovery are wired (#1825).
 
-``MatrixBot`` does not inherit ``BotLifecycleMixin``, so on Matrix a
+``MatrixBot`` did not inherit ``BotLifecycleMixin``, so on Matrix a
 ``continuation_cli register`` answered ``ok`` and wrote the record while no
 monitor ever read it, and terminal Claude task notices left by a dead session
-were never delivered. These tests pin the Matrix wiring: the shared
+were never delivered. These tests pin the room bot core wiring: the shared
 ``ContinuationMonitor`` over this frontend's own queue, the bundle run as a
 durable self-job whose outcome feeds the monitor's failure guard, /stop and
 /continue semantics, and the shared dead-session scanner delivering through
 the room outbox.
+
+#3138 PR 5: this is the room bot core 「한데」 runs too, so it is driven through
+the neutral ``room_frontend_fakes.FakeRoomBot`` instead of ``MatrixBot``.
 """
 
 from __future__ import annotations
@@ -15,8 +18,6 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-import sys
-import types
 from typing import Any
 
 import pytest
@@ -31,19 +32,21 @@ from telegram_bot.core.continuation import (
     STATE_PENDING,
 )
 from telegram_bot.core.dead_session_recovery import MARKER_KEY
-from telegram_bot.core.matrix.bot import SELF_JOB_CONTINUATION, MatrixBot
+from telegram_bot.core.frontend.room_bot import SELF_JOB_CONTINUATION
 from telegram_bot.core.project_chat_types import ChatResponse
 from telegram_bot.core.usage_meter import MODE_AUTONOMOUS, MODE_INTERACTIVE
-from test_matrix_bot import (
+from room_frontend_fakes import (
     DM_ROOM,
-    OWNER,
     FakeProjectChat,
+    FakeRoomBot,
     FakeSessionManager,
     FakeSink,
     FakeTransport,
+    OWNER,
     _job,
     _resume_existing_session,
     _settings,
+    install_room_config,
 )
 
 pytestmark = pytest.mark.anyio
@@ -55,29 +58,17 @@ def anyio_backend() -> str:
 
 
 @pytest.fixture
-def matrix_config(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Same shape as test_matrix_bot's fixture (pytest keys fixtures by attribute name)."""
+def room_config(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The owner's DM only (the shared fixture also has a family room)."""
 
     config = {
-        "homeserver": "https://matrix.example.org",
-        "account": "@bridge:example.org",
-        "device_id": "DEV",
         "owner": OWNER,
         "rooms": [DM_ROOM],
         "family_rooms": [],
         "family_users": [OWNER],
-        "not_before_ms": 0,
         "loaded_from": [],
     }
-    module = types.ModuleType("telegram_bot.core.matrix.state")
-
-    def load_config(path: Path) -> dict[str, Any]:
-        config["loaded_from"].append(Path(path))
-        return dict(config)
-
-    module.load_config = load_config  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "telegram_bot.core.matrix.state", module)
-    return config
+    return install_room_config(monkeypatch, config)
 
 
 class SelfJobTransport(FakeTransport):
@@ -86,7 +77,7 @@ class SelfJobTransport(FakeTransport):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.self_jobs: list[tuple[str, str, str]] = []
-        self.bot: MatrixBot | None = None
+        self.bot: FakeRoomBot | None = None
         self.turns: list[asyncio.Task[Any]] = []
 
     def enqueue_self_job(self, room_id: str, body: str, *, key: str, sender: str | None = None) -> str:
@@ -102,15 +93,15 @@ class SelfJobTransport(FakeTransport):
         return event_id
 
 
-def _bot(tmp_path: Path, **overrides: Any) -> tuple[MatrixBot, FakeProjectChat, FakeSessionManager]:
+def _bot(tmp_path: Path, **overrides: Any) -> tuple[FakeRoomBot, FakeProjectChat, FakeSessionManager]:
     settings = _settings(tmp_path, **overrides)
     chat = FakeProjectChat()
     manager = FakeSessionManager(provider=settings.agent_provider)
-    bot = MatrixBot(settings, project_chat=chat, session_manager=manager, clock=None)
+    bot = FakeRoomBot(settings, project_chat=chat, session_manager=manager, clock=None)
     return bot, chat, manager
 
 
-async def _attached(tmp_path: Path, *, run_jobs: bool = False) -> tuple[MatrixBot, FakeProjectChat, SelfJobTransport, int, int]:
+async def _attached(tmp_path: Path, *, run_jobs: bool = False) -> tuple[FakeRoomBot, FakeProjectChat, SelfJobTransport, int, int]:
     """A bot with a transport and the owner's DM mapped (one real turn seeds it)."""
 
     bot, chat, manager = _bot(tmp_path)
@@ -126,14 +117,14 @@ async def _attached(tmp_path: Path, *, run_jobs: bool = False) -> tuple[MatrixBo
     return bot, chat, transport, user_id, chat_id
 
 
-def _register(bot: MatrixBot, user_id: int, chat_id: int, prompt: str = "next bundle: finish step 2") -> str:
+def _register(bot: FakeRoomBot, user_id: int, chat_id: int, prompt: str = "next bundle: finish step 2") -> str:
     cid, _replaced = bot._continuation_queue().register(
         user_id=user_id, chat_id=chat_id, session_id="s-0", prompt=prompt
     )
     return cid
 
 
-def _state(bot: MatrixBot, cid: str) -> str | None:
+def _state(bot: FakeRoomBot, cid: str) -> str | None:
     record = bot._continuation_queue().get(cid)
     return None if record is None else record.get("state")
 
@@ -142,7 +133,7 @@ def _state(bot: MatrixBot, cid: str) -> str | None:
 
 
 async def test_monitor_is_off_when_the_env_flag_is_zero(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, matrix_config: dict[str, Any]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, room_config: dict[str, Any]
 ) -> None:
     monkeypatch.setenv("CCC_CONTINUATION_ENABLED", "0")
     bot, _chat, _manager = _bot(tmp_path)
@@ -150,7 +141,7 @@ async def test_monitor_is_off_when_the_env_flag_is_zero(
 
 
 async def test_monitor_reads_the_queue_the_agent_cli_writes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, matrix_config: dict[str, Any]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, room_config: dict[str, Any]
 ) -> None:
     """The silent drop: the CLI home and the monitor's queue must be one directory."""
 
@@ -172,7 +163,7 @@ async def test_monitor_reads_the_queue_the_agent_cli_writes(
 
 
 async def test_runner_enqueues_a_self_job_and_returns_the_turn_outcome(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, _chat, transport, user_id, chat_id = await _attached(tmp_path)
     record = {"continuation_id": "c1", "user_id": user_id, "chat_id": chat_id}
@@ -193,7 +184,7 @@ async def test_runner_enqueues_a_self_job_and_returns_the_turn_outcome(
     assert bot._continuation_waiters == {}
 
 
-async def test_runner_reports_a_failed_turn(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_runner_reports_a_failed_turn(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, _chat, _transport, user_id, chat_id = await _attached(tmp_path)
     task = asyncio.ensure_future(
         bot._run_continuation({"continuation_id": "c2", "user_id": user_id, "chat_id": chat_id}, "p")
@@ -205,7 +196,7 @@ async def test_runner_reports_a_failed_turn(tmp_path: Path, matrix_config: dict[
 
 
 async def test_runner_gives_up_after_the_turn_ceiling(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bot, _chat, _transport, user_id, chat_id = await _attached(tmp_path)
     monkeypatch.setattr(bot, "_continuation_wait_seconds", lambda: 0.01)
@@ -215,7 +206,7 @@ async def test_runner_gives_up_after_the_turn_ceiling(
 
 
 async def test_runner_returns_false_without_a_transport_or_room(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, _chat, _manager = _bot(tmp_path)
     assert await bot._run_continuation({"continuation_id": "c", "user_id": 1, "chat_id": 1}, "p") is False
@@ -224,7 +215,7 @@ async def test_runner_returns_false_without_a_transport_or_room(
     assert bot._transport.self_jobs == []
 
 
-async def test_runner_refuses_an_unadmitted_requester(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_runner_refuses_an_unadmitted_requester(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, _chat, transport, _user_id, chat_id = await _attached(tmp_path)
     stranger = bot.ids.user_id("@stranger:example.org")
     for user in (stranger, None, True):
@@ -237,7 +228,7 @@ async def test_runner_refuses_an_unadmitted_requester(tmp_path: Path, matrix_con
 
 
 async def test_self_job_runs_the_bundle_as_an_autonomous_room_turn(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, chat, _transport, user_id, chat_id = await _attached(tmp_path)
     cid = _register(bot, user_id, chat_id)
@@ -255,14 +246,14 @@ async def test_self_job_runs_the_bundle_as_an_autonomous_room_turn(
     assert _state(bot, cid) == STATE_DONE
 
 
-async def test_ordinary_turns_stay_interactive(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_ordinary_turns_stay_interactive(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, _transport, _user_id, _chat_id = await _attached(tmp_path)
     await bot.run_turn(_job("hello", event_id="$e2"), sink=FakeSink(), session_id=None, room_kind="direct")
     assert chat.calls[-1]["usage_mode"] == MODE_INTERACTIVE
 
 
 async def test_failed_bundle_turns_count_toward_the_failure_guard(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, chat, _transport, user_id, chat_id = await _attached(tmp_path)
     chat.response = ChatResponse(content="", success=False, error="boom")
@@ -281,7 +272,7 @@ async def test_failed_bundle_turns_count_toward_the_failure_guard(
 
 
 async def test_a_cancelled_bundle_whose_self_job_was_queued_never_runs(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, chat, _transport, user_id, chat_id = await _attached(tmp_path)
     cid = _register(bot, user_id, chat_id)
@@ -294,7 +285,7 @@ async def test_a_cancelled_bundle_whose_self_job_was_queued_never_runs(
     assert _state(bot, cid) == STATE_CANCELLED
 
 
-async def test_self_job_without_a_requester_is_refused(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_self_job_without_a_requester_is_refused(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, _transport, user_id, chat_id = await _attached(tmp_path)
     cid = _register(bot, user_id, chat_id)
     assert bot._continuation_queue().mark_running(cid)
@@ -308,7 +299,7 @@ async def test_self_job_without_a_requester_is_refused(tmp_path: Path, matrix_co
 
 
 async def test_monitor_tick_runs_a_registered_bundle_to_done(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, chat, transport, user_id, chat_id = await _attached(tmp_path, run_jobs=True)
     cid = _register(bot, user_id, chat_id, prompt="continue the migration")
@@ -326,7 +317,7 @@ async def test_monitor_tick_runs_a_registered_bundle_to_done(
 
 
 async def test_monitor_parks_the_chain_after_repeated_failures(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, chat, transport, user_id, chat_id = await _attached(tmp_path, run_jobs=True)
     chat.response = ChatResponse(content="", success=False, error="boom")
@@ -346,7 +337,7 @@ async def test_monitor_parks_the_chain_after_repeated_failures(
 # --- /stop and /continue -----------------------------------------------------------------
 
 
-async def test_idle_stop_cancels_queued_continuations(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_idle_stop_cancels_queued_continuations(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, _chat, _transport, user_id, chat_id = await _attached(tmp_path)
     assert await bot.stop_idle({"room_id": DM_ROOM, "sender": OWNER}) is False  # nothing queued
     cid = _register(bot, user_id, chat_id)
@@ -355,7 +346,7 @@ async def test_idle_stop_cancels_queued_continuations(tmp_path: Path, matrix_con
 
 
 async def test_stop_during_a_turn_cancels_the_running_bundle_not_as_a_failure(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, _chat, _transport, user_id, chat_id = await _attached(tmp_path)
     cid = _register(bot, user_id, chat_id)
@@ -368,7 +359,7 @@ async def test_stop_during_a_turn_cancels_the_running_bundle_not_as_a_failure(
     assert queue.counter_for(user_id, chat_id)["consecutive_failures"] == 0
 
 
-async def test_cmd_stop_reports_cancelled_continuations(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_cmd_stop_reports_cancelled_continuations(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, _transport, user_id, chat_id = await _attached(tmp_path)
     chat.stop_result = False
     _register(bot, user_id, chat_id)
@@ -376,7 +367,7 @@ async def test_cmd_stop_reports_cancelled_continuations(tmp_path: Path, matrix_c
     assert await bot._cmd_stop(user_id=user_id, chat_id=chat_id) == "ℹ️ Nothing running"
 
 
-async def test_continue_rearms_a_cap_held_bundle(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_continue_rearms_a_cap_held_bundle(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, _chat, _transport, user_id, chat_id = await _attached(tmp_path)
     result = await bot.run_turn(_job("/continue", event_id="$c0"), sink=FakeSink(), session_id=None, room_kind="direct")
     assert result.text == "ℹ️ No continuations waiting on the daily cap."
@@ -419,7 +410,7 @@ def _transcript(root: Path, session_id: str) -> None:
 
 
 async def test_startup_recovery_delivers_dead_session_notices_to_the_room(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, chat, _manager = _bot(tmp_path, agent_provider="claude")
     transport = SelfJobTransport({}, bot.runner)
@@ -443,7 +434,7 @@ async def test_startup_recovery_delivers_dead_session_notices_to_the_room(
     assert len(sessions.rows[user_id][MARKER_KEY]) == 1
 
 
-async def test_startup_recovery_is_fail_open(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_startup_recovery_is_fail_open(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, _manager = _bot(tmp_path)
     chat.conversations_dir = tmp_path  # a scanner error must not stop the frontend
 
@@ -456,7 +447,7 @@ async def test_startup_recovery_is_fail_open(tmp_path: Path, matrix_config: dict
 
 
 async def test_serve_runs_recovery_and_the_continuation_monitor(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bot, _chat, _manager = _bot(tmp_path)
     seen: list[str] = []

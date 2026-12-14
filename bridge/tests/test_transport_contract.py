@@ -1,12 +1,13 @@
 """``telegram_bot.contracts.transport`` is the single definition of the turn
-transport seam (#2380 PR-1): the Matrix modules re-export it instead of carrying
-mirrors, and the contract imports without any channel SDK.
+transport seam (#2380 PR-1): its shape, and that it imports without any channel
+SDK. That the Matrix modules re-export it instead of carrying mirrors is pinned
+in ``test_matrix_transport_contract.py`` (#3138 PR 5: Matrix-only tests live
+apart from the neutral ones).
 """
 
 from __future__ import annotations
 
 import dataclasses
-import importlib
 import subprocess
 import sys
 import unittest
@@ -18,30 +19,6 @@ _BRIDGE_DIR = Path(__file__).resolve().parents[1]
 
 
 class TransportContractRelocationTests(unittest.TestCase):
-    def test_matrix_transport_reexports_same_objects(self) -> None:
-        matrix_transport = importlib.import_module("telegram_bot.core.matrix.transport")
-        for name in ("TurnSink", "TurnResult", "TurnRunner"):
-            with self.subTest(name=name):
-                self.assertIs(getattr(matrix_transport, name), getattr(contracts, name))
-
-    def test_matrix_bot_and_grok_use_contract_result(self) -> None:
-        matrix_bot = importlib.import_module("telegram_bot.core.matrix.bot")
-        grok = importlib.import_module("telegram_bot.core.grok_matrix_bot")
-        for name in ("TurnSink", "TurnResult", "TransportPort"):
-            with self.subTest(module="matrix.bot", name=name):
-                self.assertIs(getattr(matrix_bot, name), getattr(contracts, name))
-        built = matrix_bot._turn_result("hi", "s1", streamed=True, status="uncertain")
-        self.assertIsInstance(built, contracts.TurnResult)
-        self.assertEqual(
-            (built.text, built.session_id, built.streamed, built.status),
-            ("hi", "s1", True, "uncertain"),
-        )
-        grok_built = grok._turn_result("reply")
-        self.assertIsInstance(grok_built, contracts.TurnResult)
-        self.assertEqual((grok_built.text, grok_built.session_id), ("reply", None))
-        # The mirrors are gone: nothing else named like the contract is defined there.
-        self.assertFalse(hasattr(grok, "_TurnResult"))
-
     def test_turn_result_shape_unchanged(self) -> None:
         fields = [(f.name, f.default) for f in dataclasses.fields(contracts.TurnResult)]
         self.assertEqual(

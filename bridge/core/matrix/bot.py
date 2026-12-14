@@ -28,10 +28,14 @@ subclass of it, and this module re-exports every name that moved, so existing
 import paths resolve to the same objects.
 
 #3138 PR 3: what only Matrix uses moved back down into ``MatrixBot``: the
-Matrix config and transport, the sync-loop health verdict, the formatted-send
-test seam, attachment staging and voice, outbox file delivery, and the
-wait-status operations (``MatrixWaitStatusMixin``). The bot core no longer
-imports ``core.matrix``.
+Matrix config and transport, the sync-loop health verdict, attachment staging
+and voice, outbox file delivery, and the wait-status operations
+(``MatrixWaitStatusMixin``). The bot core no longer imports ``core.matrix``.
+
+#3138 PR 5: the formatted direct-send test seam (``_send_formatted``, #1957) is
+gone. ``MatrixTransport`` never had ``send_formatted``, so in production every
+reply, interim and recovery text already went through the durable outbox,
+which renders markdown to ``formatted_body`` at send time.
 """
 
 from __future__ import annotations
@@ -111,7 +115,6 @@ from telegram_bot.core import owner_context  # noqa: F401 (re-exported, #3138)
 # #3138 PR 3: the services moved to core.frontend.lifecycle (core.matrix.lifecycle
 # re-exports them); this name stays bound to the module the bot core uses.
 from telegram_bot.core.frontend import lifecycle as matrix_lifecycle  # noqa: F401 (re-exported, #3138)
-from telegram_bot.core.matrix.render import chunk_text, render_matrix_message
 from telegram_bot.core.matrix.wait_status import MatrixWaitStatusMixin
 from telegram_bot.core.matrix_ids import MatrixIdMap  # noqa: F401 (re-exported, #3138)
 from telegram_bot.core.claude_audience_sidecar import record_claude_turn_audience  # noqa: F401 (re-exported, #3138)
@@ -307,44 +310,6 @@ class MatrixBot(RoomFrontendBot, MatrixWaitStatusMixin):
                 reason += f"; send retrying ({signals.get('send_error') or 'network'})"
             return "error", reason, max(send_failures, 1)
         return "ok", "", 0
-
-    # -- direct formatted send (test seam, #1957) ---------------------------
-
-    def _supports_formatted(self) -> bool:
-        """Whether the transport offers a direct ``send_formatted``.
-
-        The production :class:`MatrixTransport` deliberately does not (#1957),
-        so this is ``False`` in production and replies, interims and recovery
-        texts all go through the durable outbox, which already renders
-        markdown to ``formatted_body`` at send time. A direct send would
-        bypass what the outbox guarantees: crash-safe idempotent delivery by
-        part, the encrypted-event size budget (#1956) and the quarantine of
-        parts the homeserver rejects. Only test fakes implement it; removing
-        this seam (and its three call sites) is a follow-up.
-        """
-        return callable(getattr(self._transport, "send_formatted", None))
-
-    async def _send_formatted(self, room_id: str, text: str) -> bool:
-        """Deliver rendered HTML chunks; ``False`` leaves delivery to the plain path.
-
-        Always ``False`` against the real transport (see
-        :meth:`_supports_formatted`): the "plain path" is the outbox, which
-        formats too.
-        """
-
-        transport = self._transport
-        if transport is None or not self._supports_formatted():
-            return False
-        try:
-            for chunk in chunk_text(text):
-                body, formatted = render_matrix_message(chunk)
-                await transport.send_formatted(room_id, body, formatted)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Matrix formatted send failed; falling back to plain text")
-            return False
-        return True
 
     # -- inbound attachments and voice (#1795, #2257) -----------------------
 

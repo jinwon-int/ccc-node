@@ -1,5 +1,9 @@
-"""Matrix frontend: ``/history`` and ``/resume`` (#1895 PR-B) — Telegram's
-provider rules over plain text, with the digit reply switching sessions."""
+"""Room frontends: ``/history`` and ``/resume`` (#1895 PR-B) — Telegram's
+provider rules over plain text, with the digit reply switching sessions.
+
+#3138 PR 5: this is the room bot core 「한데」 runs too, so it is driven through
+the neutral ``room_frontend_fakes.FakeRoomBot`` instead of ``MatrixBot``.
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,9 +12,8 @@ from typing import Any
 
 import pytest
 
-from telegram_bot.core.matrix.bot import MatrixBot
-from test_matrix_bot import FakeProjectChat, FakeSink, _bot, _job
-from test_matrix_bot import matrix_config as _shared  # noqa: F401 - fixture registration below
+from room_frontend_fakes import FakeProjectChat, FakeRoomBot, FakeSink, _bot, _job
+from room_frontend_fakes import room_config_fixture  # noqa: F401 - registers the room_config fixture
 
 pytestmark = pytest.mark.anyio
 
@@ -18,11 +21,6 @@ pytestmark = pytest.mark.anyio
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
-
-
-@pytest.fixture
-def matrix_config(_shared: dict[str, Any]) -> dict[str, Any]:  # noqa: F811 - re-exposed under its own name
-    return _shared
 
 
 class SessionProjectChat(FakeProjectChat):
@@ -70,12 +68,12 @@ async def _prepared(tmp_path: Path, provider: str, *, session_id: str | None = "
     return bot, chat, manager, key
 
 
-async def _turn(bot: MatrixBot, body: str) -> Any:
+async def _turn(bot: FakeRoomBot, body: str) -> Any:
     return await bot.runner.run(_job(body), sink=FakeSink(), session_id=None, room_kind="direct")
 
 
 @pytest.mark.anyio
-async def test_history_without_session_and_for_id_only_providers(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_history_without_session_and_for_id_only_providers(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, _c, _m, _k = await _prepared(tmp_path, "codex", session_id=None)
     assert (await _turn(bot, "/history")).text.startswith("📭 No active session")
     bot, _c, _m, _k = await _prepared(tmp_path / "danso", "danso")
@@ -83,7 +81,7 @@ async def test_history_without_session_and_for_id_only_providers(tmp_path: Path,
 
 
 @pytest.mark.anyio
-async def test_history_renders_claude_and_runtime_transcripts(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_history_renders_claude_and_runtime_transcripts(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, _c, _m, _k = await _prepared(tmp_path, "claude")
     text = (await _turn(bot, "/history")).text
     assert text.startswith("📜 Recent History (last 5 messages)\nProvider: claude")
@@ -95,7 +93,7 @@ async def test_history_renders_claude_and_runtime_transcripts(tmp_path: Path, ma
 
 
 @pytest.mark.anyio
-async def test_resume_lists_runtime_threads_and_digit_switches(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_resume_lists_runtime_threads_and_digit_switches(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, manager, key = await _prepared(tmp_path, "codex")
     text = (await _turn(bot, "/resume")).text
     assert "1. First thread [codex · gpt-5 · /w]" in text and "2. see preview text [codex]" in text
@@ -111,7 +109,7 @@ async def test_resume_lists_runtime_threads_and_digit_switches(tmp_path: Path, m
 
 
 @pytest.mark.anyio
-async def test_resume_menu_is_a_card_and_takes_the_card_line(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_resume_menu_is_a_card_and_takes_the_card_line(tmp_path: Path, room_config: dict[str, Any]) -> None:
     """#2676: `[Answer needed] choose one` above item 1; the card's `N. label` line switches like `N`."""
     bot, chat, manager, key = await _prepared(tmp_path, "codex")
     chat.runtime_sessions = [
@@ -129,7 +127,7 @@ async def test_resume_menu_is_a_card_and_takes_the_card_line(tmp_path: Path, mat
 
 
 @pytest.mark.anyio
-async def test_resume_asks_for_at_most_nine_sessions(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_resume_asks_for_at_most_nine_sessions(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, _manager, _key = await _prepared(tmp_path, "claude", bridge_memory_mode="off")
     seen: list[int] = []
     original = chat.list_sessions
@@ -144,7 +142,7 @@ async def test_resume_asks_for_at_most_nine_sessions(tmp_path: Path, matrix_conf
 
 
 @pytest.mark.anyio
-async def test_non_digit_reply_clears_the_pending_list_and_runs_normally(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_non_digit_reply_clears_the_pending_list_and_runs_normally(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, manager, key = await _prepared(tmp_path, "codex")
     await _turn(bot, "/resume")
     await _turn(bot, "what else?")
@@ -153,7 +151,7 @@ async def test_non_digit_reply_clears_the_pending_list_and_runs_normally(tmp_pat
 
 
 @pytest.mark.anyio
-async def test_claude_resume_is_locked_under_audience_scoped_memory_and_lists_otherwise(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_claude_resume_is_locked_under_audience_scoped_memory_and_lists_otherwise(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, _c, manager, key = await _prepared(tmp_path, "claude", bridge_memory_mode="audience-scoped")
     await manager.patch_session(key, updates={"resume_list": [["s1", "old", "claude"]]})
     assert (await _turn(bot, "/resume")).text.startswith("🔒 Claude session browsing is disabled")
@@ -168,7 +166,7 @@ async def test_claude_resume_is_locked_under_audience_scoped_memory_and_lists_ot
 
 
 @pytest.mark.anyio
-async def test_resume_for_danso_and_piri_reports_or_selects_exact_ids(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_resume_for_danso_and_piri_reports_or_selects_exact_ids(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, _c, _m, _k = await _prepared(tmp_path, "danso")
     assert (await _turn(bot, "/resume")).text == "ℹ️ Current Danso session auto-resumes: sid"
     assert (await _turn(bot, "/resume other")).text.startswith("❌ Danso can resume only")
@@ -186,10 +184,10 @@ async def test_resume_for_danso_and_piri_reports_or_selects_exact_ids(tmp_path: 
 @pytest.mark.parametrize("profile", ["owner-operator", "strict-project"])
 @pytest.mark.anyio
 async def test_family_member_cannot_list_read_or_switch_sessions(
-    tmp_path: Path, matrix_config: dict[str, Any], provider: str, profile: str
+    tmp_path: Path, room_config: dict[str, Any], provider: str, profile: str
 ) -> None:
-    from telegram_bot.core.matrix.bot import NON_OWNER_TURN_REFUSED, OWNER_ONLY_COMMAND
-    from test_matrix_bot import FAMILY_ROOM, KID
+    from telegram_bot.core.frontend.room_bot import NON_OWNER_TURN_REFUSED, OWNER_ONLY_COMMAND
+    from room_frontend_fakes import FAMILY_ROOM, KID
 
     bot, _chat, manager = _bot(tmp_path, agent_provider=provider, bash_policy="auto-approve", execution_profile=profile)
     chat = SessionProjectChat()
@@ -218,8 +216,8 @@ async def test_family_member_cannot_list_read_or_switch_sessions(
 
 
 @pytest.mark.anyio
-async def test_family_member_keeps_new_and_stop_off_owner_operator(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
-    from test_matrix_bot import FAMILY_ROOM, KID
+async def test_family_member_keeps_new_and_stop_off_owner_operator(tmp_path: Path, room_config: dict[str, Any]) -> None:
+    from room_frontend_fakes import FAMILY_ROOM, KID
 
     bot, chat, _manager = _bot(tmp_path, execution_profile="strict-project")
     for body in ("/new", "/stop"):

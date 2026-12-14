@@ -1,9 +1,11 @@
-"""Matrix-native background services (#1825, the part #1998 left open).
+"""Room frontends' background services (#1825, the part #1998 left open).
 
 Covers the rapid-crash budget, task-ledger reconciliation, the turn-stall
 probe and webhook-nudge builders, and that ``serve()`` actually launches the
 health-alert probe, the session resource guard, the skill-candidate
-collector, the stall probe, the nudge listener and the orphan reaper.
+collector, the stall probe, the nudge listener and the orphan reaper. These
+were Matrix-native services; they live in ``core.frontend.lifecycle`` and the
+room bot core now, so the tests drive the neutral ``FakeRoomBot`` (#3138 PR 5).
 """
 
 from __future__ import annotations
@@ -13,9 +15,7 @@ import json
 import os
 from pathlib import Path
 import stat
-import sys
 from types import SimpleNamespace
-import types
 from typing import Any
 
 import anyio
@@ -24,16 +24,17 @@ import pytest
 # #3138 PR 2: the bot core looks the patched names up in core.frontend.room_bot.
 from telegram_bot.core.frontend import room_bot
 from telegram_bot.core.frontend import lifecycle as frontend_lifecycle
-from telegram_bot.core.matrix import lifecycle as ml
-from telegram_bot.core.matrix.bot import MatrixBot
+from telegram_bot.core.frontend import lifecycle as ml
 from telegram_bot.core.task_ledger import INTERRUPTED, TaskLedger, default_task_ledger_path
-from test_matrix_bot import (
+from room_frontend_fakes import (
     DM_ROOM,
-    OWNER,
     FakeProjectChat,
+    FakeRoomBot,
     FakeSessionManager,
     FakeTransport,
+    OWNER,
     _settings,
+    install_room_config,
 )
 
 
@@ -43,36 +44,24 @@ def anyio_backend() -> str:
 
 
 @pytest.fixture
-def matrix_config(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Same shape as test_matrix_bot's fixture (pytest keys fixtures by attribute name)."""
+def room_config(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The owner's DM only (the shared fixture also has a family room)."""
 
     config = {
-        "homeserver": "https://matrix.example.org",
-        "account": "@bridge:example.org",
-        "device_id": "DEV",
         "owner": OWNER,
         "rooms": [DM_ROOM],
         "family_rooms": [],
         "family_users": [OWNER],
-        "not_before_ms": 0,
         "loaded_from": [],
     }
-    module = types.ModuleType("telegram_bot.core.matrix.state")
-
-    def load_config(path: Path) -> dict[str, Any]:
-        config["loaded_from"].append(Path(path))
-        return dict(config)
-
-    module.load_config = load_config  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "telegram_bot.core.matrix.state", module)
-    return config
+    return install_room_config(monkeypatch, config)
 
 
-def _bot(tmp_path: Path, **overrides: Any) -> tuple[MatrixBot, FakeProjectChat]:
+def _bot(tmp_path: Path, **overrides: Any) -> tuple[FakeRoomBot, FakeProjectChat]:
     settings = _settings(tmp_path, **overrides)
     chat = FakeProjectChat()
     manager = FakeSessionManager(provider=settings.agent_provider)
-    bot = MatrixBot(settings, project_chat=chat, session_manager=manager)
+    bot = FakeRoomBot(settings, project_chat=chat, session_manager=manager)
     return bot, chat
 
 
@@ -251,7 +240,7 @@ def test_crash_loop_alert_is_numbers_and_class_names_only() -> None:
 
 @pytest.mark.anyio
 async def test_crash_backoff_sleeps_and_spools_one_alert(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     spool = tmp_path / "spool"
     bot, _chat = _bot(tmp_path, push_enabled=True, push_spool_dir=spool)
@@ -271,7 +260,7 @@ async def test_crash_backoff_sleeps_and_spools_one_alert(
 
 @pytest.mark.anyio
 async def test_crash_backoff_does_not_spool_without_the_push_opt_in(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     spool = tmp_path / "spool"
     bot, _chat = _bot(tmp_path, push_enabled=False, push_spool_dir=spool)
@@ -281,7 +270,7 @@ async def test_crash_backoff_does_not_spool_without_the_push_opt_in(
 
 
 def test_run_marks_an_orderly_serve_clean_and_a_crash_unclean(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, _chat = _bot(tmp_path)
     bot._transport_factory = lambda config, runner: FakeTransport(config, runner)
@@ -299,7 +288,7 @@ def test_run_marks_an_orderly_serve_clean_and_a_crash_unclean(
 
 
 def test_run_counts_a_start_up_check_failure_as_unclean(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import telegram_bot.core.bot_shared as bot_shared
 
@@ -471,7 +460,7 @@ def test_crash_loop_recovered_alert_is_numbers_and_class_names_only(tmp_path: Pa
 
 @pytest.mark.anyio
 async def test_crash_backoff_spools_a_recovery_the_previous_run_earned(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     spool = tmp_path / "spool"
     bot, _chat = _bot(tmp_path, push_enabled=True, push_spool_dir=spool)
@@ -486,7 +475,7 @@ async def test_crash_backoff_spools_a_recovery_the_previous_run_earned(
 
 @pytest.mark.anyio
 async def test_stable_watch_spools_the_recovery_once_and_only_with_push(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     slept: list[float] = []
 
@@ -521,7 +510,7 @@ def _fast_budget(data: Path, **kwargs: Any) -> ml.CrashBudget:
 
 
 def test_run_announces_the_recovery_once_serving_outlives_the_window(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     spool = tmp_path / "spool"
     data = tmp_path / "data"
@@ -551,7 +540,7 @@ def test_run_announces_the_recovery_once_serving_outlives_the_window(
 
 
 def test_run_cancels_the_stable_watch_when_serving_ends_early(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import time
 
@@ -702,7 +691,7 @@ def _record_loop(calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]], name:
     return loop
 
 
-async def _serve_briefly(bot: MatrixBot) -> FakeTransport:
+async def _serve_briefly(bot: FakeRoomBot) -> FakeTransport:
     holder: dict[str, FakeTransport] = {}
 
     async def script(transport: FakeTransport) -> None:
@@ -717,7 +706,7 @@ async def _serve_briefly(bot: MatrixBot) -> FakeTransport:
 
 @pytest.mark.anyio
 async def test_serve_launches_health_alerts_and_skips_opt_in_legs_by_default(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
     monkeypatch.setattr(room_bot, "run_health_alerts_probe", _record_loop(calls, "health"))
@@ -735,7 +724,7 @@ async def test_serve_launches_health_alerts_and_skips_opt_in_legs_by_default(
 
 @pytest.mark.anyio
 async def test_serve_launches_the_guard_and_collector_when_configured(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
     monkeypatch.setattr(room_bot, "run_health_alerts_probe", _record_loop(calls, "health"))
@@ -757,7 +746,7 @@ async def test_serve_launches_the_guard_and_collector_when_configured(
 
 @pytest.mark.anyio
 async def test_serve_runs_the_stall_probe_when_enabled(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ran: list[bool] = []
 
@@ -774,7 +763,7 @@ async def test_serve_runs_the_stall_probe_when_enabled(
 
 @pytest.mark.anyio
 async def test_serve_starts_and_closes_the_nudge_listener(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     events: list[str] = []
 
@@ -794,7 +783,7 @@ async def test_serve_starts_and_closes_the_nudge_listener(
 
 @pytest.mark.anyio
 async def test_serve_closes_the_nudge_listener_when_the_transport_dies(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     events: list[str] = []
 
@@ -816,7 +805,7 @@ async def test_serve_closes_the_nudge_listener_when_the_transport_dies(
 
 @pytest.mark.anyio
 async def test_a_failing_leg_builder_never_leaves_the_nudge_listener_open(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     events: list[str] = []
 
@@ -842,7 +831,7 @@ async def test_a_failing_leg_builder_never_leaves_the_nudge_listener_open(
 
 @pytest.mark.anyio
 async def test_orphan_reaper_is_off_under_tests_and_runs_when_enabled(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sweeps: list[str] = []
 
@@ -854,8 +843,8 @@ async def test_orphan_reaper_is_off_under_tests_and_runs_when_enabled(
         sweeps.append("periodic")
         await asyncio.Event().wait()  # like the real reaper: only cancellation stops it
 
-    monkeypatch.setattr(MatrixBot, "_orphan_sweep", staticmethod(sweep))
-    monkeypatch.setattr(MatrixBot, "_periodic_reaper", staticmethod(periodic))
+    monkeypatch.setattr(FakeRoomBot, "_orphan_sweep", staticmethod(sweep))
+    monkeypatch.setattr(FakeRoomBot, "_periodic_reaper", staticmethod(periodic))
 
     bot, _chat = _bot(tmp_path)
     await _serve_briefly(bot)
@@ -869,7 +858,7 @@ async def test_orphan_reaper_is_off_under_tests_and_runs_when_enabled(
 
 @pytest.mark.anyio
 async def test_serve_reconciles_the_ledger_before_serving(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, _chat = _bot(tmp_path)
     ledger = TaskLedger(default_task_ledger_path(tmp_path / "data"))
@@ -887,7 +876,7 @@ async def test_serve_reconciles_the_ledger_before_serving(
 
 @pytest.mark.anyio
 async def test_a_failing_startup_sweep_never_blocks_serving(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def boom(settings: Any) -> int:
         raise OSError("disk")
@@ -902,8 +891,8 @@ async def test_a_failing_startup_sweep_never_blocks_serving(
     async def periodic() -> None:
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(MatrixBot, "_orphan_sweep", staticmethod(sweep))
-    monkeypatch.setattr(MatrixBot, "_periodic_reaper", staticmethod(periodic))
+    monkeypatch.setattr(FakeRoomBot, "_orphan_sweep", staticmethod(sweep))
+    monkeypatch.setattr(FakeRoomBot, "_periodic_reaper", staticmethod(periodic))
     bot, _chat = _bot(tmp_path)
     transport = await _serve_briefly(bot)
     assert transport.events == ["open", "run", "close"]
@@ -919,7 +908,7 @@ class _PolicyTransport(FakeTransport):
 
 @pytest.mark.anyio
 async def test_serve_returns_when_the_transport_ends_with_the_spool_notifier_on(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     """The notifier polls forever without watching ``stop``; it must be cancelled, not awaited."""
 
@@ -935,7 +924,7 @@ async def test_serve_returns_when_the_transport_ends_with_the_spool_notifier_on(
 
 # --- #2207: relay-mode spool drains before/without the transport ---------------
 
-def _relay_bot(tmp_path: Path, url: str, **over: Any) -> tuple[MatrixBot, Path]:
+def _relay_bot(tmp_path: Path, url: str, **over: Any) -> tuple[FakeRoomBot, Path]:
     secret = tmp_path / "relay.secret"
     secret.write_text("s3cret\n", encoding="utf-8")
     secret.chmod(0o600)
@@ -968,7 +957,7 @@ class _OpenFailsTransport(FakeTransport):
 
 @pytest.mark.anyio
 async def test_serve_drains_the_spool_to_the_relay_when_the_transport_cannot_open(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     """DNS-down shape (#2207): the homeserver lookup fails before the notifier
     used to start, so spooled alerts stayed on the node. In relay mode the
@@ -991,7 +980,7 @@ async def test_serve_drains_the_spool_to_the_relay_when_the_transport_cannot_ope
 
 @pytest.mark.anyio
 async def test_serve_open_failure_without_relay_does_not_wait(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     spool = tmp_path / "spool"
     bot, _chat = _bot(tmp_path, push_enabled=True, push_spool_dir=spool, push_fleet_relay_exit_drain_seconds=5.0)
@@ -1005,7 +994,7 @@ async def test_serve_open_failure_without_relay_does_not_wait(
 
 @pytest.mark.anyio
 async def test_serve_relay_notifier_is_not_registered_twice(
-    tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from test_fleet_alert_relay import _Server
 
@@ -1032,7 +1021,7 @@ async def test_serve_relay_notifier_is_not_registered_twice(
 
 @pytest.mark.anyio
 async def test_serve_relay_mode_delivers_direct_events_to_the_owner_room_once_open(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     """#2227: the early relay notifier gets the opened transport, so a listed
     event (important mail) lands in the agent's own room while operational
@@ -1073,7 +1062,7 @@ async def test_serve_relay_mode_delivers_direct_events_to_the_owner_room_once_op
 
 @pytest.mark.anyio
 async def test_serve_open_failure_exit_drain_does_not_wait_on_direct_events(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     """A direct record needs the session that failed: the exit drain returns
     once the relay-bound records are out instead of burning its window."""

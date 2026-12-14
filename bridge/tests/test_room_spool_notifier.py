@@ -1,4 +1,10 @@
-"""MatrixSpoolNotifier — channel-neutral push spool consumed by the matrix frontend."""
+"""MatrixSpoolNotifier — channel-neutral push spool consumed by the room frontends.
+
+The notifier lives in ``core.frontend.spool_notifier`` (#3138 PR 1) and the room
+bot core starts it for Matrix and 「한데」 alike, so these tests import it from
+there; the ``_transport`` fake offers only what it uses (``enqueue_notice`` and
+the ``policy.rooms`` map), no Matrix transport (#3138 PR 5).
+"""
 
 import asyncio
 import json
@@ -8,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from telegram_bot.core.matrix.bot import MatrixSpoolNotifier
+from telegram_bot.core.frontend.spool_notifier import MatrixSpoolNotifier
 from telegram_bot.core.push_notifier import PushNotifier
 
 
@@ -60,7 +66,7 @@ async def test_drain_delivers_formatted_record_and_archives(tmp_path: Path) -> N
     settings = _settings(tmp_path)
     t, enqueued = _transport({DIRECT: "direct"})
     notifier = MatrixSpoolNotifier(settings, t)
-    data = {"event": "SelfUpdate", "node": "jingun", "text": "업데이트 완료", "dedup": "SelfUpdate:x", "ts": "T"}
+    data = {"event": "SelfUpdate", "node": "node-a", "text": "업데이트 완료", "dedup": "SelfUpdate:x", "ts": "T"}
     (tmp_path / "spool" / "sent").mkdir(parents=True, exist_ok=True)
     _record(tmp_path, "a.json", data)
     await notifier._drain(DIRECT, Path(settings.push_spool_dir) / "sent")
@@ -465,7 +471,7 @@ def test_direct_events_parse_and_only_apply_in_relay_mode(tmp_path: Path) -> Non
 
 
 def test_direct_events_default_matches_the_config_default() -> None:
-    from telegram_bot.core.matrix import bot as bot_module
+    from telegram_bot.core.frontend import spool_notifier as bot_module
     from telegram_bot.utils.config import Settings
 
     field = Settings.model_fields["push_fleet_relay_direct_events"]
@@ -681,7 +687,7 @@ async def test_named_room_record_waits_for_the_transport_and_is_not_relay_pendin
 
 
 def test_record_room_shape() -> None:
-    from telegram_bot.core.matrix.bot import _record_room
+    from telegram_bot.core.frontend.spool_notifier import _record_room
 
     assert _record_room({"room": " nclex-news "}) == "nclex-news"
     for bad in (None, 3, "", "  ", "a b", "x" * 256):

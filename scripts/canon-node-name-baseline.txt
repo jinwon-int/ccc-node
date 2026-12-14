@@ -29,7 +29,6 @@
 1 bridge/tests/test_external_wait_monitor.py
 1 bridge/tests/test_family_mcp.py
 2 bridge/tests/test_health.py
-1 bridge/tests/test_matrix_spool_notifier.py
 10 bridge/tests/test_matrix_state.py
 1 bridge/tests/test_matrix_transport.py
 1 bridge/tests/test_pending_v1_journal.py

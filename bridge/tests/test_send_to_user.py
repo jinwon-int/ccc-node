@@ -22,7 +22,7 @@ from telegram_bot.core.hande import steward
 from telegram_bot.core.hande.bot import HandeBot
 from telegram_bot.core.hande.transport import HandeTransport, _ActiveTurn, _Client, _HandeSink
 from test_hande_transport import FakeBot, FakeRunner, _config, _connected, _serve, _stop
-from test_matrix_bot import FakeProjectChat, FakeSessionManager
+from room_frontend_fakes import FakeProjectChat, FakeSessionManager
 
 pytestmark = pytest.mark.anyio
 
@@ -463,9 +463,7 @@ def test_max_bytes_follows_the_transport(tmp_path: Path) -> None:
     assert bot._send_to_user_max_bytes() == 8192  # never above one interim frame
 
 
-async def test_send_goes_to_the_turn_being_served(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_send_goes_to_the_turn_being_served(tmp_path: Path) -> None:
     bot = _bot(tmp_path)
     assert await bot._send_to_user("hello") == {"ok": False, "error": "no_active_turn"}
 
@@ -486,7 +484,7 @@ async def test_send_goes_to_the_turn_being_served(
     }
     assert reporting.sent == [BODY]
 
-    # A sink without its own method takes the interim path of the turn's room.
+    # A sink without its own method takes the turn's interim path.
     class PlainSink:
         def __init__(self) -> None:
             self.interims: list[str] = []
@@ -494,18 +492,10 @@ async def test_send_goes_to_the_turn_being_served(
         async def interim(self, text: str) -> None:
             self.interims.append(text)
 
-    rooms: list[str] = []
-
-    async def no_formatted(room_id: str, text: str) -> bool:
-        rooms.append(room_id)
-        return False
-
-    monkeypatch.setattr(bot, "_send_formatted", no_formatted)
     plain = PlainSink()
     bot._active_sink = plain
-    bot._active_room_id = "agent"
     assert await bot._send_to_user("가나다") == {"ok": True, "bytes": 9, "confirmed": False}
-    assert plain.interims == ["가나다"] and rooms == ["agent"]
+    assert plain.interims == ["가나다"]
 
 
 class _TurnSink:

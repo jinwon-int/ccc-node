@@ -16,7 +16,6 @@ from telegram_bot.core.hande import bot as hande_bot
 from telegram_bot.core.hande.bot import HandeBot
 from telegram_bot.core.hande.state import HandeConfigError, load_config, validate_config
 from telegram_bot.core.frontend.room_bot import RoomFrontendBot
-from telegram_bot.core.matrix.bot import MatrixBot
 from telegram_bot.utils.channel_environment import CHANNEL_SELECTION_KEYS, without_channel_selection
 
 
@@ -123,8 +122,10 @@ def test_load_config_requires_a_private_file(tmp_path: Path) -> None:
 def test_hande_bot_is_a_room_frontend_bot_with_hande_config(tmp_path: Path) -> None:
     _write(tmp_path, _config())
     bot = HandeBot(_settings(tmp_path), project_chat=object(), session_manager=object())
-    # #3138 PR 2: the room bot core, no longer the Matrix frontend class.
-    assert isinstance(bot, RoomFrontendBot) and not isinstance(bot, MatrixBot)
+    # #3138 PR 2: the room bot core, no longer the Matrix frontend class (checked
+    # by name: this suite must not need core.matrix, #3138 PR 5).
+    assert isinstance(bot, RoomFrontendBot)
+    assert "MatrixBot" not in {cls.__name__ for cls in type(bot).__mro__}
     assert bot.config_path() == tmp_path / "hande.json"
     config = bot.load_config()
     assert config["account"] == "@bridgenode:hande"
