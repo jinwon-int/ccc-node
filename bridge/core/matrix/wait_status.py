@@ -45,6 +45,13 @@ queued), every terminal transition in ``ExternalWaitMonitor``
 Fail-open everywhere and body-free logs (route ids and action kinds only).
 Syncs are serialized per bot so the monitor and a closing turn cannot both
 post a first message for the same route.
+
+#3138 PR 3: the channel-neutral half (status store, monitor hook, per-bot lock
+and the fail-open entry point ``_sync_external_wait_status``) moved unchanged to
+:class:`telegram_bot.core.frontend.wait_status.RoomWaitStatusMixin`, which the
+「한데」 frontend uses too; ``MatrixWaitStatusMixin`` subclasses it and keeps the
+Matrix operations. ``MatrixBot`` lists this mixin after the bot core, so the
+attribute resolution is the one it had while the bot core inherited it.
 """
 
 from __future__ import annotations
@@ -53,10 +60,10 @@ import asyncio
 import logging
 import secrets
 import time
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Mapping, Optional, Tuple
+from pathlib import Path  # noqa: F401 (re-exported, #3138)
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Mapping, Optional, Tuple  # noqa: F401 (re-exported, #3138)
 
-from telegram_bot.core.external_wait_status import (
+from telegram_bot.core.external_wait_status import (  # noqa: F401 (re-exported, #3138)
     MAX_RECONCILE_ROUTES,
     ExternalWaitStatusStore,
     default_status_store_path,
@@ -68,9 +75,13 @@ from telegram_bot.core.external_wait_status import (
     status_enabled,
     text_hash_of,
 )
+from telegram_bot.core.frontend.wait_status import (  # noqa: F401 (StatusSyncer re-exported, #3138)
+    RoomWaitStatusMixin,
+    StatusSyncer,
+)
 
 if TYPE_CHECKING:
-    from telegram_bot.core.external_wait import ExternalWaitRegistry
+    from telegram_bot.core.external_wait import ExternalWaitRegistry  # noqa: F401 (re-exported, #3138)
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +103,6 @@ MOVE_MIN_INTERVAL_S = 10.0
 #: rather than posting messages it could never edit or remove.
 _REQUIRED_TRANSPORT = ("enqueue_notice", "notice_event", "edit_notice", "redact_notice")
 
-StatusSyncer = Callable[[int, int], Awaitable[None]]
-
 
 def _capable(transport: Any) -> bool:
     return transport is not None and all(
@@ -109,65 +118,14 @@ def _posted_epoch(stored: Mapping[str, Any]) -> float:
         return 0.0
 
 
-class MatrixWaitStatusMixin:
+class MatrixWaitStatusMixin(RoomWaitStatusMixin):
     """External-wait status for ``MatrixBot`` (route = ``MatrixIdMap`` ints).
 
-    The host provides ``_transport``, ``_data_dir()``, ``room_for_chat()``,
-    ``_external_wait_registry()`` and ``_control_identity()``.
+    The Matrix operations behind :class:`RoomWaitStatusMixin`'s channel hooks;
+    the host provides what that base names.
     """
 
-    _transport: Any
-    _wait_status_lock_obj: Optional[asyncio.Lock] = None
-
-    if TYPE_CHECKING:
-
-        def _data_dir(self) -> Path: ...
-
-        def room_for_chat(self, chat_id: int) -> str | None: ...
-
-        def _external_wait_registry(self) -> ExternalWaitRegistry: ...
-
-        def _control_identity(self, job: Mapping[str, Any]) -> tuple[int, int]: ...
-
-    # -- wiring helpers ----------------------------------------------------------
-    def _external_wait_status_store(self) -> ExternalWaitStatusStore:
-        return ExternalWaitStatusStore(default_status_store_path(self._data_dir() / "external-wait"))
-
-    def _external_wait_status_syncer(self) -> Optional[StatusSyncer]:
-        """The monitor hook, or None when the projection is off."""
-        if not status_enabled():
-            return None
-        return self._sync_external_wait_status
-
-    def _wait_status_lock(self) -> asyncio.Lock:
-        lock = self._wait_status_lock_obj
-        if lock is None:
-            lock = self._wait_status_lock_obj = asyncio.Lock()
-        return lock
-
-    # -- the one entry point -----------------------------------------------------
     # ccc-side-effect: matrix.external_wait_status
-    async def _sync_external_wait_status(
-        self, user_id: int, chat_id: int, *, allow_move: bool = True
-    ) -> None:
-        """Bring the route's status message in line with the registry (fail-open).
-
-        ``allow_move=False`` (the ``delivered`` hook) adopts ids and edits but
-        never reposts: see the module notes on the echo race (#2288).
-        """
-        if not status_enabled():
-            return
-        try:
-            async with self._wait_status_lock():
-                await self._wait_status_sync_route(int(user_id), int(chat_id), allow_move=allow_move)
-        except Exception as exc:
-            logger.debug(
-                "Matrix external-wait status sync failed: route=%s:%s error=%s",
-                user_id,
-                chat_id,
-                type(exc).__name__,
-            )
-
     async def _wait_status_sync_route(self, user_id: int, chat_id: int, *, allow_move: bool = True) -> None:
         transport = self._transport
         if not _capable(transport):

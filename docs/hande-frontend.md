@@ -18,6 +18,9 @@ that responder**: `core/hande/transport.py` listens on the socket, and
 snapshot and audit ledger, session continuity, continuation, waits, Danso recovery,
 health. Nothing changes on the bot side: it connects to a socket path and speaks the
 port it already speaks (`--responder-unix` / `NATIVE_MLS_BOT_RESPONDER_UNIX`).
+Neither `core/hande/` nor the shared `core/frontend/` imports `core/matrix/` (#3138);
+the architecture contract rule `room-frontend-core-does-not-import-matrix` and
+`bridge/tests/test_room_frontend_matrix_boundary.py` keep it that way.
 
 ```
 native-mls-bot (steward)  ──unix socket, FLEET-WORKER frames──▶  ccc-node bridge (CCC_CHANNEL=hande)

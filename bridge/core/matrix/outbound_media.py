@@ -10,6 +10,10 @@ never sees the plaintext.
 Failures are an :class:`OutboundMediaError` with a short reason code, or a
 ``ConnectionError`` for a retryable transport problem; none of them is a
 ``SafetyStop``. Nothing here logs file names, URLs or keys.
+
+#3138 PR 3: :class:`OutboundMediaError` and :func:`read_deliverable`, which the
+「한데」 frontend shares, moved unchanged to
+:mod:`telegram_bot.core.frontend.outbound_media`; this module re-exports them.
 """
 
 from __future__ import annotations
@@ -18,21 +22,18 @@ import base64
 import hashlib
 import mimetypes
 import os
-import stat
+import stat  # noqa: F401 (re-exported, #3138)
 from pathlib import Path
 from typing import Any, Mapping
+
+from telegram_bot.core.frontend.outbound_media import (  # noqa: F401 (re-exported, #3138)
+    OutboundMediaError,
+    read_deliverable,
+)
 
 UPLOAD_TIMEOUT_S = 300
 _RETRYABLE = frozenset({408, 425, 429, 500, 502, 503, 504})
 IMAGE_MIMETYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
-
-
-class OutboundMediaError(RuntimeError):
-    """A body-free, non-retryable reason a file could not be sent."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
 
 
 def _b64(raw: bytes, *, urlsafe: bool = False) -> str:
@@ -135,54 +136,6 @@ async def upload(http: Any, homeserver: str, ciphertext: bytes) -> str:
     if not isinstance(uri, str) or not uri.startswith("mxc://") or len(uri) > 255:
         raise OutboundMediaError("upload-invalid-response")
     return uri
-
-
-def read_deliverable(path: Path, *, max_bytes: int, root: Path | None = None) -> bytes:
-    """Read a regular file once, bounded, re-checking what was queued.
-
-    The path was resolved and scope-checked when the file was queued; the row
-    may wait (a muted room keeps it), so the check is repeated here: the path
-    must still resolve to itself (no symlink swapped in), stay inside
-    ``root``, and the final component is opened with ``O_NOFOLLOW``.
-    """
-    from telegram_bot.core.paths import is_within_project_root
-
-    try:
-        if path.resolve() != path:
-            raise OutboundMediaError("path-changed")
-        if root is not None and not is_within_project_root(path, root):
-            raise OutboundMediaError("outside-root")
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
-    except OutboundMediaError:
-        raise
-    except FileNotFoundError:
-        raise OutboundMediaError("missing") from None
-    except OSError:
-        raise OutboundMediaError("unreadable") from None
-    try:
-        info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode):
-            raise OutboundMediaError("missing")
-        if info.st_size > max_bytes:
-            raise OutboundMediaError("too-large")
-        chunks = []
-        remaining = max_bytes + 1
-        while remaining > 0:
-            chunk = os.read(descriptor, min(remaining, 1 << 20))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
-    except OutboundMediaError:
-        raise
-    except OSError:
-        raise OutboundMediaError("unreadable") from None
-    finally:
-        os.close(descriptor)
-    data = b"".join(chunks)
-    if len(data) > max_bytes:
-        raise OutboundMediaError("too-large")
-    return data
 
 
 __all__ = [

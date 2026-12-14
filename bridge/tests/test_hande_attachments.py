@@ -22,8 +22,9 @@ from telegram_bot.core.hande.attachments import (
 )
 from telegram_bot.core.hande.bot import HandeBot
 from telegram_bot.core.hande.state import HandeConfigError, validate_config
-from telegram_bot.core.matrix.bot import ATTACHMENT_FAILED, ATTACHMENT_FAILED_DEFAULT
-from telegram_bot.core.matrix.media import AttachmentError
+# #3138 PR 3: the same objects, imported where 「한데」 gets them (not core.matrix).
+from telegram_bot.core.frontend.media_staging import AttachmentError
+from telegram_bot.core.frontend.room_bot import ATTACHMENT_FAILED, ATTACHMENT_FAILED_DEFAULT
 
 PNG = b"\x89PNG\r\n\x1a\n fake image bytes"
 

@@ -10,16 +10,23 @@ budget and the background loops live here; the transport is injected
 
 The body moved here unchanged from ``core/matrix/bot.py`` (it was the
 ``MatrixBot`` body), together with the module-level helpers and constants it
-needs; that module keeps ``MatrixBot`` as a thin subclass and re-exports every
-name defined here, so existing import paths keep working. The Matrix-specific
-parts still in this body move out in later #3138 PRs. A test that patches a
+needs; that module keeps ``MatrixBot`` as a subclass and re-exports every name
+defined here, so existing import paths keep working. A test that patches a
 module-level name the bot core looks up at call time (``health_reporter``,
 ``STATUS_MIN_INTERVAL_S``, ...) patches this module.
 
+#3138 PR 3: what only Matrix used moved down into ``MatrixBot`` (its config and
+transport, the sync-loop health verdict, the formatted-send test seam,
+attachment staging and voice, outbox file delivery, the wait-status
+operations), and the shared helpers this core needs live in ``core.frontend``.
+Each frontend provides its config and transport (``config_path``,
+``load_config``, ``validate_runtime_paths``, ``_build_transport``); the other
+hooks have neutral defaults here. This module and everything it imports never
+import ``core.matrix`` (pinned by a test and the architecture contract), so the
+「한데」 frontend runs without it.
+
 Transport contract shapes (``TurnSink``/``TurnRunner``/``TurnResult``) come
-from the channel-neutral ``telegram_bot.contracts.transport``; the Matrix
-transport itself (``core.matrix.transport``) is only imported lazily, so this
-module and its tests do not depend on ``nio`` being installed.
+from the channel-neutral ``telegram_bot.contracts.transport``.
 """
 
 from __future__ import annotations
@@ -85,9 +92,8 @@ from telegram_bot.core.lifecycle_loops import (
     run_session_resource_guard,
     run_skill_candidate_collector,
 )
-from telegram_bot.core.matrix import lifecycle as matrix_lifecycle
-from telegram_bot.core.matrix.render import chunk_text, render_matrix_message
-from telegram_bot.core.matrix.wait_status import MatrixWaitStatusMixin
+from telegram_bot.core.frontend import lifecycle as frontend_lifecycle
+from telegram_bot.core.frontend.wait_status import RoomWaitStatusMixin
 from telegram_bot.core.matrix_ids import MatrixIdMap
 from telegram_bot.core.claude_audience_sidecar import record_claude_turn_audience
 from telegram_bot.core.memory_audience import resolve_memory_audience
@@ -169,13 +175,6 @@ FILES_DIRECT_ONLY = "📎 답변에 파일 {count}개가 있지만, 파일은 �
 FILES_SKIPPED = "📎 파일 {count}개는 보내지 않았습니다(프로젝트 폴더 밖이거나 한 번에 보낼 수 있는 {limit}개 초과).".replace("{limit}", str(MAX_FILES_PER_TURN))
 STATUS_MIN_INTERVAL_S = 5.0  # match Telegram CCC_HEARTBEAT_* defaults (15 -> 10 owner 2026-10-09, 10 -> 5 owner 2026-10-11)
 _HEALTH_INTERVAL_S = 10.0  # match bot_lifecycle._WORKLOAD_INTERVAL
-# #1820: a /sync long-poll returns within ~25s (40s HTTP ceiling), so a commit
-# older than this means the receive leg is stuck; the same budget covers the
-# first sync after start. An outbox head undelivered this long is stuck too.
-_SYNC_STALE_S = 90.0
-_SYNC_STARTUP_GRACE_S = 90.0
-_OUTBOX_STUCK_S = 120.0
-_DELIVERY_REJECTIONS_DEGRADED = 3
 _AGENT_ERROR_LABEL_MAX = 160
 # Turn outcomes that are not agent failures (drain, input validation, a turn
 # folded into another, a paused Danso task, an expired recovery choice).
@@ -356,7 +355,7 @@ class _NoticeApp:
         self.bot = _NoticeBotPort(bot)
 
 
-class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMixin):
+class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, RoomWaitStatusMixin):
     """Room frontend bot core (Hande, Matrix): ``TurnRunner`` over ``ProjectChatHandler``."""
 
     # True only while serve() owns the bound health reporter (#1820): per-turn
@@ -423,20 +422,14 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
     # -- configuration -------------------------------------------------------
 
     def config_path(self) -> Path:
-        raw = getattr(self._settings, "matrix_config_path", None)
-        if not raw:
-            raise MatrixConfigError(
-                "Settings.matrix_config_path is not set: the Matrix frontend needs the "
-                "private (0600) config file produced by the transport's login step"
-            )
-        return Path(str(raw)).expanduser()
+        """The frontend's private (0600) config file; each room frontend names its own."""
+
+        raise NotImplementedError(f"{type(self).__name__} does not name its config file")
 
     def load_config(self) -> Mapping[str, Any]:
-        if self._config is None:
-            from telegram_bot.core.matrix.state import load_config
+        """The frontend's validated config, cached in ``_config``; each room frontend loads its own."""
 
-            self._config = load_config(self.config_path())
-        return self._config
+        raise NotImplementedError(f"{type(self).__name__} does not load a config")
 
     def _data_dir(self) -> Path:
         raw = getattr(self._settings, "bot_data_dir", None)
@@ -456,14 +449,9 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
         return self._direct_rooms
 
     def validate_runtime_paths(self) -> None:
-        """Fail fast on missing config or corrupt persisted maps (no writes)."""
+        """Fail fast on a missing config or corrupt persisted maps (no writes); per frontend."""
 
-        path = self.config_path()
-        if not path.is_file():
-            raise MatrixConfigError(f"Matrix config file not found: {path}")
-        self._data_dir()
-        self.ids
-        self._direct_room_map()
+        raise NotImplementedError(f"{type(self).__name__} does not validate its runtime paths")
 
     def allowed_user_ints(self) -> list[int]:
         """Ints for owner + family users, for extending the bridge allowlist."""
@@ -493,12 +481,18 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
         return MatrixTurnRunner(self)
 
     def _build_transport(self, config: Mapping[str, Any]) -> Any:
-        runner = self.runner
-        if self._transport_factory is not None:
-            return self._transport_factory(config, runner)
-        from telegram_bot.core.matrix.transport import MatrixTransport
+        """The frontend's transport over :attr:`runner` (or ``_transport_factory``'s); per frontend."""
 
-        return MatrixTransport(dict(config), runner)
+        raise NotImplementedError(f"{type(self).__name__} does not build a transport")
+
+    def _initialize_requested(self) -> bool:
+        """Whether this start only initialises the transport and exits (see :meth:`serve`).
+
+        ``False`` here: only the Matrix frontend has a first-run device
+        initialisation (``CCC_MATRIX_INITIALIZE``, ``MatrixBot``).
+        """
+
+        return False
 
     async def serve(self) -> None:
         """Open the transport and serve until it returns; always closes it."""
@@ -511,7 +505,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
         if callable(set_refresher):
             # #2605: a finished background task refreshes the route's status line.
             set_refresher(self._sync_external_wait_status)
-        initialize = bool(getattr(self._settings, "matrix_initialize", False))
+        initialize = self._initialize_requested()
         # #2207: in relay mode the spool notifier needs no Matrix session, so it
         # starts now — before the homeserver is even resolved. When DNS is down
         # the transport open below raises and the process exits; the drain window
@@ -823,41 +817,13 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
         return int(count), float(oldest), int(waiting()) if callable(waiting) else 0
 
     def _transport_verdict(self) -> tuple[str, str, int]:
-        """``("ok"|"wait"|"error", reason, consecutive failures)`` from real transport signals (#1820).
+        """``("ok"|"wait"|"error", reason, consecutive failures)`` for ``health.json`` (#1820).
 
-        A transport without ``health_signals`` gets no verdict ("wait"): the
-        old blind tick reported the sync leg healthy while it was retrying.
+        No verdict ("wait") here: each frontend judges its own transport's
+        signals (``MatrixBot`` the sync loop and outbox, ``HandeBot`` the socket).
         """
 
-        signals_fn = getattr(self._transport, "health_signals", None)
-        if not callable(signals_fn):
-            return "wait", "", 0
-        signals = signals_fn(time.time())
-        receive_failures = int(signals.get("receive_failures") or 0)
-        if receive_failures:
-            error = signals.get("receive_error") or "network"
-            return "error", f"matrix sync retrying ({error})", receive_failures
-        sync_age = signals.get("sync_age_s")
-        if sync_age is None:
-            if time.monotonic() - self._health_started <= _SYNC_STARTUP_GRACE_S:
-                return "wait", "", 0
-            return "error", "matrix sync not completed since start", 1
-        if sync_age > _SYNC_STALE_S:
-            return "error", f"matrix sync stale for {int(sync_age)}s", 1
-        # #1965 contract: parts the homeserver refused with a 4xx are
-        # quarantined (skipped) and counted until a part is sent again, so a
-        # systematic 4xx that silently drops every reply never shows green.
-        streak = int(getattr(self._transport, "delivery_rejections_streak", 0) or 0)
-        if streak >= _DELIVERY_REJECTIONS_DEGRADED:
-            return "error", "outbox-rejections", streak
-        head_age = signals.get("outbox_head_age_s")
-        if head_age is not None and head_age > _OUTBOX_STUCK_S:
-            send_failures = int(signals.get("send_failures") or 0)
-            reason = f"matrix outbox stuck for {int(head_age)}s ({int(signals.get('outbox_pending') or 0)} pending)"
-            if send_failures:
-                reason += f"; send retrying ({signals.get('send_error') or 'network'})"
-            return "error", reason, max(send_failures, 1)
-        return "ok", "", 0
+        return "wait", "", 0
 
     def _record_transport_health(self) -> None:
         try:
@@ -966,6 +932,9 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
 
         from telegram_bot.core.bot_shared import enforce_access_control
 
+        # Both stay for every room frontend (#3138): the filter withholds the
+        # messages of any HTTP-client records in the process (#1959), and the
+        # umask keeps every state file the process creates private.
         _install_transport_log_filter()
         # The transport refuses a crypto store with group/other-readable files
         # (unsafe-crypto-store); nio creates its SQLite store with the process
@@ -1019,14 +988,14 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
 
         asyncio.run(_main())
 
-    def _crash_budget(self) -> "matrix_lifecycle.CrashBudget | None":
+    def _crash_budget(self) -> "frontend_lifecycle.CrashBudget | None":
         try:
-            return matrix_lifecycle.CrashBudget(self._data_dir() / matrix_lifecycle.CRASH_BUDGET_FILENAME)
+            return frontend_lifecycle.CrashBudget(self._data_dir() / frontend_lifecycle.CRASH_BUDGET_FILENAME)
         except Exception as error:
             logger.warning("Matrix crash budget unavailable: %s", type(error).__name__)
             return None
 
-    async def _crash_backoff(self, decision: "matrix_lifecycle.CrashDecision | None") -> None:
+    async def _crash_backoff(self, decision: "frontend_lifecycle.CrashDecision | None") -> None:
         """Delay this start after a streak of rapid unclean exits (Matrix rapid-crash guard).
 
         systemd restarts the unit every ``RestartSec`` forever; this is the
@@ -1042,7 +1011,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
         if decision is None:
             return
         if decision.recovered is not None:
-            self._spool_crash_alert(matrix_lifecycle.crash_loop_recovered_alert(decision.recovered))
+            self._spool_crash_alert(frontend_lifecycle.crash_loop_recovered_alert(decision.recovered))
         if decision.streak:
             logger.warning(
                 "Matrix frontend: %d rapid unclean exit(s) in a row (last: %s); delaying start %ds",
@@ -1051,11 +1020,11 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
                 int(decision.delay_seconds),
             )
         if decision.alert:
-            self._spool_crash_alert(matrix_lifecycle.crash_loop_alert(decision))
+            self._spool_crash_alert(frontend_lifecycle.crash_loop_alert(decision))
         if decision.delay_seconds > 0:
             await asyncio.sleep(decision.delay_seconds)
 
-    async def _crash_stable_watch(self, budget: "matrix_lifecycle.CrashBudget") -> None:
+    async def _crash_stable_watch(self, budget: "frontend_lifecycle.CrashBudget") -> None:
         """Once this run has served for the rapid window, end any streak.
 
         A crash after this point is no longer rapid, so an alerted streak is
@@ -1067,7 +1036,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
         try:
             recovery = budget.mark_stable()
             if recovery is not None:
-                self._spool_crash_alert(matrix_lifecycle.crash_loop_recovered_alert(recovery))
+                self._spool_crash_alert(frontend_lifecycle.crash_loop_recovered_alert(recovery))
         except Exception as error:  # accounting must never take the frontend down
             logger.warning("Matrix crash-loop recovery check failed: %s", type(error).__name__)
 
@@ -1624,7 +1593,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
 
         try:
             interrupted = await asyncio.to_thread(
-                matrix_lifecycle.reconcile_task_ledger, self._settings
+                frontend_lifecycle.reconcile_task_ledger, self._settings
             )
             if interrupted:
                 logger.info(
@@ -1652,7 +1621,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
     def _build_turn_stall_probe(self) -> Any:
         """Silent-death stall probe (#1112); on by default (20 min), ``=0`` opts out (#1741)."""
 
-        return matrix_lifecycle.build_turn_stall_probe(
+        return frontend_lifecycle.build_turn_stall_probe(
             self._project_chat,
             notifier=self._notify_chat,
             recover=self._recover_for_stall_probe,
@@ -1662,7 +1631,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
         """External-wait nudge listener on this frontend's own port; ``None`` when off."""
 
         try:
-            return matrix_lifecycle.build_webhook_nudge_server(self._data_dir())
+            return frontend_lifecycle.build_webhook_nudge_server(self._data_dir())
         except Exception as error:
             logger.warning("Matrix webhook nudge not started: %s", type(error).__name__)
             return None
@@ -1670,41 +1639,16 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
     def _notification_bot(self) -> _NotificationRoute:
         return _NotificationRoute(self._deliver_notice)
 
-    def _supports_formatted(self) -> bool:
-        """Whether the transport offers a direct ``send_formatted``.
-
-        The production :class:`MatrixTransport` deliberately does not (#1957),
-        so this is ``False`` in production and replies, interims and recovery
-        texts all go through the durable outbox, which already renders
-        markdown to ``formatted_body`` at send time. A direct send would
-        bypass what the outbox guarantees: crash-safe idempotent delivery by
-        part, the encrypted-event size budget (#1956) and the quarantine of
-        parts the homeserver rejects. Only test fakes implement it; removing
-        this seam (and its three call sites) is a follow-up.
-        """
-        return callable(getattr(self._transport, "send_formatted", None))
-
     async def _send_formatted(self, room_id: str, text: str) -> bool:
-        """Deliver rendered HTML chunks; ``False`` leaves delivery to the plain path.
+        """Deliver ``text`` directly as formatted chunks; ``False`` leaves it to the plain path.
 
-        Always ``False`` against the real transport (see
-        :meth:`_supports_formatted`): the "plain path" is the outbox, which
-        formats too.
+        Always ``False`` here: replies, interims and recovery texts go through
+        the sink or the transport's notice queue. Only ``MatrixBot`` keeps this
+        direct-send test seam (#1957).
         """
 
-        transport = self._transport
-        if transport is None or not self._supports_formatted():
-            return False
-        try:
-            for chunk in chunk_text(text):
-                body, formatted = render_matrix_message(chunk)
-                await transport.send_formatted(room_id, body, formatted)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Matrix formatted send failed; falling back to plain text")
-            return False
-        return True
+        del room_id, text
+        return False
 
     # -- callbacks handed to process_message ---------------------------------
 
@@ -1730,7 +1674,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
         direct = bool(room_id) and "*" not in family and room_id not in family
         if not direct or not ExternalWaitMonitor.env_flag("CCC_MATRIX_STREAMING", default=False):
             return {"status_callback": self._make_status_callback(sink), "interim_message_callback": interim}
-        from telegram_bot.core.matrix.streaming import MatrixAnswerPreview, interval_from
+        from telegram_bot.core.frontend.streaming import MatrixAnswerPreview, interval_from
 
         preview = MatrixAnswerPreview(
             sink,
@@ -2051,117 +1995,14 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
     async def _run_attachment(
         self, job: Mapping[str, Any], *, user_id: int, chat_id: int, room_id: str, sink: TurnSink
     ) -> Any:
-        """Stage a Matrix photo/file and run it with the Telegram prompt contract (#1795).
+        """Stage an inbound attachment and run it (#1795); each frontend stages its own.
 
-        Decrypted files live under ``<bot_data_dir>/matrix-media`` (0600)
-        only for this turn. New-media failure answers once without running
-        the agent; a missing reply original is marked in the current prompt.
+        Here an attachment job is answered once as unreadable and runs no
+        agent (``MatrixBot`` and ``HandeBot`` override this).
         """
-        from telegram_bot.core.matrix import media as matrix_media
-        from telegram_bot.core.matrix import voice as matrix_voice
-        from telegram_bot.core.matrix.attachments import decode_attachment
 
-        directory = self._data_dir() / matrix_media.MEDIA_DIRNAME
-        paths: list[Path] = []
-        body = str(job.get("body") or "")
-        voice_input = False
-        try:
-            if job.get("attachment"):
-                attachment = decode_attachment(job.get("attachment"))
-                if attachment is None:
-                    return _turn_result(ATTACHMENT_FAILED["invalid"], None)
-                try:
-                    is_voice = attachment.get("kind") == "audio" and bool(attachment.get("voice"))
-                    if is_voice:
-                        matrix_voice.check_configuration(self._settings)
-                    path = await matrix_media.stage(self._transport, attachment, directory, self._settings)
-                except matrix_media.AttachmentError as exc:
-                    logger.warning("Matrix attachment unavailable reason=%s kind=%s", exc.reason, attachment.get("kind"))
-                    return _turn_result(matrix_voice.VOICE_FAILURES.get(exc.reason) or ATTACHMENT_FAILED.get(exc.reason, ATTACHMENT_FAILED_DEFAULT), None)
-                paths.append(path)
-                caption = body if attachment.get("captioned") else ""
-                if is_voice:
-                    transcript, error = await self._transcribe_voice(path)
-                    if error:
-                        return _turn_result(error, None)
-                    await sink.interim(f"🎤 Voice: {transcript}")
-                    prompt = f"{caption}\n\n[Voice transcript]\n{transcript}" if caption else transcript
-                    voice_input = True
-                else:
-                    prompt = self._attachment_prompt(path, attachment, caption)
-            else:
-                prompt = body
-            if job.get("reply_attachment"):
-                parent = decode_attachment(job.get("reply_attachment"))
-                try:
-                    if parent is None:
-                        raise matrix_media.AttachmentError("invalid")
-                    path = await matrix_media.stage(self._transport, parent, directory, self._settings)
-                except matrix_media.AttachmentError as exc:
-                    logger.warning("Matrix reply attachment unavailable reason=%s", exc.reason)
-                    prompt = "[Reply attachment unavailable: do not infer its contents.]\n\n" + prompt
-                else:
-                    paths.append(path)
-                    parent_prompt = self._attachment_prompt(path, parent, "Use this earlier attachment as context for the user's reply below.")
-                    prompt = "[Reply context: the following attachment is the earlier message being replied to.]\n" + parent_prompt + "\n\n" + prompt
-            responses: list[Any] = []
-            result = await self._run_message(
-                prompt, user_id=user_id, chat_id=chat_id, room_id=room_id, sink=sink,
-                turn_marker=str(job.get("event_id") or ""),
-                responses=responses,
-            )
-            if voice_input and responses:
-                self._queue_voice_reply(responses[0], room_id, directory)
-            return result
-        finally:
-            for path in paths:
-                matrix_media.remove(path)
-
-    async def _transcribe_voice(self, path: Path) -> tuple[str, str | None]:
-        from telegram_bot.core.matrix import media, voice
-
-        try:
-            text = (await voice.transcribe(path, self._settings)).strip()
-            if not text:
-                raise ValueError("empty-transcription")
-            return text, None
-        except media.AttachmentError as exc:
-            return "", voice.VOICE_FAILURES.get(exc.reason, voice.VOICE_FAILED)
-        except Exception as exc:
-            logger.warning("Matrix voice transcription failed error=%s", type(exc).__name__)
-            return "", voice.VOICE_FAILED
-
-    def _queue_voice_reply(self, response: Any, room_id: str, directory: Path) -> None:
-        """Start synthesizing the voice reply *outside* the turn (#2257).
-
-        The turn returns its finished text at once; the speech follows as a
-        file filed by the parent turn's state when synthesis ends (see
-        ``MatrixStore.file_for_turn``). The parent id is captured here, while
-        the turn still owns ``_active_turn_id``.
-        """
-        from telegram_bot.core import media
-
-        transport = self._transport
-        content = str(getattr(response, "content", "") or "")
-        # Opt-in (MATRIX_VOICE_REPLY, default off) until the out-of-turn path
-        # has been re-reviewed (#2257 item 5).
-        if not getattr(self._settings, "matrix_voice_reply", False):
-            return
-        if not (getattr(response, "success", True) and content.strip() and media.is_macos()):
-            return
-        if not callable(getattr(transport, "enqueue_voice", None)) or transport.room_kind(room_id) != "direct":
-            return
-        if media.voice_delivery_strategy(content) == "text_only":
-            return
-        parent = self._active_turn_id
-        if not parent:
-            return
-        task = asyncio.get_running_loop().create_task(
-            self._synthesize_voice_reply(content, room_id, directory, parent), name="matrix-voice-reply"
-        )
-        tasks = self._voice_reply_tasks()
-        tasks[task] = room_id
-        task.add_done_callback(lambda done: tasks.pop(done, None))
+        del job, user_id, chat_id, room_id, sink
+        return _turn_result(ATTACHMENT_FAILED["invalid"], None)
 
     def _voice_reply_tasks(self) -> dict[asyncio.Task[None], str]:
         """In-flight voice syntheses by room (lazy: keeps the voice path self-contained)."""
@@ -2170,32 +2011,6 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
             tasks = {}
             self._voice_tasks = tasks
         return tasks
-
-    async def _synthesize_voice_reply(self, content: str, room_id: str, directory: Path, parent: str) -> None:
-        """Synthesize and file one voice reply; never touches the text answer or the turn state."""
-        from telegram_bot.core.matrix import voice
-
-        started = time.monotonic()
-        outcome = "unavailable"
-        try:
-            # ``synthesize`` removes its private temporary directory on every
-            # exit, cancellation included, and reaps the audio subprocesses.
-            data = await voice.synthesize(content, self._settings, directory)
-            transport = self._transport
-            enqueue = getattr(transport, "enqueue_voice", None)
-            if not callable(enqueue):
-                outcome = "no-transport"
-                return
-            outcome = str(enqueue(room_id, data, key=f"voice-{parent}", after=parent) or "queued")
-        except asyncio.CancelledError:
-            outcome = "cancelled"
-            raise
-        except Exception as exc:
-            # The complete text reply is still the parent outbox row.
-            outcome = "failed:" + type(exc).__name__
-        finally:
-            log = logger.warning if outcome.startswith("failed") else logger.info
-            log("Matrix voice reply outcome=%s elapsed=%.1fs", outcome, time.monotonic() - started)
 
     async def _cancel_voice_replies(self, room_id: str | None = None) -> int:
         """Cancel in-flight voice syntheses (one room, or all on shutdown) and wait for their cleanup."""
@@ -2475,50 +2290,12 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, MatrixWaitStatusMi
         )
 
     def _enqueue_deliverables(self, room_id: str, content: str) -> None:
-        """Queue the files an answer names for the room, after the answer (#2001).
+        """Send the files an answer names (#2001); each frontend delivers its own.
 
-        Same rule as Telegram (``core/deliverables.py``): a real file with a
-        deliverable extension, under the size cap, inside ``PROJECT_ROOT``.
-        Files go to *direct* rooms only — a family room gets one notice
-        instead, so an owner-host file never lands where others read. Files
-        outside the project root are not sent (Telegram asks with a button;
-        Matrix has none) and the room is told how many. Never raises.
-        ``CCC_MATRIX_SEND_FILES=0`` turns it off.
+        Nothing here: the paths stay text in the answer. Never raises.
         """
 
-        transport = self._transport
-        enqueue = getattr(transport, "enqueue_file", None)
-        if not content.strip() or transport is None or not callable(enqueue):
-            return
-        if not ExternalWaitMonitor.env_flag("CCC_MATRIX_SEND_FILES", default=True):
-            return
-        try:
-            from telegram_bot.core import deliverables
-            from telegram_bot.core import paths as path_scope
-            from telegram_bot.core.matrix.transport import MAX_OUTBOUND_FILE_BYTES
-
-            root = Path(str(getattr(self._settings, "project_root", "") or ".")).resolve()
-            found = deliverables.resolve_deliverable_paths(content, root, max_bytes=MAX_OUTBOUND_FILE_BYTES)
-            if not found:
-                return
-            inside, outside = path_scope.split_paths_by_scope(found, root)
-            turn = self._active_turn_id or hashlib.sha256(content.encode()).hexdigest()[:24]
-            if transport.room_kind(room_id) != "direct":
-                self._deliverable_notice(transport, room_id, FILES_DIRECT_ONLY.format(count=len(found)), f"files-family-{turn}")
-                return
-            parent = self._active_turn_id or None
-            for index, path in enumerate(inside[:MAX_FILES_PER_TURN]):
-                enqueue(room_id, str(path), key=f"deliverable-{turn}-{index}", after=parent, root=str(root))
-            skipped = len(outside) + max(0, len(inside) - MAX_FILES_PER_TURN)
-            if skipped:
-                self._deliverable_notice(transport, room_id, FILES_SKIPPED.format(count=skipped), f"files-skipped-{turn}")
-        except Exception:
-            logger.warning("Matrix deliverable files not queued", exc_info=True)
-
-    @staticmethod
-    def _deliverable_notice(transport: Any, room_id: str, text: str, key: str) -> None:
-        # Versioned key: notice rows are permanent (see transport._file_unsent_notice).
-        transport.enqueue_notice(room_id, text, key=f"{key}-{hashlib.sha256(text.encode()).hexdigest()[:12]}")
+        del room_id, content
 
     async def _run_message(
         self,

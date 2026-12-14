@@ -12,6 +12,12 @@ root 밖으로 해석되는 경로는 안전하게 fail closed한다. 검사는 
 끌어들이지 못하게 한다. provider adapter는 typed runtime event를 노출하고,
 Telegram rendering과 handler 구현은 presentation layer가 소유한다.
 
+두 번째 규칙(`room-frontend-core-does-not-import-matrix`, #3138)은 「한데」
+프론트엔드(`core.hande`)와 공용 방 봇 코어(`core.frontend`)가 Matrix 프론트엔드
+(`core.matrix`)를 import하지 못하게 한다. 함수 안의 지연 import도 검사 대상이다.
+`MatrixBot`이 코어 위에 올라가고, 그 반대 방향은 없다. 그래서 「한데」는 Matrix
+없이 import되고 동작한다.
+
 ```bash
 python3 scripts/ccc_architecture_contract.py --repo-root .
 ```

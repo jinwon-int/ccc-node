@@ -74,6 +74,22 @@
         "telegram_bot.core.webhook_nudge",
         "telegram_bot.core.working_state_archive"
       ]
+    },
+    {
+      "name": "room_frontend_core",
+      "module_patterns": [
+        "telegram_bot.core.frontend",
+        "telegram_bot.core.frontend.*",
+        "telegram_bot.core.hande",
+        "telegram_bot.core.hande.*"
+      ]
+    },
+    {
+      "name": "matrix_frontend",
+      "module_patterns": [
+        "telegram_bot.core.matrix",
+        "telegram_bot.core.matrix.*"
+      ]
     }
   ],
   "rules": [
@@ -86,6 +102,16 @@
         "presentation"
       ],
       "reason": "Provider adapters expose typed runtime events; Telegram UI and rendering stay in the presentation layer."
+    },
+    {
+      "name": "room-frontend-core-does-not-import-matrix",
+      "from_layers": [
+        "room_frontend_core"
+      ],
+      "forbid_layers": [
+        "matrix_frontend"
+      ],
+      "reason": "The shared room bot core and the Hande frontend must import and run without the Matrix frontend (#3138); MatrixBot builds on the core, never the reverse."
     }
   ]
 }

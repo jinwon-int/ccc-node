@@ -4,10 +4,12 @@ Everything a turn gets on Matrix — commands, the redacted approval snapshot
 and audit ledger, continuation, waits, Danso recovery, session continuity,
 health — comes from the room bot core ``RoomFrontendBot`` unchanged; the
 Matrix frontend runs the same core (#3138 PR 2: ``HandeBot`` is no longer a
-``MatrixBot`` subclass). This subclass swaps the two Matrix-specific pieces:
-the private config (``CCC_HANDE_CONFIG_PATH``, :mod:`.state`) and the
-transport (:class:`.transport.HandeTransport`, the FLEET-WORKER port server),
-and words the transport health verdict for a socket instead of a sync loop.
+``MatrixBot`` subclass). This subclass provides the per-frontend pieces: the
+private config (``CCC_HANDE_CONFIG_PATH``, :mod:`.state`), the transport
+(:class:`.transport.HandeTransport`, the FLEET-WORKER port server), the
+transport health verdict for a socket, attachments in and out, and the
+external-wait status line. Nothing on this path imports ``core.matrix``
+(#3138 PR 3).
 """
 
 from __future__ import annotations
@@ -272,7 +274,7 @@ class HandeBot(HandeWaitStatusMixin, RoomFrontendBot):
         """
 
         from telegram_bot.core import media as core_media
-        from telegram_bot.core.matrix import media as matrix_media
+        from telegram_bot.core.frontend import media_staging
         from telegram_bot.core.frontend.room_bot import (
             ATTACHMENT_FAILED,
             ATTACHMENT_FAILED_DEFAULT,
@@ -285,19 +287,19 @@ class HandeBot(HandeWaitStatusMixin, RoomFrontendBot):
         spool_dir = self.load_config().get("attachment_spool_dir")
         if not isinstance(attachment, Mapping) or not spool_dir:
             return _turn_result(ATTACHMENT_FAILED["invalid"], None)
-        directory = self._data_dir() / matrix_media.MEDIA_DIRNAME
+        directory = self._data_dir() / media_staging.MEDIA_DIRNAME
         shape = matrix_shape(attachment)
-        limit = matrix_media.size_limit(shape, self._settings)
+        limit = media_staging.size_limit(shape, self._settings)
         path: Path | None = None
         try:
             try:
                 core_media.cleanup_stale_document_files(
-                    directory, max_age_seconds=matrix_media.STALE_MEDIA_SECONDS
+                    directory, max_age_seconds=media_staging.STALE_MEDIA_SECONDS
                 )
                 path = await asyncio.to_thread(
                     adopt, attachment, spool_dir=str(spool_dir), staging_dir=directory, limit=limit
                 )
-            except matrix_media.AttachmentError as exc:
+            except media_staging.AttachmentError as exc:
                 logger.warning(
                     "hande attachment unavailable reason=%s kind=%s", exc.reason, attachment.get("kind")
                 )
@@ -313,7 +315,7 @@ class HandeBot(HandeWaitStatusMixin, RoomFrontendBot):
                 turn_marker=str(job.get("event_id") or ""),
             )
         finally:
-            matrix_media.remove(path)
+            media_staging.remove(path)
 
     # -- outbound attachments (#2764) ------------------------------------------
 

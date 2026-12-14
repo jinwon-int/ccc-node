@@ -35,7 +35,7 @@ import re
 import stat
 from typing import Any, Mapping
 
-from telegram_bot.core.matrix.media import IMAGE_EXTENSIONS, AttachmentError, staged_name
+from telegram_bot.core.frontend.media_staging import IMAGE_EXTENSIONS, AttachmentError, staged_name
 
 FRAME_VERSION = 1
 SPOOL_NAME_PATTERN = re.compile(r"[0-9a-f]{32}\.bin")

@@ -386,7 +386,7 @@
       "registration": {
         "kind": "python-symbol",
         "path": "bridge/core/matrix/wait_status.py",
-        "symbol": "MatrixWaitStatusMixin._sync_external_wait_status"
+        "symbol": "MatrixWaitStatusMixin._wait_status_sync_route"
       },
       "external": true,
       "idempotency": "local-ledger",

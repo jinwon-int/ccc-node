@@ -588,7 +588,8 @@ buried. Edits are throttled by `CCC_MATRIX_DRAFT_EDIT_INTERVAL_S` (default 2 s,
 clamped 1–60). The bubble shows the last 3 tool *names* (never arguments) and
 the tail (≤ 3,000 chars) of the current message.
 
-It is a preview, not the delivery (`core/matrix/streaming.py`):
+It is a preview, not the delivery (`core/frontend/streaming.py`, shared with the
+「한데」 frontend since #3138):
 
 - completed intermediate messages go out through the durable interim path,
   exactly as without the preview, and the bubble is cleared;
@@ -811,7 +812,8 @@ frontend, so recovery never defers to it.
 
 The rest of the Telegram lifecycle's background services, redesigned for a
 frontend that runs directly under systemd and delivers through an E2EE
-outbox (`core/matrix/lifecycle.py`; the channel-neutral loops live in
+outbox (`core/frontend/lifecycle.py` since #3138, which the 「한데」 frontend
+runs too; the channel-neutral loops live in
 `core/lifecycle_loops.py` and the Telegram mixin now delegates to them):
 
 | Service | On Matrix | Switch |
