@@ -63,6 +63,17 @@ ok "unmarked skill is user-owned" 'jq -e ".skills[0].classification == \"user-ow
 out="$(tool list-unmanaged)"
 ok "list-unmanaged includes protected user skill" 'jq -e ".skills | map(.name) | index(\"user-one\") != null" >/dev/null <<<"$out"'
 
+# One skill-name rule (#3137): a name over 64 characters is neither listed nor
+# adoptable, exactly as lookup, routing and retirement treat it.
+long_name="$(printf 'a%.0s' {1..65})"
+make_skill "$long_name"
+out="$(tool list-unmanaged)"
+ok "list-unmanaged skips a name over 64 characters" \
+  'jq -e --arg n "$long_name" ".skills | map(.name) | index(\$n) == null" >/dev/null <<<"$out"'
+out="$(tool adopt "$long_name" --dry-run)"; rc=$?
+ok "adopt rejects a name over 64 characters" '[ "$rc" = 2 ] && jq -e ".code == \"invalid_skill_name\"" >/dev/null <<<"$out"'
+rm -rf "${SKILLS:?}/$long_name"
+
 # Dry-run performs all checks but writes no metadata or ledger.
 before="$(find "$STATE" "$SKILLS/user-one" -printf '%P:%s:%T@\\n' | sort)"
 out="$(tool adopt user-one --dry-run)"

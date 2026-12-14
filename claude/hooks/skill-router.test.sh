@@ -45,6 +45,9 @@ printf '# core set\ncore-pr-flow\n' > "$CCC_SKILL_LISTING_CORE"
 mkdir -p "$SKILLS/mismatch"; printf -- '---\nname: other\ndescription: Use when x.\n---\n' > "$SKILLS/mismatch/SKILL.md"
 mkdir -p "$SKILLS/retired"; printf -- '---\nname: retired\ndescription: Use when retired skill tokens appear in a prompt about retired things.\nstatus: deprecated\n---\n' > "$SKILLS/retired/SKILL.md"
 ln -s "$SKILLS/wiki-operating-log" "$SKILLS/linked"
+# Not a skill name under the one rule (#3137): a doubled hyphen, 65 characters.
+skill "$SKILLS" double--hyphen "Use when a doubled hyphen name must stay out of the router index: walrus tokens."
+skill "$SKILLS" "$(printf 'a%.0s' {1..65})" "Use when an over-long name must stay out of the router index: narwhal tokens."
 
 # shellcheck disable=SC2034  # out/rc are read via eval inside ok()
 run_hook() { # run_hook <prompt> [session] -> $out $rc
@@ -57,7 +60,7 @@ names() { ctx | grep -oE '^[0-9]+\. `[a-z0-9-]+`' | sed -E 's/.*`([a-z0-9-]+)`/\
 
 # ---- index ------------------------------------------------------------------
 out="$(python3 "$MOD" index --rebuild --json)"
-ok "index scans claude + codex roots and skips mismatched/deprecated/symlinked entries" \
+ok "index scans claude + codex roots and skips mismatched/deprecated/symlinked/misnamed entries" \
   'jq -e ".skills == 7 and .by_runtime.claude == 6 and .by_runtime.codex == 1 and .core_excluded == 1" <<<"$out" >/dev/null'
 ok "index cache is owner-only" '[ "$(stat -c %a "$CCC_STATE_DIR/skill-router/index.json")" = 600 ]'
 # shellcheck disable=SC2034  # before is read via eval inside ok()

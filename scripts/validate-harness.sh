@@ -762,6 +762,12 @@ else
   tail -10 "$TMP/graceful-timeout-test.out" 2>/dev/null
 fi
 fi # quick_skips
+if python3 scripts/skill_name_copies_test.py >"$TMP/skill-name-copies-test.out" 2>&1; then
+  say "  ok one skill-name rule across copies and importers (#3137)"
+else
+  err "skill-name rule copies drifted (a name could install but stay invisible to lookup, routing or retirement)"
+  tail -10 "$TMP/skill-name-copies-test.out" 2>/dev/null
+fi
 if python3 scripts/ccc_doctor_promotion_backlog_test.py >"$TMP/doctor-promotion-backlog-test.out" 2>&1; then
   say "  ok doctor skill-promotion backlog verdict tests"
 else

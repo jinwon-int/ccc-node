@@ -93,7 +93,7 @@ def renderer(request, monkeypatch):
     """The helper as loaded on a node with, and on one without, PyYAML."""
     if request.param == "without-pyyaml":
         monkeypatch.setattr(sf, "_yaml", None)
-    elif sf._yaml is None:
+    elif sf._pyyaml() is None:
         pytest.skip("PyYAML not installed")
     return sf
 
@@ -260,6 +260,8 @@ def test_scripts_adapter_reexports_the_canonical_module():
     }
     assert public and public <= set(vars(adapter))
     assert adapter.render_scalar("Use when X: do Y") == sf.render_scalar("Use when X: do Y")
+    assert adapter.SKILL_NAME_RE.pattern == sf.SKILL_NAME_RE.pattern
+    assert adapter.SKILL_NAME_MAX_LEN == sf.SKILL_NAME_MAX_LEN
 
 
 def test_bridge_line_readers_decode_quoted_values():
@@ -381,3 +383,67 @@ def test_character_classes_are_written_as_ascii_escapes():
         assert not sf._PRINTABLE_RE.fullmatch(chr(outside)), hex(outside)
     for separator in ("\n", "\r", "\r\n", "\x85", chr(0x2028), chr(0x2029)):
         assert sf._LINE_BREAK_RE.fullmatch(separator), repr(separator)
+
+
+# --- #3137: one skill-name rule ----------------------------------------------
+
+VALID_SKILL_NAMES = ["a", "0", "a-b", "a1-b2-c3", "a" * 64, "x" * 62 + "-y"]
+INVALID_SKILL_NAMES = [
+    "", "-", "a" * 65, "x" * 63 + "-y", "a--b", "a-", "-a", "A", "Skill", "a_b",
+    "a.b", "a b", "a/b", "..", "a\n", "\na", "\u00e9", "a\x00",
+]
+
+
+@pytest.mark.parametrize("name", VALID_SKILL_NAMES)
+def test_skill_name_rule_accepts(name):
+    assert sf.is_valid_skill_name(name)
+    assert sf.SKILL_NAME_RE.match(name) and sf.SKILL_NAME_RE.fullmatch(name)
+
+
+@pytest.mark.parametrize("name", INVALID_SKILL_NAMES)
+def test_skill_name_rule_rejects(name):
+    # match() and fullmatch() agree: a site's choice of either stays exact.
+    assert not sf.is_valid_skill_name(name)
+    assert sf.SKILL_NAME_RE.match(name) is None
+    assert sf.SKILL_NAME_RE.fullmatch(name) is None
+
+
+@pytest.mark.parametrize("value", [None, 7, b"abc", ["a"], {"name": "a"}])
+def test_skill_name_rule_rejects_non_strings(value):
+    assert not sf.is_valid_skill_name(value)
+
+
+def test_skill_name_max_len_is_the_pattern_cap():
+    assert sf.SKILL_NAME_MAX_LEN == 64
+    assert sf.is_valid_skill_name("a" * sf.SKILL_NAME_MAX_LEN)
+    assert not sf.is_valid_skill_name("a" * (sf.SKILL_NAME_MAX_LEN + 1))
+
+
+def test_bridge_name_checks_share_the_canonical_rule():
+    from telegram_bot.core import skill_command, skill_lookup
+
+    assert skill_lookup._NAME_RE is sf.SKILL_NAME_RE
+    assert skill_command._SKILL_NAME_RE is sf.SKILL_NAME_RE
+
+
+def test_pyyaml_is_imported_on_first_render_only():
+    """#3137: loading the module for the name rule or the decoder skips PyYAML."""
+    code = (
+        "import importlib.util, sys\n"
+        "available = importlib.util.find_spec('yaml') is not None\n"
+        "spec = importlib.util.spec_from_file_location('fm', sys.argv[1])\n"
+        "m = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(m)\n"
+        "assert 'yaml' not in sys.modules, 'imported at load'\n"
+        "assert m.is_valid_skill_name('a-b') and m.unquote_scalar('\"x\"') == 'x'\n"
+        "assert 'yaml' not in sys.modules, 'imported by the name rule or the decoder'\n"
+        "m.render_scalar('Use when X: do Y')\n"
+        "print(available, m._pyyaml() is not None, 'yaml' in sys.modules)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(MODULE_PATH)], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    available, loaded, in_modules = result.stdout.split()
+    # The first render loads PyYAML exactly when this interpreter has it.
+    assert available == loaded == in_modules

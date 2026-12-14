@@ -58,6 +58,20 @@ import subprocess
 import tempfile
 from typing import Any
 
+try:  # The sibling repository adapter (#2032); `python3 -I` runs load the file.
+    import ccc_skill_frontmatter as _skill_frontmatter
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _FM_SPEC = _importlib_util.spec_from_file_location(
+        "ccc_skill_frontmatter",
+        Path(__file__).resolve().parents[1] / "bridge" / "utils" / "skill_frontmatter.py",
+    )
+    if _FM_SPEC is None or _FM_SPEC.loader is None:
+        raise
+    _skill_frontmatter = _importlib_util.module_from_spec(_FM_SPEC)
+    _FM_SPEC.loader.exec_module(_skill_frontmatter)
+
 AGGREGATE_KIND = "ccc-skill-usage-aggregate"
 AGGREGATE_SCHEMA = 1
 RETIREMENT_SCHEMA = 1
@@ -74,7 +88,8 @@ DEFAULT_MAX = 50
 MAX_AGGREGATE_BYTES = 16 * 1024 * 1024
 MAX_APPROVAL_BYTES = 64 * 1024
 MAX_COMMAND_OUTPUT = 1024 * 1024
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+# The one skill-name rule (#3137): lowercase kebab-case, at most 64 characters.
+NAME_RE = _skill_frontmatter.SKILL_NAME_RE
 # fleet-skills audiences (validate.py AUDIENCES; retired/ lane fleet-skills#565).
 AUDIENCES = ("shared", "claude", "codex", "piri", "danso")
 REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")

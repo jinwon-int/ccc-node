@@ -110,6 +110,10 @@ def test_read_rejects_invalid_ids_and_missing_skills(lookup_env) -> None:
         "repo",
         "repo:../escape",
         "claude:Upper",
+        # #3137: the installers' rule — no doubled or edge hyphen, at most 64.
+        "claude:a--b",
+        "claude:trailing-",
+        "claude:" + "a" * 65,
         "bogus:x",
         "claude:no-such-skill",
         "repo:skills/no-such",
@@ -117,6 +121,18 @@ def test_read_rejects_invalid_ids_and_missing_skills(lookup_env) -> None:
         with pytest.raises(SkillLookupError) as exc:
             read(skill_id)
         assert exc.value.code in ("invalid_skill_id", "not_found")
+
+
+def test_search_skips_installed_dirs_outside_the_name_rule(
+    lookup_env, tmp_path: Path
+) -> None:
+    """#3137: lookup sees exactly the names the installers accept."""
+    skills = tmp_path / "home" / ".claude" / "skills"
+    longest = "a" * 64
+    for name in (longest, "a" * 65, "double--hyphen"):
+        write_skill(skills, name, "Name rule fixture skill for lookup tests")
+    assert _ids(search("name rule fixture", runtime="claude")) == [f"claude:{longest}"]
+    assert read(f"claude:{longest}")["name"] == longest
 
 
 def test_read_rejects_symlinked_skill(lookup_env, tmp_path: Path) -> None:

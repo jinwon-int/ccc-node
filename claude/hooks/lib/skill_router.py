@@ -175,7 +175,11 @@ INDEX_TTL_SECONDS = 24 * 3600
 #: A SKILL.md larger than this is skipped (mirrors skill_lookup.MAX_SKILL_BYTES).
 MAX_SKILL_BYTES = 128 * 1024
 
-_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+# The one skill-name rule (#3137), pinned copy of SKILL_NAME_RE in
+# bridge/utils/skill_frontmatter.py (installed as hooks/ccc_skill_frontmatter.py).
+# Not imported: this hook runs on every prompt and that module costs ~15 ms to
+# load. scripts/skill_name_copies_test.py fails when the copy drifts.
+_NAME_RE = re.compile(r"\A(?=[a-z0-9-]{1,64}\Z)[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9+#.]*")
 _APPROVAL_WORDS = frozenset({"승인", "approve", "approved", "ok", "okay", "yes", "네", "응", "좋아", "진행", "go"})
 _STOPWORDS = frozenset(

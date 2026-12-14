@@ -221,3 +221,14 @@ def test_overlap_description_decodes_yaml_quoted_line(tmp_path: Path) -> None:
     assert overlap_row["description"] == (
         'Use when reviewing: the same recurring "bounded" inventory #42'
     )
+
+
+def test_inventory_names_follow_the_one_skill_name_rule() -> None:
+    """#3137: a name the installers reject is never listed as an inventory name."""
+    from telegram_bot.memory.skill_candidate_inventory import _safe_metadata
+
+    assert _safe_metadata("a" * 64, kind="name") == {"name": "a" * 64}
+    for bad in ("a" * 65, "a--b", "a-", "-a"):
+        row = _safe_metadata(bad, kind="name")
+        assert row["name_excluded_reason"] == "metadata_invalid_name", bad
+        assert "name" not in row

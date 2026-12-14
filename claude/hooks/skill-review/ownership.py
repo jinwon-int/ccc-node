@@ -56,8 +56,9 @@ except ImportError:
 # setup.sh installs bridge/utils/skill_frontmatter.py as
 # ~/.claude/hooks/ccc_skill_frontmatter.py; the repository tree loads the
 # canonical file under the same module name. Loaded on first use (#2960): the
-# module imports PyYAML (~30 ms), and the PostToolUse(Skill) curator bump that
-# loads this file on every skill call never touches a frontmatter helper.
+# module costs ~15 ms to load even with its PyYAML import deferred (#3137), and
+# the PostToolUse(Skill) curator bump that loads this file on every skill call
+# never touches a frontmatter helper.
 _SKILL_FM_MODULE: Any = None
 
 
@@ -82,7 +83,11 @@ def _skill_frontmatter() -> Any:
     return _SKILL_FM_MODULE
 
 
-_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+# The one skill-name rule (#3137), pinned copy of SKILL_NAME_RE from the module
+# above. Not taken from it: that module loads on first use (#2960), while every
+# ownership call checks a name. curator.py and the promotion publisher use this
+# object too. scripts/skill_name_copies_test.py fails when the copy drifts.
+_NAME_RE = re.compile(r"\A(?=[a-z0-9-]{1,64}\Z)[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 # #1656/#1659: single provider set — the CLI choices, the env auto-detect, and
 # the guard-proposal/receipt payload validation must not drift apart again (the
 # CLI accepted piri while proposal/receipt validation rejected it).

@@ -35,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from telegram_bot.utils.redaction import CREDENTIAL_PATTERNS as _CREDENTIAL_PATTERNS
 from telegram_bot.utils.secure_fs import _atomic_write_bytes, ensure_private_directory
+from telegram_bot.utils.skill_frontmatter import SKILL_NAME_MAX_LEN, is_valid_skill_name
 
 from .distill_extraction import DistillProvenance
 from .distill_types import CodexTranscriptSnapshot
@@ -46,7 +47,6 @@ _MAX_PATCH_TEXT_BYTES = 32 * 1024
 _MAX_SUPPORT_FILE_BYTES = 48 * 1024
 _MAX_OUTPUT_JSON_BYTES = 64 * 1024
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SAFE_PATH_COMPONENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _SAFE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _SAFE_ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -137,7 +137,7 @@ def _validate_relative_target(value: str, *, create_only: bool) -> str:
 
 class SkillCreateProposal(_StrictModel):
     action: Literal["create"]
-    name: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=SKILL_NAME_MAX_LEN)
     summary: str = Field(min_length=1, max_length=600)
     reason: str = Field(min_length=1, max_length=600)
     evidence_excerpt: str = Field(default="", max_length=200)
@@ -146,7 +146,7 @@ class SkillCreateProposal(_StrictModel):
     @field_validator("name")
     @classmethod
     def _validate_name(cls, value: str) -> str:
-        if not _KEBAB_RE.fullmatch(value):
+        if not is_valid_skill_name(value):
             raise ValueError("name must be lowercase kebab-case")
         return value
 
@@ -167,7 +167,7 @@ class SkillCreateProposal(_StrictModel):
 
 class SkillPatchProposal(_StrictModel):
     action: Literal["patch"]
-    target_skill: str = Field(min_length=1, max_length=64)
+    target_skill: str = Field(min_length=1, max_length=SKILL_NAME_MAX_LEN)
     relative_target: str = Field(min_length=1, max_length=240)
     expected_sha256: str
     old_text: str = Field(min_length=1, max_length=_MAX_PATCH_TEXT_BYTES)
@@ -179,7 +179,7 @@ class SkillPatchProposal(_StrictModel):
     @field_validator("target_skill")
     @classmethod
     def _validate_target_skill(cls, value: str) -> str:
-        if not _KEBAB_RE.fullmatch(value):
+        if not is_valid_skill_name(value):
             raise ValueError("target_skill must be lowercase kebab-case")
         return value
 
@@ -210,7 +210,7 @@ class SkillPatchProposal(_StrictModel):
 
 class SkillWriteFileProposal(_StrictModel):
     action: Literal["write_file"]
-    target_skill: str = Field(min_length=1, max_length=64)
+    target_skill: str = Field(min_length=1, max_length=SKILL_NAME_MAX_LEN)
     relative_target: str = Field(min_length=1, max_length=240)
     expected_absent: Literal[True]
     expected_provenance_revision: int = Field(ge=0)
@@ -223,7 +223,7 @@ class SkillWriteFileProposal(_StrictModel):
     @field_validator("target_skill")
     @classmethod
     def _validate_target_skill(cls, value: str) -> str:
-        if not _KEBAB_RE.fullmatch(value):
+        if not is_valid_skill_name(value):
             raise ValueError("target_skill must be lowercase kebab-case")
         return value
 

@@ -25,6 +25,9 @@ CLI (used by the shell autosave writers)::
 proven YAML-safe (the caller keeps the draft blocked). ``check`` exits 0 when
 the file passes :func:`strict_frontmatter_fields` and 1 (printing the gate
 code) when it does not; 2 means the file could not be read.
+
+The module also owns the one skill-name rule (#3137): :data:`SKILL_NAME_RE`,
+:data:`SKILL_NAME_MAX_LEN` and :func:`is_valid_skill_name`.
 """
 
 from __future__ import annotations
@@ -33,10 +36,45 @@ import re
 import sys
 from typing import Any
 
-try:  # Optional: only used to double-check the stdlib renderer.
-    import yaml as _yaml
-except Exception:  # pragma: no cover - PyYAML absent (many nodes)
-    _yaml = None
+# Optional PyYAML, only used to double-check the stdlib renderer. Imported on
+# first use (#3137): callers that load this module for the skill-name rule or
+# the line decoder never render, and the import costs ~30 ms.
+_YAML_UNLOADED: Any = object()
+_yaml: Any = _YAML_UNLOADED
+
+
+def _pyyaml() -> Any:
+    """The PyYAML module, or None where it is not installed."""
+    global _yaml
+    if _yaml is _YAML_UNLOADED:
+        try:
+            import yaml
+        except Exception:  # pragma: no cover - PyYAML absent (many nodes)
+            _yaml = None
+        else:
+            _yaml = yaml
+    return _yaml
+
+
+# One skill-name rule for every installer, promotion gate, fleet sync, lookup,
+# prompt router and retirement tool (#3137). Before it, half the sites had no
+# length cap and half allowed doubled or trailing hyphens, so a name could be
+# installed and then be invisible to lookup, or the reverse.
+SKILL_NAME_MAX_LEN = 64
+# The whole rule as one pattern: lowercase ASCII letters and digits in runs
+# joined by single hyphens, at most SKILL_NAME_MAX_LEN characters (the
+# lookahead). \A and \Z make match() and fullmatch() agree and reject a
+# trailing newline. Hook files that do not import this module carry an
+# identical copy; scripts/skill_name_copies_test.py fails when one drifts.
+SKILL_NAME_RE = re.compile(
+    r"\A(?=[a-z0-9-]{1,%d}\Z)[a-z0-9]+(?:-[a-z0-9]+)*\Z" % SKILL_NAME_MAX_LEN
+)
+
+
+def is_valid_skill_name(name: object) -> bool:
+    """True when ``name`` is a string that satisfies :data:`SKILL_NAME_RE`."""
+    return isinstance(name, str) and SKILL_NAME_RE.match(name) is not None
+
 
 # First characters that start a YAML token other than a plain scalar
 # (YAML 1.1/1.2 indicators, plus the reserved backtick and "@").
@@ -138,15 +176,16 @@ def double_quote(value: str) -> str:
 
 def _yaml_value(raw: str) -> Any:
     """What PyYAML reads for ``key: <raw>``; raises on invalid YAML."""
-    assert _yaml is not None
-    data = _yaml.safe_load(f"k: {raw}\n")
+    yaml = _pyyaml()
+    assert yaml is not None
+    data = yaml.safe_load(f"k: {raw}\n")
     if not isinstance(data, dict) or set(data) != {"k"}:
         raise ValueError("not a single mapping entry")
     return data["k"]
 
 
 def _yaml_agrees(raw: str, value: str) -> bool:
-    if _yaml is None:
+    if _pyyaml() is None:
         return True
     try:
         return _yaml_value(raw) == value
@@ -257,9 +296,9 @@ def is_yaml_safe(raw: str) -> bool:
     if not raw or not well_formed or is_block_scalar(raw):
         return False
     if raw[0] not in "\"'":
-        if _yaml is None:
+        if _pyyaml() is None:
             return not needs_quoting(raw)
-    return _yaml_agrees(raw, value) if _yaml is not None else True
+    return _yaml_agrees(raw, value) if _pyyaml() is not None else True
 
 
 def render_line(key: str, value: str) -> str:

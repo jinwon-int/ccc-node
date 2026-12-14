@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from telegram_bot.core.skill_command import (
+    EXPLICIT_SKILL_PREFIX,
     SkillCommandResolutionError,
     expand_audience_scoped_skill_command,
 )
@@ -89,6 +90,24 @@ def test_preserves_unknown_and_invalid_commands(tmp_path: Path):
         == "/../skillsuggest"
     )
     assert expand_audience_scoped_skill_command(config, "plain text") == "plain text"
+
+
+def test_installed_skill_outside_the_name_rule_is_not_expanded(tmp_path: Path):
+    """#3137: a slash command resolves only names the installers accept."""
+    config = _config(tmp_path)
+    longest = "a" * 64
+    _install(config, longest)
+    assert expand_audience_scoped_skill_command(config, f"/{longest}").startswith(
+        EXPLICIT_SKILL_PREFIX
+    )
+    for name in ("a" * 65, "double--hyphen"):
+        skill_dir = Path(config.claude_settings_path).parent / "skills" / name
+        skill_dir.mkdir(mode=0o700)
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: test skill\n---\n\nBody.\n", encoding="utf-8"
+        )
+        (skill_dir / "SKILL.md").chmod(0o600)
+        assert expand_audience_scoped_skill_command(config, f"/{name} x") == f"/{name} x"
 
 
 def test_rejects_frontmatter_name_mismatch(tmp_path: Path):

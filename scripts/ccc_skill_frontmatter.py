@@ -16,9 +16,12 @@ _MODULE = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MODULE)
 
 FrontmatterError = _MODULE.FrontmatterError
+SKILL_NAME_MAX_LEN = _MODULE.SKILL_NAME_MAX_LEN
+SKILL_NAME_RE = _MODULE.SKILL_NAME_RE
 collapse = _MODULE.collapse
 double_quote = _MODULE.double_quote
 is_block_scalar = _MODULE.is_block_scalar
+is_valid_skill_name = _MODULE.is_valid_skill_name
 is_yaml_safe = _MODULE.is_yaml_safe
 needs_quoting = _MODULE.needs_quoting
 normalize_skill_md = _MODULE.normalize_skill_md
