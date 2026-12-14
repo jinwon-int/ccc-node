@@ -49,12 +49,16 @@ ok "whitespace scratch root: TMPDIR exported and parsed intact" \
 # --- #1064: the runner scrubs the node's harness env before each suite --------
 # Three suites failed on every live node while CI stayed green, because the
 # per-suite guard (#1023) only reaches suites that source test-stub.sh. The
-# isolation now lives in the runner, so assert it there.
-RUN_SUITE_SRC="$(sed -n '/^run_suite() {/,/^}/p' "$VALIDATE")"
+# isolation now lives in the runner, so assert it there. run_scrubbed is the
+# one scrub implementation (#3139): run_suite and the scripts/ pytest pass both
+# delegate to it, so extract the pair.
+RUN_SUITE_SRC="$(sed -n '/^run_scrubbed() {/,/^}/p; /^run_suite() {/,/^}/p' "$VALIDATE")"
 # If run_suite is renamed or removed, fail loudly instead of silently passing an
 # empty extraction.
 ok "run_suite helper is present in validate-harness.sh" \
   '[ -n "$RUN_SUITE_SRC" ] && grep -q "env \${scrub\[@\]" <<<"$RUN_SUITE_SRC"'
+ok "run_suite delegates to run_scrubbed (one scrub implementation)" \
+  'grep -q "^  run_scrubbed bash \"\$1\"$" <<<"$RUN_SUITE_SRC"'
 
 PROBE="$HOSTILE/probe.sh"
 cat > "$PROBE" <<'PROBE_EOF'
@@ -86,9 +90,30 @@ ok "TMPDIR still reaches the suite" \
 # shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
 probe_clean="$(
   eval "$RUN_SUITE_SRC"
-  env -u CCC_PROBE_LEAK -u NUNCHI_PROBE_LEAK bash -c "$(declare -f run_suite); run_suite '$PROBE'"
+  env -u CCC_PROBE_LEAK -u NUNCHI_PROBE_LEAK bash -c "$(declare -f run_scrubbed run_suite); run_suite '$PROBE'"
 )"
 ok "no harness vars set: suite still runs" '[[ "$probe_clean" == *"CCC=[unset]"* ]]'
+
+# #3139: the scripts/ pytest pass is not a bash suite — it runs
+# `python3 -m pytest` through run_scrubbed. Prove the scrub reaches an
+# arbitrary command (a python child here, like pytest) and that the pass
+# really goes through the helper rather than a bare `python3 -m pytest`.
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+probe_py="$(
+  export CCC_PROBE_LEAK=leaked NUNCHI_PROBE_LEAK=leaked UNRELATED_PROBE_KEEP=kept
+  eval "$RUN_SUITE_SRC"
+  run_scrubbed python3 -c 'import os; print("CCC=[%s] NUNCHI=[%s] KEEP=[%s]" % tuple(os.environ.get(k, "unset") for k in ("CCC_PROBE_LEAK", "NUNCHI_PROBE_LEAK", "UNRELATED_PROBE_KEEP")))'
+)"
+ok "run_scrubbed: CCC_*/NUNCHI_* do not reach a python child; the rest does" \
+  '[[ "$probe_py" == "CCC=[unset] NUNCHI=[unset] KEEP=[kept]" ]]'
+# Every non-comment, non-message line that invokes pytest must go through it.
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+# The pass's interpreter is a variable (CCC_HARNESS_PYTEST_PYTHON), so match a
+# bare "$pytest_python" -m pytest as well as a literal python3 one.
+bare_pytest="$(grep -nE '(python3?|"\$pytest_python") -m pytest' "$VALIDATE" | grep -vE '^[0-9]+:[[:space:]]*#' \
+  | grep -vE '(err|say) "' | grep -vF 'run_scrubbed "$pytest_python" -m pytest ')"
+ok "the scripts/ pytest pass runs pytest only through run_scrubbed" \
+  'grep -qF "run_scrubbed \"\$pytest_python\" -m pytest " "$VALIDATE" && [ -z "$bare_pytest" ]'
 
 # --- #1484: the plan is DISCOVERED, not hand-listed --------------------------
 # HARNESS_SUITES / UMASK_SUITES / PY_COMPILE_FILES / SC_SCOPE used to be
@@ -315,6 +340,174 @@ bogus_phase_out="$(CCC_HARNESS_PHASE=bogus bash "$VALIDATE" 2>&1)"
 bogus_phase_rc=$?
 ok "an unknown CCC_HARNESS_PHASE names quick among the valid phases" \
   '[ "$bogus_phase_rc" = 2 ] && grep -qF "static|quick|hook-tests|all" <<<"$bogus_phase_out"'
+
+# --- #3139: scripts/ python tests run in ONE pytest pass -----------------------
+# Discovery: tracked scripts/ files whose basename matches pyproject.toml's
+# python_files, minus PYTEST_EXCLUDE. Same fixture-repo pattern as above.
+PFIX="$HOSTILE/pytest-fixture"
+mkdir -p "$PFIX/scripts/sub" "$PFIX/tests"
+printf '#!/usr/bin/env bash\n# harness: umask-rerun\n' > "$PFIX/a.test.sh"
+for f in scripts/a_test.py scripts/sub/test_b.py scripts/helper.py \
+         scripts/timed_test_deadline.py scripts/excluded_test.py tests/test_c.py; do
+  printf 'x = 1\n' > "$PFIX/$f"
+done
+git -C "$PFIX" init -q 2>/dev/null
+git -C "$PFIX" add -A 2>/dev/null
+printf 'x = 1\n' > "$PFIX/scripts/untracked_test.py"
+# shellcheck disable=SC2034  # the eval'd discovery block reads the manifests
+pytest_disco_probe() { # <PYTEST_EXCLUDE assignment> -> ERR lines, RC and PYTEST= lines
+  (
+    cd "$PFIX" || exit 1
+    err() { echo "ERR: $*"; }
+    say() { echo "SAY: $*"; }
+    fail=0
+    HARNESS_EXCLUDE=(); UMASK_MARKER="# harness: umask-rerun"; PY_COMPILE_EXCLUDE=(); SC_SCOPE_EXTRA=()
+    eval "$1"
+    eval "$DISCOVERY_SRC"
+    discover_plan; echo "RC=$?"
+    printf 'PYTEST=%s\n' ${PYTEST_FILES[@]+"${PYTEST_FILES[@]}"}
+  )
+}
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pd_out="$(pytest_disco_probe 'PYTEST_EXCLUDE=(scripts/excluded_test.py)')"
+ok "pytest scope = tracked scripts/ test_*.py + *_test.py (any depth) minus PYTEST_EXCLUDE" \
+  '[ "$(grep "^PYTEST=" <<<"$pd_out" | tr "\n" " ")" = "PYTEST=scripts/a_test.py PYTEST=scripts/sub/test_b.py " ] && grep -Fxq "RC=0" <<<"$pd_out"'
+ok "pytest scope skips non-test names (also *test_* mid-name), tests/ and untracked files" \
+  '! grep -Eq "^PYTEST=.*(helper|timed_test_deadline|test_c|untracked)" <<<"$pd_out"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pd_stale="$(pytest_disco_probe 'PYTEST_EXCLUDE=(scripts/gone_test.py)')"
+ok "a stale PYTEST_EXCLUDE entry is a finding" \
+  'grep -Fxq "ERR: stale PYTEST_EXCLUDE entry (not tracked): scripts/gone_test.py" <<<"$pd_stale" && grep -Fxq "RC=1" <<<"$pd_stale"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pd_noop="$(pytest_disco_probe 'PYTEST_EXCLUDE=(scripts/helper.py tests/test_c.py)')"
+ok "a PYTEST_EXCLUDE entry that excludes nothing (not a scripts/ test file) is a finding" \
+  'grep -Fq "excludes nothing): scripts/helper.py" <<<"$pd_noop" && grep -Fq "excludes nothing): tests/test_c.py" <<<"$pd_noop" && grep -Fxq "RC=1" <<<"$pd_noop"'
+
+# The discovery patterns must stay the ones pytest itself is configured with.
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pyproject_pf="$(sed -n 's/^python_files = \[\(.*\)\]$/\1/p' "$ROOT/pyproject.toml")"
+ok "pytest discovery patterns == pyproject.toml python_files (test_*.py, *_test.py)" \
+  '[ "$pyproject_pf" = "\"test_*.py\", \"*_test.py\"" ] && grep -Fq "case \"\${f##*/}\" in test_*.py|*_test.py) ;;" "$VALIDATE"'
+
+# Real repo: --dump-plan lists the pytest kind = the tracked scripts/ test
+# files minus PYTEST_EXCLUDE, in index order.
+PX_SRC="$(sed -n '/^PYTEST_EXCLUDE=(/,/^)/p' "$VALIDATE")"
+mapfile -t px_entries < <(sed -n 's/^  \(scripts\/[^ ]*\.py\)$/\1/p' <<<"$PX_SRC")
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+px_expected="$(cd "$ROOT" && git ls-files -- 'scripts/*.py' \
+  | awk -F/ '{b=$NF} b ~ /^test_.*\.py$/ || b ~ /_test\.py$/' \
+  | grep -vxF -f <(printf '%s\n' "${px_entries[@]}"))"
+ok "real repo: --dump-plan pytest kind == tracked scripts/ test files minus PYTEST_EXCLUDE" \
+  '[ -n "$px_expected" ] && [ "$(awk -F"\t" "\$1==\"pytest\"{print \$2}" <<<"$plan_out")" = "$px_expected" ]'
+# Every exclusion is reviewable (a reason comment directly above it) and is
+# not an orphan: something else must still run the file — its inline block,
+# a ci.yml pytest step, or a tracked *.test.sh that invokes it.
+ok "PYTEST_EXCLUDE is present and non-empty" '[ "${#px_entries[@]}" -gt 0 ]'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+px_unreasoned="$(awk '/^PYTEST_EXCLUDE=\(/{on=1; prev=""; next} on && /^\)/{exit}
+  on { if ($0 ~ /^  scripts\// && prev !~ /^  # /) print $0; prev=$0 }' "$VALIDATE")"
+ok "every PYTEST_EXCLUDE entry has a reason comment directly above it" '[ -z "$px_unreasoned" ]'
+px_orphaned=""
+for e in "${px_entries[@]}"; do
+  if grep -qE "python3 $e( |\$)" "$VALIDATE" \
+     || grep -F -- "$e" "$ROOT/.github/workflows/ci.yml" >/dev/null \
+     || (cd "$ROOT" && git ls-files -z -- '*.test.sh' | xargs -0 grep -lE "python3 .*${e##*/}" 2>/dev/null) | grep . >/dev/null; then
+    :
+  else
+    px_orphaned="$px_orphaned $e"
+  fi
+done
+ok "every PYTEST_EXCLUDE entry still runs elsewhere (inline block, ci.yml pytest step or *.test.sh)" \
+  '[ -z "$px_orphaned" ]'
+
+# Behaviour of the pass itself (section 4b), with pytest and the scrub runner
+# stubbed: which files go to pytest in each phase, xdist only when importable
+# and never for the quick subset, and "pytest missing" = note on a node but
+# FAIL under GitHub Actions.
+PASS_SRC="$(sed -n '/^# 4b) scripts\/ python tests/,/^# 5) skill + agent frontmatter/p' "$VALIDATE")"
+ok "scripts/ pytest pass block (4b) is present in validate-harness.sh" \
+  '[ -n "$PASS_SRC" ] && grep -Fq "run_scrubbed \"\$pytest_python\" -m pytest" <<<"$PASS_SRC"'
+# shellcheck disable=SC2034  # the eval'd 4b block reads these
+pass_probe() { # <phase_quick> <quick_sc_scoped> <has-pytest> <has-xdist> <pytest-rc> [changed-path]...
+  (
+    phase_quick="$1"; quick_sc_scoped="$2"; has_pytest="$3"; has_xdist="$4"; pytest_rc="$5"; shift 5
+    declare -A QUICK_CHANGED=()
+    for c in "$@"; do QUICK_CHANGED["$c"]=1; done
+    PYTEST_FILES=(scripts/a_test.py scripts/sub/test_b.py)
+    [ "${PROBE_EMPTY_SCOPE:-0}" = 1 ] && PYTEST_FILES=()
+    TMP="$HOSTILE/pass-probe"; mkdir -p "$TMP"; : >"$TMP/runs"
+    fail=0
+    err() { echo "ERR: $*"; fail=1; }
+    say() { echo "SAY: $*"; }
+    suite_failure_detail() { echo "DETAIL: ${1##*/}"; }
+    python3() {
+      case "$*" in
+        "-c import sys, pytest;"*) [ "$has_pytest" = 1 ] ;;
+        "-c import xdist") [ "$has_xdist" = 1 ] ;;
+        *) return 99 ;;
+      esac
+    }
+    altpython() { python3 "$@"; }
+    run_scrubbed() { echo "RUN: $*" >>"$TMP/runs"; echo "2 passed in 0.01s"; return "$pytest_rc"; }
+    eval "$PASS_SRC"
+    cat "$TMP/runs"
+    echo "FAIL=$fail"
+  )
+}
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pp_full="$(GITHUB_ACTIONS='' pass_probe 0 0 1 1 0)"
+ok "full pass: every discovered file goes to ONE pytest run, on xdist (loadfile, <= 4 workers) when importable" \
+  'grep -Fxq "RUN: python3 -m pytest -q -p no:cacheprovider -rfE -n auto --maxprocesses 4 --dist loadfile scripts/a_test.py scripts/sub/test_b.py" <<<"$pp_full" && [ "$(grep -c "^RUN:" <<<"$pp_full")" = 1 ]'
+ok "full pass: the ok line carries pytest's own tally and the file count" \
+  'grep -Fxq "SAY:   ok 2 passed in 0.01s — 2 of 2 scripts/ test files, CCC_*/NUNCHI_* scrubbed" <<<"$pp_full" && grep -Fxq "FAIL=0" <<<"$pp_full"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pp_noxdist="$(GITHUB_ACTIONS='' pass_probe 0 0 1 0 0)"
+ok "full pass without xdist: one sequential pytest run" \
+  'grep -Fxq "RUN: python3 -m pytest -q -p no:cacheprovider -rfE scripts/a_test.py scripts/sub/test_b.py" <<<"$pp_noxdist"'
+# The pass's interpreter is CCC_HARNESS_PYTEST_PYTHON (default python3): CI
+# points it at a setup-python install kept off PATH, so the rest of the static
+# phase stays on the runner's bare python3.
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pp_alt="$(CCC_HARNESS_PYTEST_PYTHON=altpython GITHUB_ACTIONS='' pass_probe 0 0 1 0 0)"
+ok "CCC_HARNESS_PYTEST_PYTHON picks the pass's interpreter for the probe and the run" \
+  'grep -Fxq "RUN: altpython -m pytest -q -p no:cacheprovider -rfE scripts/a_test.py scripts/sub/test_b.py" <<<"$pp_alt" && grep -Fxq "FAIL=0" <<<"$pp_alt"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pp_red="$(GITHUB_ACTIONS='' pass_probe 0 0 1 0 1)"
+ok "a failing pytest run fails the harness and shows the failure detail" \
+  'grep -q "^ERR: scripts/ pytest pass failed" <<<"$pp_red" && grep -Fxq "DETAIL: pytest-pass.out" <<<"$pp_red" && grep -Fxq "FAIL=1" <<<"$pp_red"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pp_node="$(GITHUB_ACTIONS='' pass_probe 0 0 0 0 0)"
+ok "no pytest on a node: the pass is skipped with a note, not failed" \
+  'grep -Fq "SAY:   (python3 cannot import pytest >= 7 — scripts/ pytest pass skipped" <<<"$pp_node" && ! grep -q "^RUN:" <<<"$pp_node" && grep -Fxq "FAIL=0" <<<"$pp_node"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pp_ci="$(GITHUB_ACTIONS=true pass_probe 0 0 0 0 0)"
+ok "no pytest under GitHub Actions: FAIL (CI can never skip the pass silently)" \
+  'grep -q "^ERR: python3 cannot import pytest >= 7 — CI must run" <<<"$pp_ci" && grep -Fxq "FAIL=1" <<<"$pp_ci"'
+# The version floor is real code, not just a message: run the probe line of
+# the 4b block against a fake pytest 6 and a fake pytest 7 on PYTHONPATH.
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pytest_probe_src="$(sed -n "s/^     || ! \"\$pytest_python\" -c '\(import sys, pytest; .*\)' >\/dev\/null 2>&1; then$/\1/p" "$VALIDATE")"
+mkdir -p "$HOSTILE/fake-pytest6/pytest" "$HOSTILE/fake-pytest7/pytest"
+printf '__version__ = "6.2.5"\n' > "$HOSTILE/fake-pytest6/pytest/__init__.py"
+printf '__version__ = "7.0.0"\n' > "$HOSTILE/fake-pytest7/pytest/__init__.py"
+ok "the pytest probe rejects pytest 6 and accepts pytest 7 (pythonpath ini option)" \
+  '[ -n "$pytest_probe_src" ] && ! PYTHONPATH="$HOSTILE/fake-pytest6" python3 -c "$pytest_probe_src" && PYTHONPATH="$HOSTILE/fake-pytest7" python3 -c "$pytest_probe_src"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pp_quick="$(GITHUB_ACTIONS='' pass_probe 1 1 1 1 0 scripts/sub/test_b.py scripts/helper.py README.md)"
+ok "quick: only the changed test files run, sequentially (no xdist)" \
+  'grep -Fxq "RUN: python3 -m pytest -q -p no:cacheprovider -rfE scripts/sub/test_b.py" <<<"$pp_quick" && grep -Fq "1 of 2 scripts/ test files (quick: changed files)" <<<"$pp_quick"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pp_quick_none="$(GITHUB_ACTIONS='' pass_probe 1 1 1 1 0 scripts/helper.py)"
+ok "quick: no changed test file -> the pass is skipped with a note" \
+  'grep -Fq "SAY:   quick: no scripts/ test file changed since the base — pytest pass skipped" <<<"$pp_quick_none" && ! grep -q "^RUN:" <<<"$pp_quick_none" && grep -Fxq "FAIL=0" <<<"$pp_quick_none"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pp_quick_nobase="$(GITHUB_ACTIONS='' pass_probe 1 0 1 1 0 scripts/a_test.py)"
+ok "quick without a base ref: the pass is skipped, never the full minutes-long run" \
+  'grep -Fq "SAY:   quick: no base ref resolved — pytest pass skipped" <<<"$pp_quick_nobase" && ! grep -q "^RUN:" <<<"$pp_quick_nobase"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pp_empty="$(PROBE_EMPTY_SCOPE=1 GITHUB_ACTIONS='' pass_probe 0 0 1 1 0)"
+ok "an empty pytest scope is a FAIL (discovery failed), not a silent pass" \
+  'grep -Fxq "ERR: pytest pass scope is empty (discovery failed?)" <<<"$pp_empty" && ! grep -q "^RUN:" <<<"$pp_empty"'
 
 # --- suite summary-line contract ------------------------------------------
 # The harness echoes each suite's own `PASS=<n> FAIL=<n>` tally. A suite that

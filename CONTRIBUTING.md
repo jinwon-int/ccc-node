@@ -119,8 +119,9 @@ bash scripts/quick-check.sh --verbose  # also print every per-file ok line
 It runs `CCC_HARNESS_PHASE=quick bash scripts/validate-harness.sh` — the same
 static-phase code path CI runs, with shellcheck and the interpreter-call-site
 scan limited to files changed since the base ref (`--base REF`, default the
-merge-base with `origin/main`) and only four measured-slow inline suites
-skipped (`QUICK_SKIP_SUITES`); every other check — node-name ratchet, skill
+merge-base with `origin/main`), only four measured-slow inline suites
+skipped (`QUICK_SKIP_SUITES`) and the scripts/ pytest pass limited to the
+test files changed since the base ref; every other check — node-name ratchet, skill
 registry, skill pre-validation, architecture/side-effect contracts, tree guards
 such as the doctor cron-marker registry, … — still runs, plus the changelog-fragment
 check and `ruff` on changed `*.py` when ruff is installed. These are the
@@ -158,7 +159,7 @@ the static phase plus six shards in parallel; see
 [`docs/ci-governance.md`](docs/ci-governance.md)):
 
 ```bash
-CCC_HARNESS_PHASE=static bash scripts/validate-harness.sh    # no hook suites; ~2.5 min, mostly shellcheck
+CCC_HARNESS_PHASE=static bash scripts/validate-harness.sh    # no hook suites; mostly shellcheck + the scripts/ pytest pass (~2 min on 4 xdist workers)
 CCC_HARNESS_PHASE=hook-tests CCC_HARNESS_SHARD=1/6 bash scripts/validate-harness.sh
 ```
 

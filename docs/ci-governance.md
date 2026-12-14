@@ -55,9 +55,10 @@ strand them, and the aggregator already covers them).
 
 `CCC_HARNESS_PHASE=quick` (#2611) is a **local-only** pre-push phase, entered
 through `scripts/quick-check.sh`: the static phase with shellcheck and the
-interpreter-call-site scan limited to files changed since a base ref and only
-the measured-slow inline suites on `QUICK_SKIP_SUITES` skipped. No CI job runs
-it and it gates nothing —
+interpreter-call-site scan limited to files changed since a base ref, only
+the measured-slow inline suites on `QUICK_SKIP_SUITES` skipped, and the
+scripts/ pytest pass limited to the test files changed since that base. No CI
+job runs it and it gates nothing —
 `validate-harness-static` keeps running the full static phase.
 
 ## validate-harness discovery rules (issue #1484)
@@ -73,6 +74,7 @@ contributor has to know:
 | umask-0002 re-runs | suites whose leading comment block carries the exact line `# harness: umask-rerun` | the marker itself (`UMASK_MARKER`) | empty set = FAIL |
 | `py_compile` | every tracked `*.py` outside `PY_COMPILE_EXCLUDE` prefixes | `PY_COMPILE_EXCLUDE=(bridge/)` — bridge has its own pytest/mypy | empty scope = FAIL |
 | shellcheck (warning level) | every tracked `*.sh` plus `SC_SCOPE_EXTRA` (suffix-less scripts) — nothing carved out | `SC_SCOPE_EXTRA` only (the `SC_WARN_BASELINE` ratchet was burned down and retired in #1510) | stale entry = FAIL; any warning-level finding in any tracked script = FAIL |
+| scripts/ pytest pass (#3139) | every tracked `scripts/**/test_*.py` and `*_test.py` (pyproject `python_files`), run by ONE `pytest` invocation on `CCC_HARNESS_PYTEST_PYTHON` (default `python3`; the `validate-harness-static` job passes a setup-python install kept off PATH, so the rest of the job stays on the runner's bare python3) under the `CCC_*`/`NUNCHI_*` scrub (pytest-xdist `--dist loadfile` when importable) | `PYTEST_EXCLUDE` — files the pass must not collect, each with a reason comment (no TestCase; needs the bridge venv) | stale or no-op exclude = FAIL; empty scope = FAIL; no pytest >= 7 = skip with a note, FAIL under GitHub Actions |
 
 Practical rules:
 
@@ -89,9 +91,15 @@ Practical rules:
   justify a single-line `# shellcheck disable=SCxxxx` next to it. A
   repo-wide error-level sweep with no exclusions runs as a backstop.
 - A new `*.py` outside `bridge/` is syntax-compiled automatically.
+- A new `scripts/` python test (`test_*.py` / `*_test.py`) runs in the static
+  phase's pytest pass as soon as it is tracked, with nothing but python3 +
+  pytest (a test that needs the bridge venv goes to `PYTEST_EXCLUDE` and a
+  ci.yml python-lint step). Until #3139 PR2-4 land, the old wiring is still
+  required as well: `tests/test_scripts_test_collection.py` (#1528) wants the
+  file named in validate-harness.sh, a ci.yml pytest step or a `*.test.sh`.
 - `bash scripts/validate-harness.sh --dump-plan` prints the discovered plan as
   `<kind><TAB><path>` lines (kinds: `suite`, `umask-rerun`, `py_compile`,
-  `shellcheck-warning`) and is the seam for diffing plans across revisions.
+  `shellcheck-warning`, `pytest`) and is the seam for diffing plans across revisions.
   `CCC_HARNESS_LIST_ONLY=1` still prints the shard assignment.
 
 ## Dependency lock governance (issue #349)
