@@ -989,6 +989,8 @@ def _usage_title(snapshot: UsageSnapshot) -> str:
         return "Codex"
     if snapshot.provider == "piri":
         return "Piri"
+    if snapshot.provider == "crush":
+        return "Crush"
     return snapshot.service or "Claude Code"
 
 
