@@ -1,27 +1,27 @@
-"""Matrix frontend: Danso long-task commands and recovery offers (#1895 PR-A).
+"""Room frontends: Danso long-task commands and recovery offers (#1895 PR-A).
 
 The Telegram ``DansoRecoveryMixin`` discipline is reused unchanged; these tests
-pin the Matrix channel ports around it: numbered text menus over the outbox,
-owner-only choices, typed ``1/2/3`` answered inside the served turn, and a
-restart scan that *offers* but never dispatches.
+pin the room bot core's channel ports around it: numbered text menus over the
+notice queue, owner-only choices, typed ``1/2/3`` answered inside the served
+turn, and a restart scan that *offers* but never dispatches. Driven through the
+neutral ``FakeRoomBot`` (#3138 PR 5). Recovery replies (``_send_smart``) and
+the turn answer take the production paths — a room notice and the turn result —
+since the formatted direct-send test seam is gone.
 """
 from __future__ import annotations
 
 from pathlib import Path
-import sys
-import types
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
-from telegram_bot.core.bot_danso_recovery import AUTO_RESUME_NOTICE, OFFER, RECOVERY_TEXT_MENU
+from telegram_bot.core.danso_recovery_flow import AUTO_RESUME_NOTICE, OFFER, RECOVERY_TEXT_MENU
 from telegram_bot.core.danso_worker import TASK_RESUME_CONTROL
-from telegram_bot.core.matrix.bot import MatrixBot
 from telegram_bot.core.project_chat_types import ChatResponse
 from test_danso_recovery import snapshot
-from test_matrix_bot import DM_ROOM, KID, OWNER, FakeProjectChat, FakeSink, FormattedTransport, _job, _settings
+from room_frontend_fakes import DM_ROOM, FakeProjectChat, FakeRoomBot, FakeSink, FakeTransport, KID, OWNER, _job, _settings, install_room_config
 from test_session_provider import make_manager
 
 pytestmark = pytest.mark.anyio
@@ -33,31 +33,17 @@ def anyio_backend() -> str:
 
 
 @pytest.fixture
-def matrix_config(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Same shape as test_matrix_bot's fixture; defined here because pytest keys fixtures on the attribute name."""
+def room_config(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The owner's DM, no family room (the shared fixture has one)."""
 
     config = {
-        "homeserver": "https://matrix.example.org",
-        "account": "@bridge:example.org",
-        "device_id": "DEV",
         "owner": OWNER,
         "rooms": [DM_ROOM],
         "family_rooms": [],
         "family_users": [KID, OWNER],
-        "not_before_ms": 0,
         "loaded_from": [],
     }
-    module = types.ModuleType("telegram_bot.core.matrix.state")
-
-    def load_config(path: Path) -> dict[str, Any]:
-        config["loaded_from"].append(Path(path))
-        return dict(config)
-
-    module.load_config = load_config  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "telegram_bot.core.matrix.state", module)
-    return config
-
-
+    return install_room_config(monkeypatch, config)
 
 
 class RecoveryProjectChat(FakeProjectChat):
@@ -70,14 +56,14 @@ class RecoveryProjectChat(FakeProjectChat):
 
 async def _danso_bot(
     tmp_path: Path, *, state: str = "paused", allowed: bool = True, stored_session: str | None = "sid"
-) -> tuple[MatrixBot, RecoveryProjectChat, Any, FormattedTransport]:
+) -> tuple[FakeRoomBot, RecoveryProjectChat, Any, FakeTransport]:
     settings = _settings(
         tmp_path, agent_provider="danso", danso_long_task_enabled=True, bash_policy="auto-approve"
     )
     chat = RecoveryProjectChat(state, allowed)
     manager = make_manager(tmp_path, "danso")
-    bot = MatrixBot(settings, project_chat=chat, session_manager=manager, clock=SimpleNamespace(time=lambda: 1_700_000_000.0))
-    transport = FormattedTransport({}, bot.runner)
+    bot = FakeRoomBot(settings, project_chat=chat, session_manager=manager, clock=SimpleNamespace(time=lambda: 1_700_000_000.0))
+    transport = FakeTransport({}, bot.runner)
     bot._transport = transport
     user_id, chat_id, _room = bot._job_identity(_job("hello"), "direct")  # registers the DM room mapping
     if stored_session:
@@ -89,17 +75,17 @@ async def _danso_bot(
     return bot, chat, manager, transport
 
 
-async def _turn(bot: MatrixBot, body: str, *, sender: str = OWNER) -> Any:
+async def _turn(bot: FakeRoomBot, body: str, *, sender: str = OWNER) -> Any:
     return await bot.runner.run(_job(body, sender=sender), sink=FakeSink(), session_id=None, room_kind="direct")
 
 
-def _session(bot: MatrixBot, manager: Any, sender: str = OWNER):
+def _session(bot: FakeRoomBot, manager: Any, sender: str = OWNER):
     user_id, chat_id, _ = bot._job_identity(_job("x", sender=sender), "direct")
     return manager.get_session(bot._conversation_key(user_id, chat_id))
 
 
 @pytest.mark.anyio
-async def test_task_pause_maps_native_status_to_reply(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_task_pause_maps_native_status_to_reply(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, _manager, _transport = await _danso_bot(tmp_path)
     result = await _turn(bot, "/task_pause")
     chat.request_danso_task_pause.assert_awaited_once()
@@ -110,7 +96,7 @@ async def test_task_pause_maps_native_status_to_reply(tmp_path: Path, matrix_con
 
 
 @pytest.mark.anyio
-async def test_task_commands_refuse_without_long_task_mode(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_task_commands_refuse_without_long_task_mode(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, _manager, _transport = await _danso_bot(tmp_path)
     bot._settings.danso_long_task_enabled = False
     for command in ("/task_pause", "/task_recover", "/task_resume"):
@@ -120,7 +106,7 @@ async def test_task_commands_refuse_without_long_task_mode(tmp_path: Path, matri
 
 
 @pytest.mark.anyio
-async def test_task_recover_offers_numbered_text_menu_over_outbox(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_task_recover_offers_numbered_text_menu_over_outbox(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, manager, transport = await _danso_bot(tmp_path)
     result = await _turn(bot, "/task_recover")
     assert result.text == ""  # the offer itself was delivered as a notice
@@ -133,7 +119,7 @@ async def test_task_recover_offers_numbered_text_menu_over_outbox(tmp_path: Path
 
 
 @pytest.mark.anyio
-async def test_typed_one_resumes_through_explicit_path_inside_the_turn(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_typed_one_resumes_through_explicit_path_inside_the_turn(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, manager, transport = await _danso_bot(tmp_path)
     await _turn(bot, "/task_recover")
     chat.response = ChatResponse(content="resumed answer", session_id="sid")
@@ -145,14 +131,14 @@ async def test_typed_one_resumes_through_explicit_path_inside_the_turn(tmp_path:
     assert call["resume_task"] is True and call["new_session"] is False and call["session_id"] == "sid"
     assert callable(call["dispatch_guard"]) and call["dispatch_guard"]()
     assert OFFER not in await _session(bot, manager)  # one-shot claim consumed
-    assert any("resumed answer" in body for _room, body, _html in transport.formatted)
+    assert (DM_ROOM, "resumed answer") in transport.notices
     # A second "1" has nothing to claim and is an ordinary message again.
     await _turn(bot, "1")
     assert len(chat.calls) == 2 and chat.calls[1]["user_message"] == "1"
 
 
 @pytest.mark.anyio
-async def test_typed_one_without_resume_allowed_starts_evidence_first_new_session(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_typed_one_without_resume_allowed_starts_evidence_first_new_session(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, _manager, _transport = await _danso_bot(tmp_path, state="pending_provider", allowed=False)
     await _turn(bot, "/task_recover")
     await _turn(bot, "1")
@@ -162,21 +148,21 @@ async def test_typed_one_without_resume_allowed_starts_evidence_first_new_sessio
 
 
 @pytest.mark.anyio
-async def test_offer_is_a_card_and_its_line_answers_like_the_number(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_offer_is_a_card_and_its_line_answers_like_the_number(tmp_path: Path, room_config: dict[str, Any]) -> None:
     """#2676: answer-needed header above `1. 이어서 진행`; the card's `3. 상태만 확인` line answers like `3`."""
     bot, chat, _manager, transport = await _danso_bot(tmp_path)
     await _turn(bot, "/task_recover")
     assert "[Answer needed] choose one\n1. 이어서 진행\n2. 새 작업 시작\n3. 상태만 확인" in transport.notices[0][1]
     await _turn(bot, "3. 상태만 확인")
-    assert chat.calls == [] and any("중단 상태" in body for _r, body, _h in transport.formatted)
+    assert chat.calls == [] and len(transport.notices) == 2 and "중단 상태" in transport.notices[1][1]
 
 
 @pytest.mark.anyio
-async def test_typed_two_and_three_never_call_the_provider(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_typed_two_and_three_never_call_the_provider(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, manager, transport = await _danso_bot(tmp_path)
     await _turn(bot, "/task_recover")
     await _turn(bot, "3")
-    assert chat.calls == [] and any("중단 상태" in body for _r, body, _h in transport.formatted)
+    assert chat.calls == [] and len(transport.notices) == 2 and "중단 상태" in transport.notices[1][1]
     await _turn(bot, "2")
     assert chat.calls == []
     session = await _session(bot, manager)
@@ -184,8 +170,8 @@ async def test_typed_two_and_three_never_call_the_provider(tmp_path: Path, matri
 
 
 @pytest.mark.anyio
-async def test_non_owner_cannot_see_or_answer_offers(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
-    from telegram_bot.core.matrix.bot import NON_OWNER_TURN_REFUSED, OWNER_ONLY_COMMAND
+async def test_non_owner_cannot_see_or_answer_offers(tmp_path: Path, room_config: dict[str, Any]) -> None:
+    from telegram_bot.core.frontend.room_bot import NON_OWNER_TURN_REFUSED, OWNER_ONLY_COMMAND
 
     bot, chat, manager, transport = await _danso_bot(tmp_path)
     await _turn(bot, "/task_recover")  # owner creates the offer
@@ -204,30 +190,30 @@ async def test_non_owner_cannot_see_or_answer_offers(tmp_path: Path, matrix_conf
 
 
 @pytest.mark.anyio
-async def test_failed_turn_is_followed_by_the_offer_after_the_failure_text(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_failed_turn_is_followed_by_the_offer_after_the_failure_text(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, manager, transport = await _danso_bot(tmp_path, state="failed", allowed=False)
     chat.response = ChatResponse(content="❌ Processing failed: boom", success=False, session_id="sid")
     result = await _turn(bot, "do the thing")
     assert result.status == "error"
-    assert transport.formatted and "boom" in transport.formatted[0][1]
+    assert "boom" in result.text  # the turn's own reply, delivered by the transport
     assert len(transport.notices) == 1 and RECOVERY_TEXT_MENU in transport.notices[0][1]
     assert (await _session(bot, manager))[OFFER]["token"]
 
 
 @pytest.mark.anyio
-async def test_task_resume_dispatches_explicit_resume_and_reports_missing_task(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_task_resume_dispatches_explicit_resume_and_reports_missing_task(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, _manager, transport = await _danso_bot(tmp_path)
     chat.response = ChatResponse(content="continued", session_id="sid")
     result = await _turn(bot, "/task_resume")
     assert chat.calls[0]["user_message"] == TASK_RESUME_CONTROL and chat.calls[0]["resume_task"] is True
-    assert result.streamed is True and any("continued" in b for _r, b, _h in transport.formatted)
+    assert result.streamed is False and result.text == "continued"
     fresh, chat2, _m, _t = await _danso_bot(tmp_path / "fresh", stored_session=None)
     assert (await _turn(fresh, "/task_resume")).text.startswith("📭 No paused Danso long task")
     assert chat2.calls == []
 
 
 @pytest.mark.anyio
-async def test_startup_scan_offers_but_never_dispatches(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_startup_scan_offers_but_never_dispatches(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, manager, transport = await _danso_bot(tmp_path)
     await bot._startup_danso_recovery_scan()
     assert len(transport.notices) == 1 and RECOVERY_TEXT_MENU in transport.notices[0][1]
@@ -238,7 +224,7 @@ async def test_startup_scan_offers_but_never_dispatches(tmp_path: Path, matrix_c
 
 
 @pytest.mark.anyio
-async def test_claude_provider_never_scans_or_offers(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_claude_provider_never_scans_or_offers(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, _manager, transport = await _danso_bot(tmp_path)
     bot._settings.agent_provider = "claude"
     await bot._startup_danso_recovery_scan()
@@ -249,7 +235,7 @@ async def test_claude_provider_never_scans_or_offers(tmp_path: Path, matrix_conf
 
 # ---- PR-A2: restart automatic resume runs as a transport self-job
 
-class SelfJobTransport(FormattedTransport):
+class SelfJobTransport(FakeTransport):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.self_jobs: list[tuple[str, str, str]] = []
@@ -267,14 +253,14 @@ async def _auto_bot(tmp_path: Path, **kw: Any):
     return bot, chat, manager, transport
 
 
-async def _run_self_job(bot: MatrixBot, transport: SelfJobTransport) -> Any:
+async def _run_self_job(bot: FakeRoomBot, transport: SelfJobTransport) -> Any:
     room, body, key = transport.self_jobs[-1]
     job = _job(body, room=room, event_id="$self-" + key)
     return await bot.runner.run(job, sink=FakeSink(), session_id=None, room_kind="direct")
 
 
 @pytest.mark.anyio
-async def test_restart_scan_queues_a_self_job_instead_of_dispatching(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_restart_scan_queues_a_self_job_instead_of_dispatching(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, manager, transport = await _auto_bot(tmp_path)
     await bot._startup_danso_recovery_scan()
     assert chat.calls == [] and transport.notices == []  # no dispatch, no menu
@@ -289,7 +275,7 @@ async def test_restart_scan_queues_a_self_job_instead_of_dispatching(tmp_path: P
 
 
 @pytest.mark.anyio
-async def test_self_job_turn_performs_the_automatic_resume_with_the_room_sink(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_self_job_turn_performs_the_automatic_resume_with_the_room_sink(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, manager, transport = await _auto_bot(tmp_path)
     await bot._startup_danso_recovery_scan()
     chat.response = ChatResponse(content="resumed", session_id="sid")
@@ -303,7 +289,7 @@ async def test_self_job_turn_performs_the_automatic_resume_with_the_room_sink(tm
     assert session["danso_recovery_auto_resumed"] == snapshot("paused", True).fingerprint
     assert OFFER not in session
     assert any(AUTO_RESUME_NOTICE.split("{")[0] in text for _room, text in transport.notices)
-    assert any("resumed" in body for _r, body, _h in transport.formatted)
+    assert (DM_ROOM, "resumed") in transport.notices
     # Unchanged journal after the attempt: the next scan offers the menu, never a second self-job.
     await bot._startup_danso_recovery_scan()
     assert len(transport.self_jobs) == 1
@@ -311,7 +297,7 @@ async def test_self_job_turn_performs_the_automatic_resume_with_the_room_sink(tm
 
 
 @pytest.mark.anyio
-async def test_self_job_retries_once_after_a_stale_lock_refusal(tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_self_job_retries_once_after_a_stale_lock_refusal(tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     bot, chat, manager, transport = await _auto_bot(tmp_path)
     bot._settings.danso_recovery_auto_resume_retry_delay_seconds = 5
     slept: list[float] = []
@@ -329,13 +315,13 @@ async def test_self_job_retries_once_after_a_stale_lock_refusal(tmp_path: Path, 
     chat.process_message = process_message  # type: ignore[method-assign]
     await _run_self_job(bot, transport)
     assert len(chat.calls) == 2 and slept == [5]
-    assert any("continued" in body for _r, body, _h in transport.formatted)
+    assert (DM_ROOM, "continued") in transport.notices
     assert OFFER not in await _session(bot, manager)
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("why", ["not_resumable", "opt_in_off"])
-async def test_scan_offers_menu_when_auto_resume_is_not_eligible(tmp_path: Path, matrix_config: dict[str, Any], why: str) -> None:
+async def test_scan_offers_menu_when_auto_resume_is_not_eligible(tmp_path: Path, room_config: dict[str, Any], why: str) -> None:
     kw = {"state": "pending_provider", "allowed": False} if why == "not_resumable" else {}
     bot, chat, manager, transport = await _auto_bot(tmp_path, **kw)
     if why == "opt_in_off":
@@ -346,12 +332,12 @@ async def test_scan_offers_menu_when_auto_resume_is_not_eligible(tmp_path: Path,
 
 
 @pytest.mark.anyio
-async def test_foreign_or_malformed_self_jobs_never_dispatch(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_foreign_or_malformed_self_jobs_never_dispatch(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, chat, manager, transport = await _auto_bot(tmp_path)
     await bot._startup_danso_recovery_scan()
     room, body, key = transport.self_jobs[0]
     kid_job = _job(body, room=room, sender=KID, event_id="$self-" + key)
-    from telegram_bot.core.matrix.bot import NON_OWNER_TURN_REFUSED
+    from telegram_bot.core.frontend.room_bot import NON_OWNER_TURN_REFUSED
 
     result = await bot.runner.run(kid_job, sink=FakeSink(), session_id=None, room_kind="direct")
     assert result.text == NON_OWNER_TURN_REFUSED and chat.calls == []  # owner-operator (#1955)

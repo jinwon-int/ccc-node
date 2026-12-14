@@ -1,36 +1,39 @@
-"""Matrix frontend: durable external waits are watched, not just recorded (#1934).
+"""Room frontends: durable external waits are watched, not just recorded (#1934).
 
 The Telegram lifecycle builds ``ExternalWaitMonitor``; ``MatrixBot`` never
 did, so a Matrix ``gh-ci-wait`` registration answered ``ok``, wrote the
-record — and nothing ever polled it. These tests pin the Matrix wiring:
+record — and nothing ever polled it. These tests pin the room bot core wiring:
 the shared monitor built against this frontend's own registry home, the
 resume handed to the waiting room as a durable self-job (the #1895
 mechanism), and the self-job turn running the prompt as an ordinary turn.
+
+#3138 PR 5: this is the room bot core 「한데」 runs too, so it is driven through
+the neutral ``room_frontend_fakes.FakeRoomBot`` instead of ``MatrixBot``.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-import sys
-import types
 from typing import Any
 
 import pytest
 
-from telegram_bot.core.matrix.bot import SELF_JOB_EXTERNAL_WAIT_RESUME, MatrixBot
+from telegram_bot.core.frontend.room_bot import SELF_JOB_EXTERNAL_WAIT_RESUME
 from telegram_bot.core.project_chat_types import ChatResponse
-from test_matrix_bot import (
+from room_frontend_fakes import (
     DM_ROOM,
     FAMILY_ROOM,
-    KID,
-    OWNER,
     FakeProjectChat,
+    FakeRoomBot,
     FakeSessionManager,
     FakeSink,
+    KID,
+    OWNER,
     _job,
     _resume_existing_session,
     _settings,
+    install_room_config,
 )
 
 pytestmark = pytest.mark.anyio
@@ -42,29 +45,17 @@ def anyio_backend() -> str:
 
 
 @pytest.fixture
-def matrix_config(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Same shape as test_matrix_bot's fixture; defined here because pytest keys fixtures on the attribute name."""
+def room_config(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The owner's DM only (the shared fixture also has a family room)."""
 
     config = {
-        "homeserver": "https://matrix.example.org",
-        "account": "@bridge:example.org",
-        "device_id": "DEV",
         "owner": OWNER,
         "rooms": [DM_ROOM],
         "family_rooms": [],
         "family_users": [OWNER],
-        "not_before_ms": 0,
         "loaded_from": [],
     }
-    module = types.ModuleType("telegram_bot.core.matrix.state")
-
-    def load_config(path: Path) -> dict[str, Any]:
-        config["loaded_from"].append(Path(path))
-        return dict(config)
-
-    module.load_config = load_config  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "telegram_bot.core.matrix.state", module)
-    return config
+    return install_room_config(monkeypatch, config)
 
 
 class SelfJobTransport:
@@ -80,15 +71,15 @@ class SelfJobTransport:
         return "$self-" + key
 
 
-def _bot(tmp_path: Path, **overrides: Any) -> tuple[MatrixBot, FakeProjectChat, FakeSessionManager]:
+def _bot(tmp_path: Path, **overrides: Any) -> tuple[FakeRoomBot, FakeProjectChat, FakeSessionManager]:
     settings = _settings(tmp_path, **overrides)
     chat = FakeProjectChat()
     manager = FakeSessionManager(provider=settings.agent_provider)
-    bot = MatrixBot(settings, project_chat=chat, session_manager=manager, clock=None)
+    bot = FakeRoomBot(settings, project_chat=chat, session_manager=manager, clock=None)
     return bot, chat, manager
 
 
-def _owner_ids(bot: MatrixBot) -> tuple[int, int]:
+def _owner_ids(bot: FakeRoomBot) -> tuple[int, int]:
     user_id = bot.ids.user_id(OWNER)
     chat_id = bot.ids.chat_id(DM_ROOM, OWNER, direct=True)
     return user_id, chat_id
@@ -99,7 +90,7 @@ def _owner_ids(bot: MatrixBot) -> tuple[int, int]:
 
 @pytest.mark.anyio
 async def test_monitor_is_off_when_the_env_flag_is_zero(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, matrix_config: dict[str, Any]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, room_config: dict[str, Any]
 ) -> None:
     monkeypatch.setenv("CCC_EXTERNAL_WAIT_ENABLED", "0")
     bot, _chat, _manager = _bot(tmp_path)
@@ -108,7 +99,7 @@ async def test_monitor_is_off_when_the_env_flag_is_zero(
 
 @pytest.mark.anyio
 async def test_monitor_defaults_on_and_uses_this_frontends_registry_home(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, _chat, _manager = _bot(tmp_path)
     monitor = bot._build_external_wait_monitor()
@@ -123,7 +114,7 @@ async def test_monitor_defaults_on_and_uses_this_frontends_registry_home(
 
 @pytest.mark.anyio
 async def test_resume_is_enqueued_as_a_durable_self_job_in_the_waiting_room(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, _chat, _manager = _bot(tmp_path)
     transport = SelfJobTransport()
@@ -153,7 +144,7 @@ async def test_resume_is_enqueued_as_a_durable_self_job_in_the_waiting_room(
 
 @pytest.mark.anyio
 async def test_resume_returns_false_without_a_transport_or_room(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, _chat, _manager = _bot(tmp_path)
     user_id, chat_id = _owner_ids(bot)
@@ -167,7 +158,7 @@ async def test_resume_returns_false_without_a_transport_or_room(
 
 @pytest.mark.anyio
 async def test_session_lookup_resolves_the_conversations_current_session(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, _chat, manager = _bot(tmp_path)
     user_id, chat_id = _owner_ids(bot)
@@ -181,7 +172,7 @@ async def test_session_lookup_resolves_the_conversations_current_session(
 
 @pytest.mark.anyio
 async def test_external_wait_self_job_runs_the_prompt_as_an_ordinary_turn(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, chat, manager = _bot(tmp_path)
     _resume_existing_session(bot, manager, "s-0")
@@ -205,7 +196,7 @@ async def test_external_wait_self_job_runs_the_prompt_as_an_ordinary_turn(
 
 @pytest.mark.anyio
 async def test_external_wait_self_job_ignores_a_blank_prompt_and_other_kinds(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
     bot, chat, _manager = _bot(tmp_path)
 
@@ -227,21 +218,21 @@ async def test_external_wait_self_job_ignores_a_blank_prompt_and_other_kinds(
 # --- #1955: the continuation runs as the person who registered the wait ----------
 
 
-def _with_family_room(matrix_config: dict[str, Any]) -> None:
-    matrix_config["rooms"] = [DM_ROOM, FAMILY_ROOM]
-    matrix_config["family_rooms"] = [FAMILY_ROOM]
-    matrix_config["family_users"] = [KID, OWNER]
+def _with_family_room(room_config: dict[str, Any]) -> None:
+    room_config["rooms"] = [DM_ROOM, FAMILY_ROOM]
+    room_config["family_rooms"] = [FAMILY_ROOM]
+    room_config["family_users"] = [KID, OWNER]
 
 
-def _kid_ids(bot: MatrixBot) -> tuple[int, int]:
+def _kid_ids(bot: FakeRoomBot) -> tuple[int, int]:
     return bot.ids.user_id(KID), bot.ids.chat_id(FAMILY_ROOM, KID, direct=False)
 
 
 @pytest.mark.anyio
 async def test_family_room_wait_resumes_as_the_family_member(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
-    _with_family_room(matrix_config)
+    _with_family_room(room_config)
     # strict-project: owner-operator refuses every non-owner turn (#1955).
     bot, chat, _manager = _bot(tmp_path, bash_policy="auto-approve", execution_profile="strict-project")
     transport = SelfJobTransport()
@@ -273,9 +264,9 @@ async def test_family_room_wait_resumes_as_the_family_member(
 
 @pytest.mark.anyio
 async def test_resume_is_refused_for_an_unknown_or_unadmitted_requester(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
-    _with_family_room(matrix_config)
+    _with_family_room(room_config)
     bot, _chat, _manager = _bot(tmp_path)
     transport = SelfJobTransport()
     bot._transport = transport
@@ -288,7 +279,7 @@ async def test_resume_is_refused_for_an_unknown_or_unadmitted_requester(
         {"user_id": stranger, "chat_id": chat_id, "wait_id": "w"},  # not family
     ):
         assert await bot._enqueue_external_wait_resume(record, "p") is False
-    matrix_config["family_users"] = [OWNER]  # the kid was removed since registering
+    room_config["family_users"] = [OWNER]  # the kid was removed since registering
     bot._config = None
     assert await bot._enqueue_external_wait_resume({"user_id": kid_user, "chat_id": chat_id, "wait_id": "w"}, "p") is False
     assert transport.self_jobs == []
@@ -296,11 +287,11 @@ async def test_resume_is_refused_for_an_unknown_or_unadmitted_requester(
 
 @pytest.mark.anyio
 async def test_external_wait_self_job_refuses_a_mismatched_or_legacy_non_owner_job(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
-    from telegram_bot.core.matrix.bot import EXTERNAL_WAIT_RESUME_REFUSED
+    from telegram_bot.core.frontend.room_bot import EXTERNAL_WAIT_RESUME_REFUSED
 
-    _with_family_room(matrix_config)
+    _with_family_room(room_config)
     bot, chat, _manager = _bot(tmp_path, execution_profile="strict-project")
     owner_user = bot.ids.user_id(OWNER)
 
@@ -323,11 +314,11 @@ async def test_external_wait_self_job_refuses_a_mismatched_or_legacy_non_owner_j
 
 @pytest.mark.anyio
 async def test_family_resume_on_owner_operator_is_refused_by_the_turn_gate(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
-    from telegram_bot.core.matrix.bot import NON_OWNER_TURN_REFUSED
+    from telegram_bot.core.frontend.room_bot import NON_OWNER_TURN_REFUSED
 
-    _with_family_room(matrix_config)
+    _with_family_room(room_config)
     bot, chat, _manager = _bot(tmp_path, agent_provider="claude", bash_policy="auto-approve")
     user_id, _chat_id = _kid_ids(bot)
     text = json.dumps(
@@ -343,11 +334,11 @@ async def test_family_resume_on_owner_operator_is_refused_by_the_turn_gate(
 
 @pytest.mark.anyio
 async def test_family_resume_on_owner_operator_codex_is_refused_too(
-    tmp_path: Path, matrix_config: dict[str, Any]
+    tmp_path: Path, room_config: dict[str, Any]
 ) -> None:
-    from telegram_bot.core.matrix.bot import NON_OWNER_TURN_REFUSED
+    from telegram_bot.core.frontend.room_bot import NON_OWNER_TURN_REFUSED
 
-    _with_family_room(matrix_config)
+    _with_family_room(room_config)
     bot, chat, _manager = _bot(tmp_path, agent_provider="codex", bash_policy="auto-approve")
     user_id, _chat_id = _kid_ids(bot)
     text = json.dumps(

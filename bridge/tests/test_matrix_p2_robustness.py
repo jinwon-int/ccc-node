@@ -1,16 +1,15 @@
-"""Matrix frontend robustness P2 bundle (#1959).
+"""Matrix frontend robustness P2 bundle (#1959): the Matrix part.
 
-Retry backoff that never reset and ignored a 429's requested wait, id/room map
-writes without fsync, nio/aiohttp log records unfiltered on the default
-frontend, the matrix sub-package missing from the wheel, and a duplicated
-/skills dispatch path.
+Retry backoff that never reset and ignored a 429's requested wait, and the
+matrix sub-package missing from the wheel. The room bot core part (id/room map
+fsync, the transport log filter, /skills dispatch) is in
+``test_room_p2_robustness.py`` (#3138 PR 5).
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import sys
 from pathlib import Path
 import tomllib
@@ -20,15 +19,9 @@ from unittest.mock import patch
 
 import pytest
 
-from telegram_bot.core import matrix_ids
-from telegram_bot.core.matrix import bot as matrix_bot
-# #3138 PR 2: _DirectRoomMap looks _fsync_directory up in core.frontend.room_bot.
-from telegram_bot.core.frontend import room_bot
 from telegram_bot.core.matrix import transport as t
 from telegram_bot.core.matrix.transport import MatrixTemporaryError, MatrixTransport
-from test_matrix_bot import OWNER, FakeSink, _bot, _job
 from test_matrix_transport import fake_aiohttp
-from test_matrix_bot import matrix_config as _shared  # noqa: F401 - fixture registration below
 
 BRIDGE = Path(__file__).resolve().parents[1]
 
@@ -36,11 +29,6 @@ BRIDGE = Path(__file__).resolve().parents[1]
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
-
-
-@pytest.fixture
-def matrix_config(_shared: dict[str, Any]) -> dict[str, Any]:  # noqa: F811 - re-exposed under its own name
-    return _shared
 
 
 # --- retry: backoff reset + server-requested wait ------------------------------------
@@ -112,53 +100,6 @@ async def test_retry_after_parsing_is_bounded_and_fail_soft() -> None:
     assert t.retry_label(err) == "matrix-temporary-error"  # health label unchanged
 
 
-# --- durable id / direct-room maps -----------------------------------------------------
-
-
-def test_id_and_direct_room_maps_fsync_before_publishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[str] = []
-    real_fsync = matrix_ids.os.fsync
-
-    def fsync(fd: int) -> None:
-        calls.append("file")
-        real_fsync(fd)
-
-    monkeypatch.setattr(matrix_ids.os, "fsync", fsync)
-    monkeypatch.setattr(matrix_ids, "_fsync_directory", lambda path: calls.append("dir:" + Path(path).name))
-    monkeypatch.setattr(room_bot, "_fsync_directory", lambda path: calls.append("dir:" + Path(path).name))
-
-    ids = matrix_ids.MatrixIdMap(tmp_path / "ids" / "matrix-ids.json")
-    ids.user_id("@owner:example.org")
-    assert calls == ["file", "dir:ids"]
-    assert json.loads((tmp_path / "ids" / "matrix-ids.json").read_text())["ids"]
-
-    calls.clear()
-    rooms = matrix_bot._DirectRoomMap(tmp_path / "rooms" / "matrix-direct-rooms.json")
-    rooms.remember("@owner:example.org", "!dm:example.org")
-    assert calls == ["file", "dir:rooms"]
-    assert rooms.room_for("@owner:example.org") == "!dm:example.org"
-
-
-# --- transport log filter on the default frontend ------------------------------------------
-
-
-def test_transport_log_filter_withholds_client_records_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    root = logging.getLogger()
-    handler = logging.StreamHandler()
-    monkeypatch.setattr(root, "handlers", [handler])
-    matrix_bot._install_transport_log_filter()
-    matrix_bot._install_transport_log_filter()  # idempotent
-    filters = [f for f in handler.filters if isinstance(f, matrix_bot._TransportLogFilter)]
-    assert len(filters) == 1
-
-    leaky = logging.LogRecord("nio.client", logging.WARNING, __file__, 1, "GET %s", ("https://hs/?access_token=SECRET",), None)
-    assert filters[0].filter(leaky) is True
-    assert leaky.getMessage() == matrix_bot._TRANSPORT_LOG_WITHHELD
-    own = logging.LogRecord("telegram_bot.core.matrix.bot", logging.INFO, __file__, 1, "turn %s", ("ok",), None)
-    filters[0].filter(own)
-    assert own.getMessage() == "turn ok"
-
-
 # --- packaging -----------------------------------------------------------------------------
 
 
@@ -171,19 +112,3 @@ def test_every_core_subpackage_is_listed_for_the_wheel() -> None:
     }
     assert "telegram_bot.core.matrix" in subpackages
     assert subpackages <= packages
-
-
-# --- /skills uses the shared dispatch path, still on provider defaults ----------------------
-
-
-@pytest.mark.anyio
-async def test_skills_ignores_the_stored_model_and_starts_fresh(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
-    bot, chat, manager = _bot(tmp_path)
-    manager.rows[bot.ids.user_id(OWNER)] = {
-        "provider": manager.provider, "session_id": "s-old", "model": "gpt-5-mini", "effort": "high",
-    }
-    await bot.run_turn(_job("/skills"), sink=FakeSink(), session_id=None, room_kind="direct")
-    (call,) = chat.calls
-    assert call["new_session"] is True and call["session_id"] is None
-    assert call["model"] is None and call["effort"] is None
-    assert call["usage_mode"] == "interactive"

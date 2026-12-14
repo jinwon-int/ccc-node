@@ -1,4 +1,9 @@
-"""Live answer preview in the Matrix progress bubble (#1796, first stage; off by default)."""
+"""Live answer preview in the room progress bubble (#1796, first stage; off by default).
+
+The preview (``core.frontend.streaming``) and its wiring in the room bot core
+are shared by both room frontends; the wiring is driven through the neutral
+``FakeRoomBot`` (#3138 PR 5).
+"""
 
 from __future__ import annotations
 
@@ -13,14 +18,14 @@ from telegram_bot.core.agent_runtime import (
     TextDeltaEvent,
     ToolStartedEvent,
 )
-from telegram_bot.core.matrix.streaming import (
+from telegram_bot.core.frontend.streaming import (
     DEFAULT_INTERVAL_S,
     PREVIEW_MAX_CHARS,
     MatrixAnswerPreview,
     interval_from,
 )
 from telegram_bot.core.streaming_sink import StreamingSinkPort
-from test_matrix_bot import DM_ROOM, FakeSink, _bot, matrix_config  # noqa: F401 - fixture
+from room_frontend_fakes import DM_ROOM, FakeSink, _bot, room_config_fixture  # noqa: F401 - fixture
 from test_matrix_frontend_seams import _Runtime, _handler
 
 pytestmark = pytest.mark.anyio
@@ -146,10 +151,10 @@ async def test_the_real_handler_keeps_the_final_reply_and_delivers_intermediate_
     assert sink.statuses and sink.statuses[-1] is None, "no preview is left behind"
 
 
-# --- MatrixBot wiring ------------------------------------------------------------------
+# --- room bot core wiring ------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("matrix_config")
+@pytest.mark.usefixtures("room_config")
 def test_streaming_is_off_by_default(tmp_path: Path) -> None:
     bot, _chat, _manager = _bot(tmp_path)
     callbacks = bot._progress_callbacks(FakeSink(), DM_ROOM)
@@ -157,7 +162,7 @@ def test_streaming_is_off_by_default(tmp_path: Path) -> None:
     assert set(callbacks) == {"status_callback", "interim_message_callback"}
 
 
-@pytest.mark.usefixtures("matrix_config")
+@pytest.mark.usefixtures("room_config")
 async def test_streaming_on_passes_the_preview_and_holds_back_heartbeats(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -175,11 +180,11 @@ async def test_streaming_on_passes_the_preview_and_holds_back_heartbeats(
     assert sink.statuses == ["answer so far ▍"], "the heartbeat did not overwrite the preview"
 
 
-@pytest.mark.usefixtures("matrix_config")
+@pytest.mark.usefixtures("room_config")
 async def test_process_message_gets_the_preview_only_when_enabled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from test_matrix_bot import _job, _resume_existing_session
+    from room_frontend_fakes import _job, _resume_existing_session
 
     bot, chat, manager = _bot(tmp_path)
     _resume_existing_session(bot, manager)
@@ -206,7 +211,7 @@ async def test_a_frozen_preview_yields_the_bubble_to_the_heartbeat() -> None:
     assert sink.statuses[-1] == "🔧 Bash\ndone ▍", "the preview takes it back when it moves"
 
 
-@pytest.mark.usefixtures("matrix_config")
+@pytest.mark.usefixtures("room_config")
 async def test_heartbeats_pass_once_the_preview_stops_moving(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -229,9 +234,9 @@ async def test_heartbeats_pass_once_the_preview_stops_moving(
     assert sink.statuses[-1] == "⏳ 12m … (stalled?)"
 
 
-@pytest.mark.usefixtures("matrix_config")
+@pytest.mark.usefixtures("room_config")
 def test_family_rooms_never_get_the_preview(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from test_matrix_bot import FAMILY_ROOM
+    from room_frontend_fakes import FAMILY_ROOM
 
     monkeypatch.setenv("CCC_MATRIX_STREAMING", "1")
     bot, _chat, _manager = _bot(tmp_path)
@@ -240,7 +245,7 @@ def test_family_rooms_never_get_the_preview(tmp_path: Path, monkeypatch: pytest.
     assert "streaming_sink" not in bot._progress_callbacks(FakeSink(), "")
 
 
-@pytest.mark.usefixtures("matrix_config")
+@pytest.mark.usefixtures("room_config")
 async def test_the_skills_command_gets_the_preview_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CCC_MATRIX_STREAMING", "1")
     bot, chat, _manager = _bot(tmp_path)

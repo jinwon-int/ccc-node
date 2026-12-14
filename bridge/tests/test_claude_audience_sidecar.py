@@ -201,10 +201,11 @@ async def test_symlinked_map_dir_fails_closed(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
-async def test_matrix_turn_writes_sidecar_for_its_route(tmp_path: Path) -> None:
-    from telegram_bot.core.matrix.bot import MatrixBot
+async def test_room_frontend_turn_writes_sidecar_for_its_route(tmp_path: Path) -> None:
+    # #3138 PR 5: ``_save_session_id`` is the room bot core's (Matrix and 「한데」).
+    from telegram_bot.core.frontend.room_bot import RoomFrontendBot
 
-    bot = MatrixBot.__new__(MatrixBot)
+    bot = RoomFrontendBot.__new__(RoomFrontendBot)
     bot._settings = SimpleNamespace(
         agent_provider="claude",
         bridge_memory_mode="audience-scoped",

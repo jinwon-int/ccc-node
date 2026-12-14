@@ -1,4 +1,4 @@
-"""Matrix ``/revert`` (#2004): Telegram's two-step revert as a numbered text menu.
+"""Room ``/revert`` (#2004): Telegram's two-step revert as a numbered text menu.
 
 Telegram picks the message and then the mode with inline buttons; Matrix has
 none, so step 1 numbers the recent user messages (same transcript source and
@@ -6,6 +6,9 @@ limit), step 2 numbers the same modes, and the owner answers with a bare
 number (or the one-shot ``/revert <n> [<mode>]``). The transcript rewrite is
 the shared ``revert.revert_conversation``. Pending menus are per (room,
 sender), owner-only (#1955), expire, and never swallow an ordinary message.
+
+#3138 PR 5: this is the room bot core 「한데」 runs too, so it is driven through
+the neutral ``room_frontend_fakes.FakeRoomBot`` instead of ``MatrixBot``.
 """
 
 from __future__ import annotations
@@ -19,28 +22,23 @@ from typing import Any
 import pytest
 
 from telegram_bot.core import revert as revert_ops
-from telegram_bot.core.matrix import bot as matrix_bot
 # #3138 PR 2: the bot core reaches revert_ops through core.frontend.room_bot.
 from telegram_bot.core.frontend import room_bot
-from telegram_bot.core.matrix.bot import (
-    OWNER_ONLY_COMMAND,
-    REVERT_MENU_EXPIRED,
-    SUPPORTED_COMMANDS,
-    MatrixBot,
-)
+from telegram_bot.core.frontend.room_bot import OWNER_ONLY_COMMAND, REVERT_MENU_EXPIRED, SUPPORTED_COMMANDS
 from telegram_bot.core.project_chat_history import ProjectChatHistoryMixin
-from test_matrix_bot import (
+from room_frontend_fakes import (
     DM_ROOM,
     FAMILY_ROOM,
-    KID,
-    OWNER,
     FakeProjectChat,
+    FakeRoomBot,
     FakeSessionManager,
     FakeSink,
+    KID,
+    OWNER,
     _job,
     _settings,
 )
-from test_matrix_bot import matrix_config as _shared  # noqa: F401 - fixture registration below
+from room_frontend_fakes import room_config_fixture  # noqa: F401 - registers the room_config fixture
 
 pytestmark = pytest.mark.anyio
 
@@ -51,11 +49,6 @@ SESSION = "s-0"
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
-
-
-@pytest.fixture
-def matrix_config(_shared: dict[str, Any]) -> dict[str, Any]:  # noqa: F811 - re-exposed under its own name
-    return _shared
 
 
 class RevertProjectChat(ProjectChatHistoryMixin, FakeProjectChat):
@@ -94,20 +87,20 @@ class _Clock:
 
 def _revert_bot(
     tmp_path: Path, users: list[str] | None = None, **overrides: Any
-) -> tuple[MatrixBot, RevertProjectChat, FakeSessionManager, Path, _Clock]:
+) -> tuple[FakeRoomBot, RevertProjectChat, FakeSessionManager, Path, _Clock]:
     overrides.setdefault("agent_provider", "claude")
     settings = _settings(tmp_path, **overrides)
     chat = RevertProjectChat(tmp_path / "conversations")
     path = _transcript(chat.conversations_dir, users if users is not None else ["first", "second", "third"])
     manager = FakeSessionManager(provider=settings.agent_provider)
     clock = _Clock()
-    bot = MatrixBot(settings, project_chat=chat, session_manager=manager, clock=clock)
+    bot = FakeRoomBot(settings, project_chat=chat, session_manager=manager, clock=clock)
     owner = bot.ids.user_id(OWNER)
     manager.rows[owner] = {"provider": settings.agent_provider, "session_id": SESSION}
     return bot, chat, manager, path, clock
 
 
-async def _say(bot: MatrixBot, body: str, *, sender: str = OWNER, room: str = DM_ROOM, kind: str = "direct") -> str:
+async def _say(bot: FakeRoomBot, body: str, *, sender: str = OWNER, room: str = DM_ROOM, kind: str = "direct") -> str:
     result = await bot.run_turn(_job(body, sender=sender, room=room), sink=FakeSink(), session_id=None, room_kind=kind)
     return result.text
 
@@ -131,12 +124,12 @@ def spy(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, str, int]]:
 
 def test_revert_is_a_supported_owner_only_command() -> None:
     assert "revert" in SUPPORTED_COMMANDS
-    assert "revert" in matrix_bot._OWNER_ONLY_COMMANDS
-    assert MatrixBot._parse_command("/revert 2 conv") == ("revert", ["2", "conv"])
+    assert "revert" in room_bot._OWNER_ONLY_COMMANDS
+    assert FakeRoomBot._parse_command("/revert 2 conv") == ("revert", ["2", "conv"])
 
 
 async def test_list_select_mode_reverts_through_the_shared_executor(
-    tmp_path: Path, matrix_config: dict[str, Any], spy: list[tuple[Path, str, int]]
+    tmp_path: Path, room_config: dict[str, Any], spy: list[tuple[Path, str, int]]
 ) -> None:
     bot, chat, _manager, path, _clock = _revert_bot(tmp_path)
     owner = bot.ids.user_id(OWNER)
@@ -172,7 +165,7 @@ async def test_list_select_mode_reverts_through_the_shared_executor(
 
 
 async def test_one_shot_forms(
-    tmp_path: Path, matrix_config: dict[str, Any], spy: list[tuple[Path, str, int]]
+    tmp_path: Path, room_config: dict[str, Any], spy: list[tuple[Path, str, int]]
 ) -> None:
     bot, chat, _manager, path, _clock = _revert_bot(tmp_path)
 
@@ -191,7 +184,7 @@ async def test_one_shot_forms(
 
 
 async def test_non_owner_is_refused_and_menus_are_per_sender(
-    tmp_path: Path, matrix_config: dict[str, Any], spy: list[tuple[Path, str, int]]
+    tmp_path: Path, room_config: dict[str, Any], spy: list[tuple[Path, str, int]]
 ) -> None:
     bot, chat, manager, path, _clock = _revert_bot(tmp_path, execution_profile="strict-project")
     before = path.read_text(encoding="utf-8")
@@ -216,14 +209,14 @@ async def test_non_owner_is_refused_and_menus_are_per_sender(
 
 
 async def test_menu_expires(
-    tmp_path: Path, matrix_config: dict[str, Any], spy: list[tuple[Path, str, int]]
+    tmp_path: Path, room_config: dict[str, Any], spy: list[tuple[Path, str, int]]
 ) -> None:
     bot, chat, _manager, _path, clock = _revert_bot(tmp_path)
 
     await _say(bot, "/revert")
-    clock.now += matrix_bot._REVERT_CHOICE_TTL_S - 1
+    clock.now += room_bot._REVERT_CHOICE_TTL_S - 1
     assert (await _say(bot, "1")).startswith("🔄 Selected message:")  # still open; refreshes the TTL
-    clock.now += matrix_bot._REVERT_CHOICE_TTL_S
+    clock.now += room_bot._REVERT_CHOICE_TTL_S
     assert await _say(bot, "2") == REVERT_MENU_EXPIRED
     assert bot._revert_choices == {}
     assert chat.calls == [] and spy == []
@@ -233,10 +226,10 @@ async def test_menu_expires(
 
 
 async def test_invalid_numbers_and_arguments(
-    tmp_path: Path, matrix_config: dict[str, Any], spy: list[tuple[Path, str, int]]
+    tmp_path: Path, room_config: dict[str, Any], spy: list[tuple[Path, str, int]]
 ) -> None:
     bot, chat, _manager, _path, _clock = _revert_bot(tmp_path)
-    usage = MatrixBot._REVERT_USAGE
+    usage = FakeRoomBot._REVERT_USAGE
 
     assert await _say(bot, "/revert 9") == "❌ Invalid number, please try again."
     for body in ("/revert x", "/revert 1 bogus", "/revert 1 2 3", "/revert page", "/revert page 0", "/revert 1 6"):
@@ -253,7 +246,7 @@ async def test_invalid_numbers_and_arguments(
 
 
 async def test_ordinary_message_while_pending_runs_as_a_turn(
-    tmp_path: Path, matrix_config: dict[str, Any], spy: list[tuple[Path, str, int]]
+    tmp_path: Path, room_config: dict[str, Any], spy: list[tuple[Path, str, int]]
 ) -> None:
     bot, chat, _manager, _path, _clock = _revert_bot(tmp_path)
 
@@ -279,7 +272,7 @@ async def test_ordinary_message_while_pending_runs_as_a_turn(
 
 
 async def test_cancel_paths(
-    tmp_path: Path, matrix_config: dict[str, Any], spy: list[tuple[Path, str, int]]
+    tmp_path: Path, room_config: dict[str, Any], spy: list[tuple[Path, str, int]]
 ) -> None:
     bot, chat, _manager, path, _clock = _revert_bot(tmp_path)
     before = path.read_text(encoding="utf-8")
@@ -296,7 +289,7 @@ async def test_cancel_paths(
 
 
 async def test_summary_mode_does_not_touch_the_transcript(
-    tmp_path: Path, matrix_config: dict[str, Any], spy: list[tuple[Path, str, int]]
+    tmp_path: Path, room_config: dict[str, Any], spy: list[tuple[Path, str, int]]
 ) -> None:
     bot, chat, _manager, path, _clock = _revert_bot(tmp_path)
     before = path.read_text(encoding="utf-8")
@@ -304,7 +297,7 @@ async def test_summary_mode_does_not_touch_the_transcript(
     assert spy == [] and chat.cleared == [] and path.read_text(encoding="utf-8") == before
 
 
-async def test_provider_gates_and_missing_session(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_provider_gates_and_missing_session(tmp_path: Path, room_config: dict[str, Any]) -> None:
     for provider in ("piri", "danso"):
         bot, chat, _manager, _path, _clock = _revert_bot(tmp_path / provider, agent_provider=provider)
         assert await _say(bot, "/revert") == f"ℹ️ /revert is unavailable for {provider.title()} sessions."
@@ -325,7 +318,7 @@ async def test_provider_gates_and_missing_session(tmp_path: Path, matrix_config:
 
 
 async def test_session_change_closes_the_menu(
-    tmp_path: Path, matrix_config: dict[str, Any], spy: list[tuple[Path, str, int]]
+    tmp_path: Path, room_config: dict[str, Any], spy: list[tuple[Path, str, int]]
 ) -> None:
     bot, chat, manager, _path, _clock = _revert_bot(tmp_path)
     await _say(bot, "/revert")
@@ -337,7 +330,7 @@ async def test_session_change_closes_the_menu(
 
 
 async def test_pages_keep_absolute_numbers(
-    tmp_path: Path, matrix_config: dict[str, Any], spy: list[tuple[Path, str, int]]
+    tmp_path: Path, room_config: dict[str, Any], spy: list[tuple[Path, str, int]]
 ) -> None:
     users = [f"msg{n:02d}" for n in range(12)]
     bot, chat, _manager, _path, _clock = _revert_bot(tmp_path, users=users)
@@ -355,7 +348,7 @@ async def test_pages_keep_absolute_numbers(
     assert spy == [(chat.conversations_dir, SESSION, 0)]
 
 
-async def test_revert_menu_supersedes_a_resume_list(tmp_path: Path, matrix_config: dict[str, Any]) -> None:
+async def test_revert_menu_supersedes_a_resume_list(tmp_path: Path, room_config: dict[str, Any]) -> None:
     bot, _chat, manager, _path, _clock = _revert_bot(tmp_path)
     owner = bot.ids.user_id(OWNER)
     manager.rows[owner]["resume_list"] = [["s-9", "other", "claude"]]
@@ -410,7 +403,7 @@ def test_shared_executor_rejects_paths_outside_the_conversations_dir(tmp_path: P
 
 
 async def test_hande_card_line_answers_both_revert_steps(
-    tmp_path: Path, matrix_config: dict[str, Any], spy: list[tuple[Path, str, int]]
+    tmp_path: Path, room_config: dict[str, Any], spy: list[tuple[Path, str, int]]
 ) -> None:
     """#2676: the Hande card sends one `N. label` line; it answers like a bare number."""
 

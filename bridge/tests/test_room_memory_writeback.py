@@ -1,16 +1,18 @@
-"""Matrix must schedule the same durable memory pipeline as Telegram."""
+"""A room frontend must schedule the same durable memory pipeline as Telegram.
+
+Driven through the neutral ``FakeRoomBot`` (#3138 PR 5); the memory route the
+fake handler reports is still ``"matrix"``, the room frontends' route name.
+"""
 import asyncio
 import hashlib
 
 import pytest
 
-from test_matrix_bot import FakeSink, FakeTransport, _bot, _job
-from test_matrix_bot import matrix_config as _shared  # noqa: F401
+from room_frontend_fakes import FakeSink, FakeTransport, _bot, _job
+from room_frontend_fakes import room_config_fixture  # noqa: F401 - registers the room_config fixture
 from telegram_bot.core.memory_audience import resolve_memory_audience
 from telegram_bot.memory.distill_journal import DistillJournal
 from telegram_bot.memory.distill_types import DistillTrigger
-
-matrix_config = _shared
 
 
 @pytest.fixture
@@ -27,7 +29,7 @@ def wired_bot(tmp_path, **settings):
 
 
 @pytest.mark.anyio
-async def test_new_preserves_old_matrix_thread_and_channel_audience(tmp_path, matrix_config):
+async def test_new_preserves_old_matrix_thread_and_channel_audience(tmp_path, room_config):
     bot, chat, manager, journal = wired_bot(tmp_path, bridge_memory_mode="audience-scoped")
     await bot.run_turn(_job("remember"), sink=FakeSink(), session_id=None, room_kind="direct")
     user_id, chat_id, _ = bot._job_identity(_job("/new"), "direct")
@@ -42,7 +44,7 @@ async def test_new_preserves_old_matrix_thread_and_channel_audience(tmp_path, ma
 
 
 @pytest.mark.anyio
-async def test_checkpoint_counts_identical_text_by_event_and_failed_turns_do_not_count(tmp_path, matrix_config):
+async def test_checkpoint_counts_identical_text_by_event_and_failed_turns_do_not_count(tmp_path, room_config):
     bot, chat, _, journal = wired_bot(tmp_path, memory_distill_checkpoint_turns=2)
     for event in ("$a", "$b"):
         await bot.run_turn(_job("same", event_id=event), sink=FakeSink(), session_id=None, room_kind="direct")
@@ -54,7 +56,7 @@ async def test_checkpoint_counts_identical_text_by_event_and_failed_turns_do_not
 
 
 @pytest.mark.anyio
-async def test_resets_and_shutdown_preserve_old_threads_once(tmp_path, matrix_config):
+async def test_resets_and_shutdown_preserve_old_threads_once(tmp_path, room_config):
     bot, chat, manager, journal = wired_bot(tmp_path)
     await bot.run_turn(_job("first"), sink=FakeSink(), session_id=None, room_kind="direct")
     manager.auto_new = True
@@ -74,8 +76,8 @@ async def test_resets_and_shutdown_preserve_old_threads_once(tmp_path, matrix_co
 
 
 @pytest.mark.anyio
-async def test_family_and_private_jobs_never_share_private_audience(tmp_path, matrix_config):
-    from test_matrix_bot import FAMILY_ROOM, KID
+async def test_family_and_private_jobs_never_share_private_audience(tmp_path, room_config):
+    from room_frontend_fakes import FAMILY_ROOM, KID
     bot, chat, _, journal = wired_bot(
         tmp_path, bridge_memory_mode="audience-scoped", memory_distill_checkpoint_turns=1,
         execution_profile="strict-project",  # owner-operator refuses the kid (#1955)
@@ -90,7 +92,7 @@ async def test_family_and_private_jobs_never_share_private_audience(tmp_path, ma
 
 
 @pytest.mark.anyio
-async def test_disabled_distill_never_enqueues(tmp_path, matrix_config, monkeypatch):
+async def test_disabled_distill_never_enqueues(tmp_path, room_config, monkeypatch):
     bot, _, _, journal = wired_bot(tmp_path, memory_distill_provider="off", memory_distill_checkpoint_turns=1)
     await bot.run_turn(_job("hello"), sink=FakeSink(), session_id=None, room_kind="direct")
     await bot.run_turn(_job("/new"), sink=FakeSink(), session_id=None, room_kind="direct")
@@ -99,7 +101,7 @@ async def test_disabled_distill_never_enqueues(tmp_path, matrix_config, monkeypa
 
 
 @pytest.mark.anyio
-async def test_serving_runs_real_snapshot_extraction_and_private_sink(tmp_path, matrix_config):
+async def test_serving_runs_real_snapshot_extraction_and_private_sink(tmp_path, room_config):
     from test_distill_worker import SuccessfulBackend
     from telegram_bot.memory.codex_snapshot import CodexThreadSnapshotter
     from telegram_bot.memory.distill_guard import DistillGuard
@@ -126,7 +128,7 @@ async def test_serving_runs_real_snapshot_extraction_and_private_sink(tmp_path, 
             if jobs and jobs[0].local_sink_status is DistillLocalSinkStatus.DONE:
                 return
             await asyncio.sleep(.01)
-        pytest.fail("Matrix did not execute the composed memory pipeline")
+        pytest.fail("the room bot did not execute the composed memory pipeline")
     bot._transport_factory = lambda config, runner: FakeTransport(config, runner, script=script)
     await asyncio.wait_for(bot.serve(), timeout=5)
     done = [j for j in journal.list_jobs() if j.local_sink_status is DistillLocalSinkStatus.DONE]
@@ -137,7 +139,7 @@ async def test_serving_runs_real_snapshot_extraction_and_private_sink(tmp_path, 
 
 
 @pytest.mark.anyio
-async def test_clean_transport_exit_cancels_memory_worker(tmp_path, matrix_config):
+async def test_clean_transport_exit_cancels_memory_worker(tmp_path, room_config):
     bot, _, _, journal = wired_bot(tmp_path)
     entered, cancelled = asyncio.Event(), asyncio.Event()
     async def blocked(stop):
@@ -156,7 +158,7 @@ async def test_clean_transport_exit_cancels_memory_worker(tmp_path, matrix_confi
 
 
 @pytest.mark.anyio
-async def test_explicit_distill_is_queued_once_per_completed_turn(tmp_path, matrix_config):
+async def test_explicit_distill_is_queued_once_per_completed_turn(tmp_path, room_config):
     bot, _, _, journal = wired_bot(tmp_path)
     await bot.run_turn(_job("remember"), sink=FakeSink(), session_id=None, room_kind="direct")
     for _ in range(2):
@@ -166,7 +168,7 @@ async def test_explicit_distill_is_queued_once_per_completed_turn(tmp_path, matr
 
 
 @pytest.mark.anyio
-async def test_model_provider_change_queues_previous_thread_before_reset(tmp_path, matrix_config):
+async def test_model_provider_change_queues_previous_thread_before_reset(tmp_path, room_config):
     bot, _, manager, journal = wired_bot(tmp_path, bridge_memory_mode="audience-scoped")
     user_id, chat_id, _ = bot._job_identity(_job("/model gpt-5"), "direct")
     key = bot._conversation_key(user_id, chat_id)
@@ -180,7 +182,7 @@ async def test_model_provider_change_queues_previous_thread_before_reset(tmp_pat
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("provider,command", [("codex", "1"), ("piri", "/resume selected")])
-async def test_resume_queues_departing_thread_only_when_selection_changes(tmp_path, matrix_config, provider, command):
+async def test_resume_queues_departing_thread_only_when_selection_changes(tmp_path, room_config, provider, command):
     bot, _, manager, journal = wired_bot(tmp_path, agent_provider=provider)
     user_id, chat_id, _ = bot._job_identity(_job(command), "direct")
     key = bot._conversation_key(user_id, chat_id)
@@ -196,7 +198,7 @@ async def test_resume_queues_departing_thread_only_when_selection_changes(tmp_pa
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("success", [True, False])
-async def test_skills_preserves_previous_thread_and_checkpoints_only_success(tmp_path, matrix_config, success):
+async def test_skills_preserves_previous_thread_and_checkpoints_only_success(tmp_path, room_config, success):
     bot, chat, manager, journal = wired_bot(tmp_path, memory_distill_checkpoint_turns=1)
     user_id, chat_id, _ = bot._job_identity(_job("/skills"), "direct")
     key = bot._conversation_key(user_id, chat_id)

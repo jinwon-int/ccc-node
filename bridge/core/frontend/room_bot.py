@@ -16,9 +16,11 @@ module-level name the bot core looks up at call time (``health_reporter``,
 ``STATUS_MIN_INTERVAL_S``, ...) patches this module.
 
 #3138 PR 3: what only Matrix used moved down into ``MatrixBot`` (its config and
-transport, the sync-loop health verdict, the formatted-send test seam,
-attachment staging and voice, outbox file delivery, the wait-status
-operations), and the shared helpers this core needs live in ``core.frontend``.
+transport, the sync-loop health verdict, attachment staging and voice, outbox
+file delivery, the wait-status operations), and the shared helpers this core
+needs live in ``core.frontend``. #3138 PR 5 removed the formatted direct-send
+test seam (``_send_formatted``): no production transport has ``send_formatted``,
+so replies, interims and recovery texts always took the sink / notice path.
 Each frontend provides its config and transport (``config_path``,
 ``load_config``, ``validate_runtime_paths``, ``_build_transport``); the other
 hooks have neutral defaults here. This module and everything it imports never
@@ -405,8 +407,6 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         self._active_sink: Any = None
         # #2001: event id of the turn being served, keying its outbound files.
         self._active_turn_id = ""
-        # #2942: the room of the turn being served — where ``send_to_user`` posts.
-        self._active_room_id = ""
         self._send_to_user_server: Any = None
         self._send_to_user_built = False
         self._send_to_user_waiting_logged = False
@@ -1642,17 +1642,6 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
     def _notification_bot(self) -> _NotificationRoute:
         return _NotificationRoute(self._deliver_notice)
 
-    async def _send_formatted(self, room_id: str, text: str) -> bool:
-        """Deliver ``text`` directly as formatted chunks; ``False`` leaves it to the plain path.
-
-        Always ``False`` here: replies, interims and recovery texts go through
-        the sink or the transport's notice queue. Only ``MatrixBot`` keeps this
-        direct-send test seam (#1957).
-        """
-
-        del room_id, text
-        return False
-
     # -- callbacks handed to process_message ---------------------------------
 
     def _family_room_ids(self) -> set[str]:
@@ -1670,7 +1659,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         completed intermediate messages go out through the same interim path.
         """
 
-        interim = self._make_interim_callback(sink, room_id)
+        interim = self._make_interim_callback(sink)
         # Direct rooms only: in a family room, other people's messages bury the
         # bubble, and every repost (redact + new message) notifies the family.
         family = self._family_room_ids()
@@ -1731,12 +1720,11 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
 
         return status_callback
 
-    def _make_interim_callback(
-        self, sink: TurnSink, room_id: str
-    ) -> Callable[[str], Awaitable[None]]:
+    @staticmethod
+    def _make_interim_callback(sink: TurnSink) -> Callable[[str], Awaitable[None]]:
+        # Interims go through the sink, which delivers them like any reply
+        # (durable, formatted at send time by the transport).
         async def interim(text: str) -> None:
-            if await self._send_formatted(room_id, text):
-                return
             await sink.interim(text)
 
         return interim
@@ -1943,7 +1931,6 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         body = str(job.get("body") or "")
         self._active_sink = sink
         self._active_turn_id = str(job.get("event_id") or "")
-        self._active_room_id = room_id
         try:
             # #1955: before attachment staging, command parsing or self-jobs.
             if self._refuses_non_owner_turn(user_id):
@@ -1993,7 +1980,6 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         finally:
             self._active_sink = None
             self._active_turn_id = ""
-            self._active_room_id = ""
 
     async def _run_attachment(
         self, job: Mapping[str, Any], *, user_id: int, chat_id: int, room_id: str, sink: TurnSink
@@ -2240,7 +2226,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
             previous_session_id=stale_session_id,
         )
         try:
-            await self._make_interim_callback(sink, room_id)(notice)
+            await self._make_interim_callback(sink)(notice)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -2276,8 +2262,6 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         status = "complete" if getattr(response, "success", True) else "error"
         streamed = bool(getattr(response, "streamed", False))
         content = str(response.content or "")
-        if content.strip() and not streamed and await self._send_formatted(room_id, content):
-            streamed = True
         self._enqueue_deliverables(room_id, content)
         # #2813: the cause travels apart from ``content`` — a stalled turn's
         # content also holds the partial answer. ``error`` is the provider
@@ -2486,7 +2470,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         if callable(deliver):
             delivered: Mapping[str, Any] = await deliver(message)
             return delivered
-        await self._make_interim_callback(sink, self._active_room_id)(message)
+        await self._make_interim_callback(sink)(message)
         return {"ok": True, "bytes": len(message.encode("utf-8")), "confirmed": False}
 
     async def _record_turn_health(self, turn: Awaitable[ChatResponse]) -> ChatResponse:
@@ -2692,9 +2676,6 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
     async def _send_smart(self, chat_id: int, text: str) -> None:
         text = str(text or "")
         if not text.strip():
-            return
-        room = self.room_for_chat(int(chat_id))
-        if room is not None and await self._send_formatted(room, text):
             return
         if not self._deliver_notice(int(chat_id), text):
             logger.warning("Matrix recovery reply undeliverable for chat %s (no room)", chat_id)

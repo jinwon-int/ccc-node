@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from telegram_bot.core import owner_context as oc
-from telegram_bot.core.matrix.bot import MatrixSpoolNotifier
+from telegram_bot.core.frontend.spool_notifier import MatrixSpoolNotifier
 
 KST = oc.KST
 H = 3600

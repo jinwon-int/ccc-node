@@ -259,7 +259,8 @@ def test_webhook_nudge_bind_settings_come_from_dotenv(_clean_nudge_env, monkeypa
 
 
 def test_matrix_nudge_reads_dotenv_ports(_clean_nudge_env, monkeypatch, tmp_path):
-    from telegram_bot.core.matrix import lifecycle
+    # #3138 PR 5: the room frontends' nudge builder (core.matrix.lifecycle re-exports it).
+    from telegram_bot.core.frontend import lifecycle
 
     dotenv_fallback.install(
         {
