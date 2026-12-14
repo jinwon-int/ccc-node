@@ -206,7 +206,9 @@ record_status local_index "$index_status" 0 0 "$index_error"
 
 # A private DM can recall shared facts too. Keep the shared index warm without
 # ever importing private paths into it; every path override stays inside the
-# public audience root and both remote memory sources are disabled.
+# public audience root and both remote memory sources are disabled. That
+# includes the nunchi store the indexer drops closed facts by (#3150): the
+# inherited NUNCHI_DB is the private one, so pin the shared audience's own.
 if ! is_disabled "$AUDIENCE_SCOPED" \
   && [ "$MEMORY_AUDIENCE" = "private" ] \
   && [ -n "$index_script" ] \
@@ -218,6 +220,8 @@ if ! is_disabled "$AUDIENCE_SCOPED" \
   CCC_MEMORY_CACHE_DIR="$SHARED_CACHE_DIR" \
   CCC_MEMORY_DIR="$SHARED_MEMDIR" \
   CCC_MEMORY_FACTS_FILE="${SHARED_FACTS_FILE:-$SHARED_STATE_DIR/memory-facts.jsonl}" \
+  CCC_MEMORY_NUNCHI_DB="$AUDIENCE_ROOT/shared/nunchi/facts.db" \
+  NUNCHI_DB="$AUDIENCE_ROOT/shared/nunchi/facts.db" \
   CCC_WIKI_MEMORY_ENABLED=0 \
     timeout 30 "$index_script" update >/dev/null 2>&1 || true
 fi

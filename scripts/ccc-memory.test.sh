@@ -20,6 +20,11 @@ export CCC_MEMORY_NO_REFRESH=1
 # Never let a memory-check invocation without an explicit fixture inspect a
 # checkout-local or operator journal while this broad suite is running.
 export CCC_DISTILL_JOURNAL_DIR="$TMP/default-distill-journal"
+# The indexer consults the nunchi store to drop facts nunchi has closed
+# (#3150). Pin its index-only override to an absent fixture path so no case
+# reads the operator's real store (NUNCHI_DB itself is left alone: the memory
+# check cases resolve it from their probe HOME). The filter cases unset it.
+export CCC_MEMORY_NUNCHI_DB="$TMP/no-nunchi/facts.db"
 
 state="$TMP/state"
 cache="$TMP/cache"
@@ -1386,10 +1391,12 @@ mkdir -p "$ret_cache" "$ret_mem"
 printf 'retention fixture memory\n' > "$ret_mem/MEMORY.md"
 printf 'retention fixture user\n' > "$ret_mem/USER.md"
 ret_facts="$ret_state/retention-facts.jsonl"
+# ret-week is `context`, not `observation`: observation carries its own 7-day
+# kind cap (#3150), which would mask the week-scale durability under test.
 printf '%s\n' \
   "{\"id\":\"ret-guard\",\"kind\":\"constraint\",\"text\":\"guarded safety rule qalpha marker\",\"durability\":\"volatile\",\"observed_at\":\"$OLD_TS\",\"review\":\"auto-local\"}" \
   "{\"id\":\"ret-session\",\"kind\":\"task-progress\",\"text\":\"session scratch qbeta marker\",\"durability\":\"session-only\",\"observed_at\":\"$OLD_TS\",\"review\":\"auto-local\"}" \
-  "{\"id\":\"ret-week\",\"kind\":\"observation\",\"text\":\"week scale note qgamma marker\",\"durability\":\"week-scale\",\"observed_at\":\"$OLD_TS\",\"review\":\"auto-local\"}" \
+  "{\"id\":\"ret-week\",\"kind\":\"context\",\"text\":\"week scale note qgamma marker\",\"durability\":\"week-scale\",\"observed_at\":\"$OLD_TS\",\"review\":\"auto-local\"}" \
   "{\"id\":\"ret-unknown\",\"kind\":\"mystery-kind\",\"text\":\"unknown kind note qdelta marker\",\"durability\":\"volatile\",\"observed_at\":\"$OLD_TS\",\"review\":\"auto-local\"}" \
   > "$ret_facts"
 # shellcheck disable=SC2034  # ret_out is read via eval inside ok()
@@ -1413,6 +1420,84 @@ ok "missing policy file fails open (guard kind still kept via defaults)" 'rq_has
 # them, or a legitimately-produced kind is reported as unknown_kinds forever.
 ok "retention policy table covers the unified 9-kind fact enum" \
   'jq -e '\''[.kinds | keys[]] as $k | ["preference","decision","observation","context","constraint","task-progress","procedure","fact","correction"] | all(. as $need | $k | index($need) != null)'\'' >/dev/null "$ROOT/scripts/memory-retention-policy.json"'
+
+# #3150: the hot index drifted from nunchi. Distilled observations are written
+# as `durable` (ttl 0) so they never aged out, while nunchi closes them after 7
+# days; and a fact nunchi had closed (superseded, completed, retired) stayed in
+# the cache and kept surfacing at session start. Kind max-age caps the first;
+# a read-only lookup of nunchi's closed texts drops the second. An open twin
+# of the same text keeps the fact, and a missing/unreadable store changes
+# nothing (fail open).
+nc_state="$TMP/nunchi-close-state"
+nc_cache="$nc_state/cache"
+nc_mem="$nc_state/memories"
+mkdir -p "$nc_cache" "$nc_mem"
+printf 'nunchi close fixture memory\n' > "$nc_mem/MEMORY.md"
+printf 'nunchi close fixture user\n' > "$nc_mem/USER.md"
+NC_RECENT_TS="$(python3 -c 'from datetime import datetime,timezone,timedelta; print((datetime.now(timezone.utc)-timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+NC_WEEKPLUS_TS="$(python3 -c 'from datetime import datetime,timezone,timedelta; print((datetime.now(timezone.utc)-timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+nc_facts="$nc_state/nc-facts.jsonl"
+printf '%s\n' \
+  "{\"id\":\"nc-obs-old\",\"kind\":\"observation\",\"text\":\"aged durable observation nalpha marker\",\"durability\":\"durable\",\"observed_at\":\"$NC_WEEKPLUS_TS\",\"review\":\"auto-local\"}" \
+  "{\"id\":\"nc-obs-new\",\"kind\":\"observation\",\"text\":\"fresh durable observation nbeta marker\",\"durability\":\"durable\",\"observed_at\":\"$NC_RECENT_TS\",\"review\":\"auto-local\"}" \
+  "{\"id\":\"nc-closed\",\"kind\":\"decision\",\"text\":\"Closed   decision ngamma MARKER\",\"durability\":\"durable\",\"observed_at\":\"$NC_RECENT_TS\",\"review\":\"auto-local\"}" \
+  "{\"id\":\"nc-twin\",\"kind\":\"decision\",\"text\":\"reopened decision ndelta marker\",\"durability\":\"durable\",\"observed_at\":\"$NC_RECENT_TS\",\"review\":\"auto-local\"}" \
+  "{\"id\":\"nc-plain\",\"kind\":\"decision\",\"text\":\"untouched decision nepsilon marker\",\"durability\":\"durable\",\"observed_at\":\"$NC_RECENT_TS\",\"review\":\"auto-local\"}" \
+  > "$nc_facts"
+nc_db="$nc_state/nunchi/facts.db"
+mkdir -p "$(dirname "$nc_db")"
+python3 - "$nc_db" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("CREATE TABLE peer_facts (id INTEGER PRIMARY KEY, kind TEXT, fact TEXT NOT NULL, valid_to TEXT)")
+con.executemany("INSERT INTO peer_facts(kind, fact, valid_to) VALUES (?,?,?)", [
+    ("decision", "closed decision ngamma marker", "2026-01-01T00:00:00+00:00"),
+    ("decision", "reopened decision ndelta marker", "2026-01-01T00:00:00+00:00"),
+    ("decision", "reopened decision ndelta marker", None),
+    ("decision", "untouched decision nepsilon marker", None),
+])
+con.commit()
+con.close()
+PY
+# shellcheck disable=SC2034  # read via eval inside ok()
+nc_db_sum_before="$(sha256sum "$nc_db" | cut -d' ' -f1)"
+nc_index() { # [env assignment...] — rebuilds the fixture index, prints the summary
+  env -u CCC_MEMORY_NUNCHI_DB CCC_STATE_DIR="$nc_state" CCC_MEMORY_CACHE_DIR="$nc_cache" CCC_MEMORY_DIR="$nc_mem" \
+    CCC_MEMORY_FACTS_FILE="$nc_facts" "$@" bash "$ROOT/scripts/ccc-memory-index.sh" rebuild 2>/dev/null
+}
+nq_has() {
+  local out
+  out="$(CCC_STATE_DIR="$nc_state" CCC_MEMORY_INDEX_DB="$nc_state/memory-index.sqlite" \
+    bash "$ROOT/scripts/ccc-memory-search.sh" "$1" 2>/dev/null)" || return 1
+  jq -e --arg marker "$1" '.results | any(.[]; (((.path // "") + " " + (.snippet // "")) | contains($marker)))' >/dev/null <<<"$out"
+}
+nc_out="$(nc_index NUNCHI_DB="$nc_db")"
+ok "#3150 durable-labelled observation past the 7-day kind cap leaves the index" '! nq_has "nalpha"'
+ok "#3150 observation inside the kind cap stays" 'nq_has "nbeta"'
+ok "#3150 fact whose normalized text nunchi closed leaves the index" '! nq_has "ngamma"'
+ok "#3150 closed text with an open nunchi twin stays" 'nq_has "ndelta"'
+ok "#3150 fact nunchi never closed stays" 'nq_has "nepsilon"'
+ok "#3150 summary reports body-free kind-cap and nunchi counts" \
+  'jq -e ".retention.kind_max_age == 1 and .retention.nunchi_closed == 1 and .retention.nunchi == \"ok\"" >/dev/null <<<"$nc_out"'
+ok "#3150 nunchi store is opened read-only (bytes unchanged, no journal)" \
+  '[ "$(sha256sum "$nc_db" | cut -d" " -f1)" = "$nc_db_sum_before" ] && [ ! -e "$nc_db-journal" ] && [ ! -e "$nc_db-wal" ]'
+nc_out="$(nc_index NUNCHI_DB="$TMP/no-nunchi/facts.db")"
+ok "#3150 absent nunchi store fails open (closed text kept)" \
+  'nq_has "ngamma" && jq -e ".retention.nunchi == \"absent\" and .retention.nunchi_closed == 0" >/dev/null <<<"$nc_out"'
+nc_out="$(nc_index NUNCHI_DB="$TMP/no-nunchi/facts.db" CCC_MEMORY_NUNCHI_DB="$nc_db")"
+ok "#3150 CCC_MEMORY_NUNCHI_DB overrides NUNCHI_DB" \
+  '! nq_has "ngamma" && jq -e ".retention.nunchi == \"ok\"" >/dev/null <<<"$nc_out"'
+nc_out="$(nc_index NUNCHI_DB="$nc_db" CCC_MEMORY_NUNCHI_FILTER=0)"
+ok "#3150 CCC_MEMORY_NUNCHI_FILTER=0 turns the nunchi filter off" \
+  'nq_has "ngamma" && jq -e ".retention.nunchi == \"off\" and .retention.nunchi_closed == 0" >/dev/null <<<"$nc_out"'
+nc_bad="$nc_state/bad-nunchi.db"
+printf 'this is not a sqlite database\n' > "$nc_bad"
+# shellcheck disable=SC2034  # nc_out is read via eval inside ok()
+nc_out="$(nc_index NUNCHI_DB="$nc_bad")"
+ok "#3150 unreadable nunchi store fails open and is reported" \
+  'nq_has "ngamma" && jq -e ".ok == true and .retention.nunchi == \"error\"" >/dev/null <<<"$nc_out"'
+ok "#3150 policy caps observation at 7 days and never caps a guard kind" \
+  'jq -e '\''.kinds.observation.max_age_days == 7 and ([.kinds[] | select(.age_expiry_forbidden == true) | has("max_age_days")] | any | not)'\'' >/dev/null "$ROOT/scripts/memory-retention-policy.json"'
 
 # #871 valid-time semantics: observed_at and valid_from/valid_until are
 # different axes. Boundary rule: valid_from inclusive, valid_until exclusive.

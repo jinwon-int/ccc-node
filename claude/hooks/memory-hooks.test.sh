@@ -228,6 +228,38 @@ ok "wiki-disabled refresh does not invoke wiki-agent" '[ "$rc" = 0 ] && [ ! -e "
 ok "wiki-disabled refresh reports effective disabled status" 'jq -e ".sources.wiki.status == \"disabled\" and .sources.wiki.bytes == 0" "$cache/meta.json" >/dev/null'
 ok "wiki-disabled refresh never calls gh" '[ ! -s "$GH_CALL_LOG" ] && jq -e ".sources.fleet_alerts.status == \"skipped\"" "$cache/meta.json" >/dev/null'
 
+# #3150: the indexer drops facts its nunchi store has closed. A private DM
+# also refreshes the shared index, from the private environment — that call
+# must point the indexer at the shared audience's own nunchi store, never the
+# inherited private one, or a private closure would shape shared recall.
+idx_log="$TMP/index-calls.log"
+: > "$idx_log"
+write_exec_stub "$tools/ccc-memory-index.sh" <<'SH'
+printf '%s|%s|%s\n' "${CCC_STATE_DIR:-}" "${NUNCHI_DB:-}" "${CCC_MEMORY_NUNCHI_DB:-}" >> "${INDEX_CALL_LOG:-/dev/null}"
+exit 0
+SH
+nc_aud="$TMP/nc-audiences"
+nc_private="$nc_aud/$private_scope"
+mkdir -p "$nc_private/state" "$nc_private/cache" "$nc_private/memories" \
+  "$nc_aud/shared/state" "$nc_aud/shared/cache" "$nc_aud/shared/memories"
+out="$(PATH="$fakebin:$PATH" HOME="$TMP/home" INDEX_CALL_LOG="$idx_log" \
+  CCC_MEMORY_AUDIENCE_SCOPED=1 CCC_MEMORY_AUDIENCE=private CCC_MEMORY_SCOPE="$private_scope" \
+  CCC_MEMORY_AUDIENCE_ROOT="$nc_aud" \
+  CCC_STATE_DIR="$nc_private/state" CCC_MEMORY_CACHE_DIR="$nc_private/cache" \
+  CCC_MEMORY_INDEX_DB="$nc_private/state/memory-index.sqlite" \
+  CCC_MEMORY_FACTS_FILE="$nc_private/state/memory-facts.jsonl" \
+  CCC_MEMORY_DIR="$nc_private/memories" CCC_MEMORY_SHARED_STATE_DIR="$nc_aud/shared/state" \
+  CCC_MEMORY_SHARED_CACHE_DIR="$nc_aud/shared/cache" CCC_MEMORY_SHARED_DIR="$nc_aud/shared/memories" \
+  CCC_MEMORY_SHARED_FACTS_FILE="$nc_aud/shared/state/memory-facts.jsonl" \
+  NUNCHI_DB="$nc_private/nunchi/facts.db" CCC_MEMORY_NUNCHI_DB="$nc_private/nunchi/facts.db" \
+  CCC_HOOK_DIR="$ROOT/claude/hooks" CCC_MEMORY_TOOLS_DIR="$tools" \
+  CCC_WIKI_MEMORY_ENABLED=0 CCC_FLEET_ALERTS_COLLECT=0 \
+  bash "$ROOT/claude/hooks/refresh-memory.sh" 2>&1)"; rc=$?
+ok "#3150 private refresh indexes its own scope with its own nunchi store" \
+  '[ "$rc" = 0 ] && grep -qxF "$nc_private/state|$nc_private/nunchi/facts.db|$nc_private/nunchi/facts.db" "$idx_log"'
+ok "#3150 shared index refresh reads the shared nunchi store, never the private one" \
+  '[ "$(grep -cF "$nc_aud/shared/state|" "$idx_log")" = 1 ] && grep -qxF "$nc_aud/shared/state|$nc_aud/shared/nunchi/facts.db|$nc_aud/shared/nunchi/facts.db" "$idx_log"'
+
 
 
 
