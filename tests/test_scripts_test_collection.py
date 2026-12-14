@@ -1,37 +1,36 @@
-"""Every scripts/ python test file must actually run somewhere in CI (#1528).
+"""Every scripts/ python test file must really run in CI (#1528, #3139).
 
-``tests/test_root_test_collection.py`` pins this for ``tests/``: the directory
-is not collected wholesale, so a file nobody names in ci.yml runs nowhere and
-nothing goes red. ``scripts/`` has the same shape with one more indirection —
-its python tests run through three different wirings:
+``tests/test_root_test_collection.py`` pins this for ``tests/``. For
+``scripts/`` the wiring is now one rule instead of hand-kept name lists
+(#3139): ``scripts/validate-harness.sh`` discovers every tracked
+``scripts/**/test_*.py`` and ``scripts/**/*_test.py`` (pyproject
+``python_files``) and hands them to ONE pytest pass in the static phase, minus
+its ``PYTEST_EXCLUDE`` manifest. Each manifest entry carries a mode:
 
-1. a ``python -m pytest`` step in ``.github/workflows/ci.yml``,
-2. a ``python3 scripts/<x>_test.py`` line in ``scripts/validate-harness.sh``,
-3. a sibling ``*.test.sh`` wrapper that invokes the file — every tracked
-   ``*.test.sh`` is discovered as a hook-test suite by validate-harness.sh,
-4. validate-harness.sh's discovered scripts/ pass (#3139): every
-   ``test_*.py`` / ``*_test.py`` under scripts/ that is not on its
-   ``PYTEST_EXCLUDE`` runs in the static phase (one pytest pass in CI). #3139
-   PR2 deleted the hand-written lines of wiring 2, so this is how the files
-   they named stay wired; PR4 replaces the name check with "really collected".
+* ``:python3`` — validate-harness runs the file as ``python3 <file>`` in every
+  mode (e.g. a bare ``main()`` guard that pytest collects nothing from);
+* ``:ci.yml`` — the file needs the bridge venv and runs in a pytest step of
+  ``.github/workflows/ci.yml``.
 
-The 2026-09-24 audit found ten files with none of the three: eight
-``scripts/auto-distill/test_*.py`` (only ``test_redact.py`` was wired), plus
-``agent_cron_store_lock_test.py`` and ``danso_native_memory_test.py``. Their
-only evidence of ever passing was a laptop. Pin the invariant: every
-``scripts/**/test_*.py`` and ``scripts/**/*_test.py`` is referenced by name —
-or by its parent directory in a pytest invocation — from one of those places.
+Being *named* somewhere used to count as wiring; a file whose tests pytest
+cannot see (no ``test_*`` functions, no ``TestCase``) then "ran" with zero
+tests and stayed green. The guard now asks pytest: every discovered file must
+collect at least one test, and every excluded file must run its declared way.
 
-Dependency-free on purpose (no PyYAML, no git): the root test job installs
-only the pinned lint toolchain, and ``git ls-files`` would make the guard
-silently vacuous in a tarball checkout.
+The 2026-09-24 audit (#1528) found ten scripts/ test files that ran nowhere.
+Dependency-free apart from pytest itself, which the job running this guard
+installs anyway (no PyYAML, no git: ``git ls-files`` would make the guard
+silently vacuous in a tarball checkout).
 """
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 import sys
 import unittest
+from collections import Counter
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -46,11 +45,15 @@ _SCRIPTS_ARG = re.compile(r"(?<![\w/.-])(scripts/[\w./-]+)")
 
 _SKIP_DIRS = {"__pycache__", "node_modules", ".venv", "venv"}
 
-# Wiring 4: the discovery rule of validate-harness.sh's scripts/ pass and its
+# The discovery rule of validate-harness.sh's scripts/ pass and its
 # PYTEST_EXCLUDE manifest (`<path>:<mode>` entries, one per line).
 _HARNESS_DISCOVERY = ("git ls-files -- 'scripts/*.py'", 'case "${f##*/}" in test_*.py|*_test.py) ;;')
 _EXCLUDE_BLOCK = re.compile(r"^PYTEST_EXCLUDE=\(\n(.*?)^\)", re.M | re.S)
-_EXCLUDE_ENTRY = re.compile(r"^\s+(scripts/\S+?\.py)(?::[\w.]+)?\s*$", re.M)
+_EXCLUDE_ENTRY = re.compile(r"^\s+(scripts/\S+?\.py)(?::([\w.]+))?\s*$", re.M)
+_MODES = {"python3", "ci.yml"}
+
+# `path::...` lines of `pytest --collect-only -q`.
+_COLLECTED_ITEM = re.compile(r"^(scripts/\S+?\.py)::", re.M)
 
 
 def _scripts_test_files():
@@ -72,97 +75,100 @@ def _pytest_paths(text):
     return paths
 
 
-def _tracked_test_sh_texts():
-    for path in REPO_ROOT.rglob("*.test.sh"):
-        if _SKIP_DIRS.intersection(path.parts) or ".git" in path.parts:
-            continue
-        yield path, path.read_text(encoding="utf-8", errors="replace")
+def _exclude_manifest(harness):
+    """``{path: mode}`` of PYTEST_EXCLUDE; mode is None when an entry has none."""
+    block = _EXCLUDE_BLOCK.search(harness)
+    if not block:
+        return {}
+    return {path: (mode or None) for path, mode in _EXCLUDE_ENTRY.findall(block.group(1))}
 
 
 def _harness_discovered(harness, present):
-    """Files of ``present`` that validate-harness.sh's scripts/ pass discovers.
+    """Files of ``present`` that validate-harness.sh's pytest pass collects.
 
     Empty when the discovery rule is gone from the script, so removing it
     turns this guard red instead of leaving every file "wired".
     """
     if not all(marker in harness for marker in _HARNESS_DISCOVERY):
         return set()
-    block = _EXCLUDE_BLOCK.search(harness)
-    excluded = set(_EXCLUDE_ENTRY.findall(block.group(1))) if block else set()
+    excluded = set(_exclude_manifest(harness))
     return {p for p in present if p not in excluded}
 
 
-def _wired_files(present):
-    """Subset of ``present`` that some CI-reachable runner names."""
-    ci = CI_YML.read_text(encoding="utf-8")
-    harness = VALIDATE_HARNESS.read_text(encoding="utf-8")
-    wrappers = "\n".join(t for _, t in _tracked_test_sh_texts())
-    by_name = harness + "\n" + wrappers
-    pytest_paths = _pytest_paths(ci) | _pytest_paths(harness)
-    discovered = _harness_discovered(harness, present)
-
-    wired = set()
-    for rel in present:
-        base = rel.rsplit("/", 1)[-1]
-        if base in by_name or rel in ci or rel in discovered:
-            wired.add(rel)
-            continue
-        if any(rel == p or rel.startswith(p.rstrip("/") + "/") for p in pytest_paths):
-            wired.add(rel)
-    return wired
+def _collected_counts(files):
+    """``Counter`` of tests pytest collects per file, plus pytest's output."""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        p for p in (str(REPO_ROOT / ".github" / "pythonpath"), env.get("PYTHONPATH", "")) if p
+    )
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *sorted(files)],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    output = proc.stdout + proc.stderr
+    return Counter(_COLLECTED_ITEM.findall(proc.stdout)), proc.returncode, output
 
 
 class ScriptsTestCollectionTests(unittest.TestCase):
     def setUp(self):
         self.present = _scripts_test_files()
-        self.wired = _wired_files(self.present)
+        self.harness = VALIDATE_HARNESS.read_text(encoding="utf-8")
+        self.ci = CI_YML.read_text(encoding="utf-8")
+        self.manifest = _exclude_manifest(self.harness)
+        self.discovered = _harness_discovered(self.harness, self.present)
 
     def test_fixture_is_meaningful(self):
         # Guard the guard: a wrong glob or regex would pass everything below.
         self.assertGreater(len(self.present), 40, "scripts/ test glob found almost nothing")
-        self.assertTrue(self.wired, "no scripts/ test wired anywhere — scanner is wrong")
+        self.assertGreater(len(self.discovered), 40, "the harness discovery rule matched almost nothing")
         # Both naming styles must be represented, or one convention is invisible.
         self.assertTrue(any(p.rsplit("/", 1)[-1].startswith("test_") for p in self.present))
         self.assertTrue(any(p.endswith("_test.py") for p in self.present))
-
-    def test_directory_invocation_counts_as_wiring(self):
-        # ci.yml runs `scripts/auto-distill` as a directory; every test file
-        # inside must resolve as wired through that path, not by name.
-        paths = _pytest_paths(CI_YML.read_text(encoding="utf-8"))
-        self.assertIn("scripts/auto-distill", paths)
-        inside = {p for p in self.present if p.startswith("scripts/auto-distill/")}
-        self.assertTrue(inside)
-        self.assertTrue(inside <= self.wired, sorted(inside - self.wired))
-
-    def test_harness_discovery_counts_as_wiring(self):
-        # Wiring 4 (#3139): validate-harness.sh discovers scripts/ tests from
-        # the index. A file it used to name in a hand-written block is now
-        # wired only that way; a PYTEST_EXCLUDE entry is not.
-        harness = VALIDATE_HARNESS.read_text(encoding="utf-8")
-        discovered = _harness_discovered(harness, self.present)
-        self.assertIn("scripts/ccc_doctor_push_spool_test.py", discovered)
-        self.assertNotIn("scripts/danso_native_memory_test.py", discovered)
-        self.assertNotIn("scripts/ccc_doctor_marker_registry_test.py", discovered)
+        # Subdirectories are discovered too (the auto-distill suites live there).
+        self.assertTrue(any(p.startswith("scripts/auto-distill/") for p in self.discovered))
         # Without the discovery rule nothing counts as discovered.
         self.assertEqual(set(), _harness_discovered("PYTEST_EXCLUDE=(\n)\n", self.present))
 
-    def test_every_scripts_test_file_runs_somewhere(self):
-        orphaned = sorted(self.present - self.wired)
+    def test_every_scripts_test_file_is_discovered_or_excluded(self):
+        unaccounted = sorted(self.present - self.discovered - set(self.manifest))
+        self.assertEqual([], unaccounted, f"scripts/ test files neither discovered nor excluded: {unaccounted}")
+
+    def test_exclude_entries_run_their_declared_way(self):
+        self.assertTrue(self.manifest, "PYTEST_EXCLUDE manifest not found in validate-harness.sh")
+        ci_paths = _pytest_paths(self.ci)
+        problems = []
+        for path, mode in sorted(self.manifest.items()):
+            if path not in self.present:
+                problems.append(f"{path}: not a scripts/ test file")
+            elif mode not in _MODES:
+                problems.append(f"{path}: mode {mode!r} is not one of {sorted(_MODES)}")
+            elif mode == "ci.yml" and not any(
+                path == p or path.startswith(p.rstrip("/") + "/") for p in ci_paths
+            ):
+                problems.append(f"{path}: mode ci.yml but no pytest step in ci.yml names it")
+        self.assertEqual([], problems)
+
+    def test_pytest_really_collects_every_discovered_file(self):
+        counts, rc, output = _collected_counts(self.discovered)
+        # rc 0 = collected; 5 = nothing collected at all (caught below).
+        self.assertIn(rc, (0, 5), f"pytest --collect-only failed (rc={rc}):\n{output[-4000:]}")
+        empty = sorted(p for p in self.discovered if counts[p] == 0)
         self.assertEqual(
             [],
-            orphaned,
-            "these scripts/ test files run nowhere in CI — name them in a pytest "
-            "step in .github/workflows/ci.yml, in scripts/validate-harness.sh, "
-            f"or in a sibling *.test.sh wrapper: {orphaned}",
+            empty,
+            "pytest collects no test from these discovered scripts/ files, so CI runs "
+            "nothing from them — add test_* functions / a TestCase, or put them on "
+            f"PYTEST_EXCLUDE with a mode in scripts/validate-harness.sh: {empty}",
         )
 
     def test_ci_does_not_reference_missing_scripts_tests(self):
         # Mirror failure: a renamed/deleted file still named in a pytest step
         # kills the step on a missing path.
-        ci = CI_YML.read_text(encoding="utf-8")
-        missing = sorted(
-            p for p in _pytest_paths(ci) if not (REPO_ROOT / p).exists()
-        )
+        missing = sorted(p for p in _pytest_paths(self.ci) if not (REPO_ROOT / p).exists())
         self.assertEqual([], missing, f"ci.yml pytest steps name missing scripts/ paths: {missing}")
 
 
