@@ -6,6 +6,9 @@ every refused job terminalized as ``invalid_snapshot_request`` with no log line:
 two nodes silently lost days of memory (0775/0755 dirs from the umask). These
 tests pin that the doctor reports the served directory's mode and the recent
 refusal count, and that it never changes anything it inspects.
+
+If these tests fail, an 0755 transcripts dir may silently refuse every distill
+snapshot again.
 """
 
 from __future__ import annotations

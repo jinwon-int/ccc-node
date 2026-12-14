@@ -7,6 +7,8 @@ default ``telegram-spool``. Records sat there for a day while writers reported
 ``delivery: spooled`` and the bridge health probe (which only counts the dir
 its own process consumes) stayed green. These tests pin that the doctor finds
 such a dir wherever a writer lane put it, without reading record bodies.
+
+If these tests fail, an orphaned notification spool may go unseen.
 """
 
 from __future__ import annotations

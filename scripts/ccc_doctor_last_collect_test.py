@@ -7,6 +7,9 @@ The sweep persists every collect result to `skill-promotion/last-collect.json`
 (#2203); these tests pin that doctor reads it — absence is not drift, a failed
 or lock-skipped cycle is 경고 with an actionable hint, and nothing escalates
 past 경고 or echoes untrusted values.
+
+If these tests fail, a skipped or failed nightly collect would stay invisible
+(#2232).
 """
 
 from __future__ import annotations

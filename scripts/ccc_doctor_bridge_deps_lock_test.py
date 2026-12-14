@@ -6,6 +6,9 @@ run ``start.sh``, the only place dependencies were synced, so a changed
 ``requirements.lock.txt`` did not reach the venv and nothing reported it. These
 tests pin the doctor's read-only comparison of the lock's ``name==version``
 lines with the venv's ``*.dist-info`` names.
+
+If these tests fail, a venv that stopped following requirements.lock.txt may
+go unseen.
 """
 
 from __future__ import annotations

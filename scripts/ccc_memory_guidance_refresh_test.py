@@ -6,6 +6,9 @@ replace only the marker-delimited Memory Stack block — or, on a legacy file
 without markers, a span that is stale *and* equals a known old template version
 — plus exact known stale lines; refuse everything else untouched; keep every
 node-specific section; and be a no-op on a second run.
+
+If these tests fail, a refresh may rewrite node-customized guidance or miss
+stale guidance.
 """
 
 from __future__ import annotations

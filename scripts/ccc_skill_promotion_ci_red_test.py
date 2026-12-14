@@ -17,6 +17,9 @@ one was told. These tests pin:
   `ci_red_close_days` (re-reading the check first), and leaves alone a
   younger, pending-only, reviewed, changed-head, or already-closed head;
 - `_collect_drain` runs the close sweep before the redispatch sweep.
+
+If these tests fail, a red intake head would again be retried forever and
+never closed (#2656).
 """
 
 from __future__ import annotations

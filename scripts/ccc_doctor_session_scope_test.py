@@ -6,6 +6,8 @@ DM-derived session id before that fix keep resuming it inside a group. The
 doctor row surfaces the count (never keys or session ids), stays a warning
 (exit code unchanged), points at the operator-run audit tool, and never
 writes the store.
+
+If these tests fail, a room may keep resuming a DM session.
 """
 
 from __future__ import annotations

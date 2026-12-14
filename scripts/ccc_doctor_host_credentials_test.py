@@ -7,6 +7,9 @@ unit stays ``active`` (three nodes, 2026-10-17..20). These tests pin
 the verdicts against fixture credential files in a temp ``.claude`` dir — no
 real login, CLI or provider is touched — and pin that no token value ever
 reaches a rendered row.
+
+If these tests fail, a wiped or expiring login may go unseen until the owner's
+next turn.
 """
 
 from __future__ import annotations

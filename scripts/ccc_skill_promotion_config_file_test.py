@@ -13,6 +13,9 @@ showing which. These tests pin the loader's contract:
   in `status.config_file.error`, never raised — the sweep must not fail on it;
 - a missing file is the quiet default;
 - `status` shows the `config_file` block and the effective knobs.
+
+If these tests fail, a cron run and status could resolve different knobs
+unseen (#2239).
 """
 
 from __future__ import annotations

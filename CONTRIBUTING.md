@@ -119,9 +119,10 @@ bash scripts/quick-check.sh --verbose  # also print every per-file ok line
 It runs `CCC_HARNESS_PHASE=quick bash scripts/validate-harness.sh` — the same
 static-phase code path CI runs, with shellcheck and the interpreter-call-site
 scan limited to files changed since the base ref (`--base REF`, default the
-merge-base with `origin/main`), only four measured-slow inline suites
-skipped (`QUICK_SKIP_SUITES`) and the scripts/ pytest pass limited to the
-test files changed since the base ref; every other check — node-name ratchet, skill
+merge-base with `origin/main`) and the scripts/ pytest pass limited to the
+test files changed since the base ref — or, where pytest is missing (a node),
+every main-guarded scripts/ test file run as `python3 <file>` except the
+measured-slow ones on `QUICK_SKIP_SUITES`; every other check — node-name ratchet, skill
 registry, skill pre-validation, architecture/side-effect contracts, tree guards
 such as the doctor cron-marker registry, … — still runs, plus the changelog-fragment
 check and `ruff` on changed `*.py` when ruff is installed. These are the

@@ -7,6 +7,8 @@ serves. A node's retired root lane kept a settings.json with 17 hooks from
 fired them. These tests pin that the doctor flags hook wiring left in any
 other account, skips the harness account, reports counts and event names only
 (never command text), and never edits the files it reads.
+
+If these tests fail, hooks left in a retired account lane may go unseen.
 """
 
 from __future__ import annotations

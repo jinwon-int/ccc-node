@@ -4,6 +4,8 @@
 The collect loop recorded `status: malformed` with no reason and posted
 nothing, so the intake PR sat with no verdict and no trace — five verdicts
 were lost this way with nothing left to diagnose them from.
+
+If these tests fail, lost verdicts may go untraceable.
 """
 import importlib.util
 import json

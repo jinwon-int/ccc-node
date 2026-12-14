@@ -5,6 +5,8 @@
 must treat a node that never ran it as healthy, flag a reviewer that is down
 or unavailable, flag a run where every attempt errored, flag a stale run
 while a queue exists, and otherwise report the last run's counts.
+
+If these tests fail, a dead pre-screen reviewer would go unnoticed (#2183).
 """
 
 from __future__ import annotations

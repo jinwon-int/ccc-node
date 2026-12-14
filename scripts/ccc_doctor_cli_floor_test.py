@@ -7,6 +7,8 @@ and nobody noticed for a day. These tests pin the verdicts with fixture env
 files and stub ``claude``/``docker`` binaries — no real CLI, docker daemon or
 provider is touched — and pin that nothing outside the key allowlist is read
 out of the (secret-bearing) worker env file.
+
+If these tests fail, a model pin may outrun the node's Claude Code unseen.
 """
 
 from __future__ import annotations

@@ -16,6 +16,9 @@ retry; human judgment continues", and the intake PRs waited for an operator
   immediately with the same findings, excluding the failed node, without
   using up the round limit, the per-head guard or the lineage's one substitute;
 - the second infrastructure failure falls back to the old terminal record.
+
+If these tests fail, an OAuth/balance/CLI failure would fall back to human
+judgment (#2435).
 """
 
 from __future__ import annotations

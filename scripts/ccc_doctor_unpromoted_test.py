@@ -14,6 +14,8 @@ verdict follows the OLDEST outstanding approval rather than the count, a later
 CLOSED always outvotes an earlier OPEN for the same PR, an unparsable stamp
 never reads as "brand new", and the check never escalates past 경고 — the fix
 is a human promotion round, so it must not block `doctor --fix`.
+
+If these tests fail, approved candidates may stall unseen.
 """
 
 from __future__ import annotations

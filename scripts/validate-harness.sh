@@ -15,6 +15,10 @@
 #   pytest pass         every tracked scripts/ python test named like pytest's
 #                       python_files (test_*.py, *_test.py; pyproject.toml)
 #                       minus PYTEST_EXCLUDE, in ONE pytest run (#3139)
+#   python3 fallback    the pytest-pass files with a top-level __main__ guard,
+#                       each run as `python3 <file>` where pytest is missing
+#                       (a node), plus PYTEST_EXCLUDE's `:python3` entries,
+#                       which run that way everywhere (#3139)
 # The manifests live in the "manifests (#1484)" block below; every entry is
 # guarded (stale entry = FAIL). `--dump-plan` prints the discovered plan as
 # `<kind><TAB><path>` lines and exits (equivalence/diff seam).
@@ -47,8 +51,8 @@ fi
 # the run is the single full validation it has always been.
 #   CCC_HARNESS_PHASE=static      everything EXCEPT the hook-test suite runs
 #                                 (JSON, bash -n, shellcheck, py_compile,
-#                                 inline python checks, registration guard,
-#                                 scripts/ pytest pass, frontmatter, hook
+#                                 inline validators, registration guard,
+#                                 scripts/ python tests, frontmatter, hook
 #                                 wiring, statusline)
 #   CCC_HARNESS_PHASE=hook-tests  only the registration guard + hook-test runs
 #   CCC_HARNESS_PHASE=quick       the static phase minus its slow parts, for
@@ -56,13 +60,13 @@ fi
 #                                 lints only the scripts changed since the base
 #                                 ref (CCC_HARNESS_QUICK_BASE, default
 #                                 merge-base with origin/main; full scope when
-#                                 none resolves), the few inline suites on
-#                                 QUICK_SKIP_SUITES (each measured >= 1 s) are
-#                                 skipped, and the scripts/ pytest pass runs
-#                                 only the test files changed since that base
-#                                 (none without a base); every other check
-#                                 still runs. Local only — CI keeps running
-#                                 the full static phase.
+#                                 none resolves), and the scripts/ pytest pass
+#                                 runs only the test files changed since that
+#                                 base (none without a base) — or, without
+#                                 pytest, the python3 fallback skips the slow
+#                                 files on QUICK_SKIP_SUITES unless changed;
+#                                 every other check still runs. Local only —
+#                                 CI keeps running the full static phase.
 #                                 Entry point: scripts/quick-check.sh
 #   CCC_HARNESS_SHARD=<i>/<n>     run shard i of n of the hook-test work list
 #                                 (implies PHASE=hook-tests when PHASE is unset)
@@ -83,25 +87,6 @@ case "${CCC_HARNESS_PHASE:-all}" in
   hook-tests) phase_static=0 ;;
   *) printf 'FAIL: CCC_HARNESS_PHASE must be static|quick|hook-tests|all (got: %s)\n' "$CCC_HARNESS_PHASE"; exit 2 ;;
 esac
-# The quick phase skips ONLY these inline suites — each measured >= 1 s
-# (2026-11-01: 9.3 / 5.0 / 2.8 / 1.6 s; together ~19 s of the ~34 s inline
-# block). Everything else in the static phase still runs, whatever its file
-# name: several *_test.py suites are tree guards (e.g. the doctor cron-marker
-# registry), so skipping by name would let a guard slip. Every entry must be
-# invoked below (validate-harness.test.sh pins that, so a rename cannot leave
-# a stale entry that silently skips nothing).
-QUICK_SKIP_SUITES=(
-  scripts/graceful_timeout_copies_test.py
-  scripts/ccc_codex_skills_test.py
-  scripts/ccc_skill_promotion_fairness_test.py
-  scripts/ccc_skill_usage_report_test.py
-)
-quick_skips() { # <suite> -> 0 when the quick phase skips it
-  [ "$phase_quick" = 1 ] || return 1
-  local x
-  for x in "${QUICK_SKIP_SUITES[@]}"; do [ "$x" = "$1" ] && return 0; done
-  return 1
-}
 shard_i=1; shard_n=1
 if [ -n "${CCC_HARNESS_SHARD:-}" ]; then
   if [[ "$CCC_HARNESS_SHARD" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] \
@@ -141,30 +126,76 @@ PY_COMPILE_EXCLUDE=(bridge/)
 # warning level from its first commit.
 SC_SCOPE_EXTRA=(scripts/git-hooks/managed-checkout-guard)
 # scripts/ python tests the pytest pass (#3139) must NOT collect. The pass
-# needs nothing but python3 + pytest — the inline blocks' environment, and a
-# node's — so a test that also needs the bridge venv (pydantic, python-dotenv)
-# stays with the ci.yml python-lint step, which installs it. Each entry
-# carries its reason on the comment line(s) directly above it, must name a
-# tracked test-shaped scripts/ file (an entry that excludes nothing would only
-# hide a test) and must still run somewhere else; the test suite pins all
-# three. Prefer fixing a test over listing it here.
+# needs nothing but python3 + pytest — a node's interpreter — so a test that
+# also needs the bridge venv (pydantic, python-dotenv) stays with a ci.yml
+# python-lint step, which installs it. Each entry is `<path>:<mode>`, with its
+# reason on the comment line(s) directly above it; the mode names who runs
+# the file instead, so an entry cannot quietly drop a test:
+#   :python3  this script runs it as `python3 <path>` (CCC_*/NUNCHI_* scrubbed)
+#             in the static and quick phases, with or without pytest; the
+#             file needs a top-level `if __name__ == "__main__":` guard
+#   :ci.yml   a ci.yml pytest step names it (validate-harness.test.sh pins it)
+# The path must name a tracked test-shaped scripts/ file (an entry that
+# excludes nothing would only hide a test). Prefer fixing a test over listing
+# it here.
 PYTEST_EXCLUDE=(
-  # not a TestCase: a bare main() guard, so pytest collects 0 tests from it;
-  # its inline block below stays its only runner.
-  scripts/ccc_doctor_marker_registry_test.py
+  # not a TestCase: a bare main() guard, so pytest collects 0 tests from it.
+  # A tree guard (every install-*-cron.sh marker is known to doctor), so the
+  # quick phase runs it too.
+  scripts/ccc_doctor_marker_registry_test.py:python3
   # needs the bridge venv: loads bridge/core/danso_memory.py, which imports
   # telegram_bot.utils.config (python-dotenv); runs in ci.yml python-lint.
-  scripts/danso_native_memory_test.py
+  scripts/danso_native_memory_test.py:ci.yml
   # needs the bridge venv (pydantic) and is order-dependent in one process:
   # its health-wire test must be the FIRST importer of telegram_bot.utils.config
   # (import-time _IMPORT_ENV snapshot); runs alone in ci.yml python-lint.
-  scripts/self_update_activation_test.py
+  scripts/self_update_activation_test.py:ci.yml
+)
+# The quick phase on a host without pytest (the python3 fallback, section 4b)
+# runs every main-guarded pytest-pass file EXCEPT these slow ones, unless the
+# file changed since the quick base. Seconds = `python3 <file>`, sequential,
+# 2026-12-14 on a shared 8-core host (#3139). Four were the old inline blocks'
+# quick skips (2026-11-01); the rest are the >= 1 s files that quick never ran
+# before the fallback replaced those blocks — so quick still runs every file
+# it ran then. Everything else still runs, whatever its name: several
+# *_test.py files are tree guards, so skipping by name would let a guard slip.
+# An entry must be a file the fallback runs (discovery FAILs a stale or no-op
+# entry, so a rename cannot leave one that skips nothing). With pytest, quick
+# runs only the changed test files and ignores this list.
+QUICK_SKIP_SUITES=(
+  scripts/a2a_terminal_brief_fleet_notify_test.py      #   5.4 s
+  scripts/agent_cron_alarm_test.py                     #  41.2 s
+  scripts/agent_cron_deadline_test.py                  #  30.6 s
+  scripts/agent_cron_lib_test.py                       #   3.0 s
+  scripts/agent_cron_reservation_test.py               #  45.4 s
+  scripts/auto-distill/test_claude_graceful_wrapper.py #   1.1 s
+  scripts/auto-distill/test_install.py                 #   5.1 s
+  scripts/auto-distill/test_model_command.py           #   3.9 s
+  scripts/auto-distill/test_publish_wiki.py            #   2.4 s
+  scripts/auto-distill/test_receipt.py                 #   5.2 s
+  scripts/auto-distill/test_retry_budget.py            #   4.8 s
+  scripts/ccc_codex_memory_test.py                     #   8.6 s
+  scripts/ccc_codex_skills_test.py                     #  14.9 s (old skip)
+  scripts/ccc_erasure_retention_test.py                #   7.2 s
+  scripts/ccc_script_interpreter_check_test.py         #  31.9 s
+  scripts/ccc_skill_listing_policy_test.py             #  31.9 s
+  scripts/ccc_skill_promotion_auto_drain_test.py       #   1.3 s
+  scripts/ccc_skill_promotion_fairness_test.py         #   3.9 s (old skip)
+  scripts/ccc_skill_usage_report_test.py               #   8.1 s (old skip)
+  scripts/env_file_guard_test.py                       #   3.6 s
+  scripts/fleet-alerts/fleet_alerts_hande_test.py      #   7.8 s
+  scripts/fleet_watch_metadata_test.py                 #   1.4 s
+  scripts/fleet_watch_state_test.py                    #  15.4 s
+  scripts/graceful_timeout_copies_test.py              #  10.3 s (old skip)
+  scripts/main_model_switch_test.py                    #  65.5 s
+  scripts/tasker_stall_watchdog_test.py                #   1.9 s
 )
 # --- end manifests -----------------------------------------------------------
 
 # --- discovery (#1484) -------------------------------------------------------
-# discover_plan fills HARNESS_SUITES, UMASK_SUITES, PY_COMPILE_FILES, SC_SCOPE
-# and PYTEST_FILES from the git index plus the manifests above. Order is the index's
+# discover_plan fills HARNESS_SUITES, UMASK_SUITES, PY_COMPILE_FILES, SC_SCOPE,
+# PYTEST_FILES, PY_DIRECT_FILES and PY_FALLBACK_FILES from the git index plus
+# the manifests above. Order is the index's
 # byte order (`git ls-files`), which is stable across nodes; no suite depends
 # on another having run first (CI has run them split across shards since
 # #1482, so any such dependency would already have broken). Discovery only
@@ -193,9 +224,12 @@ tracked_guard() { # <label> <path>... -> err for every path not in the index
     list_has "$f" ${found[@]+"${found[@]}"} || { err "stale $label entry (not tracked): $f"; plan_findings=$((plan_findings + 1)); }
   done
 }
-plan_findings=0; HARNESS_EXCLUDED_N=0
+# A python file runnable as `python3 <file>`: a top-level __main__ guard.
+PY_MAIN_GUARD_RE="^if __name__ == [\"']__main__[\"'][[:space:]]*:"
+plan_findings=0; HARNESS_EXCLUDED_N=0; PY_NOMAIN_N=0
 discover_plan() {
   HARNESS_SUITES=(); UMASK_SUITES=(); PY_COMPILE_FILES=(); SC_SCOPE=(); PYTEST_FILES=()
+  PY_DIRECT_FILES=(); PY_FALLBACK_FILES=(); PY_NOMAIN_N=0
   local f
   if ! command -v git >/dev/null 2>&1 || ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     err "git is required to discover the validation plan (suites, py_compile, shellcheck scope)"
@@ -244,20 +278,57 @@ discover_plan() {
   #    the test suite pins the two lists equal) minus PYTEST_EXCLUDE. A path is
   #    handed to pytest only if it is listed here, so the pass reads the index
   #    like every other discovery (an untracked test stays invisible).
-  local -a pytest_excluded_seen=()
+  local e
+  local -a pytest_excluded_seen=() px_paths=() px_direct=()
+  for e in ${PYTEST_EXCLUDE[@]+"${PYTEST_EXCLUDE[@]}"}; do
+    f="${e%:*}"
+    case "$e" in
+      *:python3) px_direct+=("$f") ;;
+      *:ci.yml) ;;
+      *) err "PYTEST_EXCLUDE entry needs a mode, <path>:python3 or <path>:ci.yml: $e"
+         plan_findings=$((plan_findings + 1)) ;;
+    esac
+    px_paths+=("$f")
+  done
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     case "${f##*/}" in test_*.py|*_test.py) ;; *) continue ;; esac
-    if list_has "$f" ${PYTEST_EXCLUDE[@]+"${PYTEST_EXCLUDE[@]}"}; then
+    if list_has "$f" ${px_paths[@]+"${px_paths[@]}"}; then
       pytest_excluded_seen+=("$f"); continue
     fi
     PYTEST_FILES+=("$f")
   done < <(git ls-files -- 'scripts/*.py')
-  tracked_guard PYTEST_EXCLUDE ${PYTEST_EXCLUDE[@]+"${PYTEST_EXCLUDE[@]}"}
-  for f in ${PYTEST_EXCLUDE[@]+"${PYTEST_EXCLUDE[@]}"}; do
+  tracked_guard PYTEST_EXCLUDE ${px_paths[@]+"${px_paths[@]}"}
+  for f in ${px_paths[@]+"${px_paths[@]}"}; do
     list_has "$f" ${pytest_excluded_seen[@]+"${pytest_excluded_seen[@]}"} && continue
     git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || continue # stale: reported above
     err "PYTEST_EXCLUDE entry is not a scripts/ test_*.py / *_test.py file (excludes nothing): $f"
+    plan_findings=$((plan_findings + 1))
+  done
+  # 6) python3 runs (#3139). PY_DIRECT_FILES: the `:python3` excludes, run as
+  #    `python3 <file>` in every mode — so each needs a __main__ guard, or it
+  #    would run nothing. PY_FALLBACK_FILES: the pytest-pass files that have
+  #    one, i.e. what a host without pytest runs instead of the pass (4b), in
+  #    index order. The PY_NOMAIN_N others are pytest-only (plain test
+  #    functions): `python3 <file>` would run no test, so only pytest does.
+  for f in ${px_direct[@]+"${px_direct[@]}"}; do
+    list_has "$f" ${pytest_excluded_seen[@]+"${pytest_excluded_seen[@]}"} || continue # reported above
+    if grep -qE "$PY_MAIN_GUARD_RE" "$f" 2>/dev/null; then
+      PY_DIRECT_FILES+=("$f")
+    else
+      err "PYTEST_EXCLUDE :python3 entry has no top-level __main__ guard (python3 would run no test): $f"
+      plan_findings=$((plan_findings + 1))
+    fi
+  done
+  if [ "${#PYTEST_FILES[@]}" -gt 0 ]; then
+    mapfile -t PY_FALLBACK_FILES < <(grep -lE "$PY_MAIN_GUARD_RE" -- "${PYTEST_FILES[@]}" 2>/dev/null)
+  fi
+  PY_NOMAIN_N=$((${#PYTEST_FILES[@]} - ${#PY_FALLBACK_FILES[@]}))
+  tracked_guard QUICK_SKIP_SUITES ${QUICK_SKIP_SUITES[@]+"${QUICK_SKIP_SUITES[@]}"}
+  for f in ${QUICK_SKIP_SUITES[@]+"${QUICK_SKIP_SUITES[@]}"}; do
+    list_has "$f" ${PY_FALLBACK_FILES[@]+"${PY_FALLBACK_FILES[@]}"} && continue
+    git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || continue # stale: reported above
+    err "QUICK_SKIP_SUITES entry is not a file the python3 fallback runs (skips nothing): $f"
     plan_findings=$((plan_findings + 1))
   done
   [ "$plan_findings" -eq 0 ]
@@ -274,6 +345,12 @@ if [ "${1:-}" = "--dump-plan" ]; then
   dump_kind py_compile ${PY_COMPILE_FILES[@]+"${PY_COMPILE_FILES[@]}"}
   dump_kind shellcheck-warning ${SC_SCOPE[@]+"${SC_SCOPE[@]}"}
   dump_kind pytest ${PYTEST_FILES[@]+"${PYTEST_FILES[@]}"}
+  # `python3`: run as `python3 <file>` everywhere; `python3-fallback`: what a
+  # host without pytest runs instead of the pass (a node's static phase);
+  # `quick-skip`: the fallback files its quick phase leaves out unless changed.
+  dump_kind python3 ${PY_DIRECT_FILES[@]+"${PY_DIRECT_FILES[@]}"}
+  dump_kind python3-fallback ${PY_FALLBACK_FILES[@]+"${PY_FALLBACK_FILES[@]}"}
+  dump_kind quick-skip ${QUICK_SKIP_SUITES[@]+"${QUICK_SKIP_SUITES[@]}"}
   exit "$fail"
 fi
 
@@ -550,15 +627,16 @@ fi # phase_static, part 1
 
 # 4) hook tests
 say "== hook tests =="
-# The inline python checks below take ~5 s in total, so they stay with the
-# static phase; only the bash suite runs further down are sharded.
+# The inline validators below take a few seconds, so they stay with the
+# static phase; only the bash suite runs further down are sharded. The
+# scripts/ python tests that sat here as one hand-written block each now run
+# from discovery, in section 4b (#3139).
 if [ "$phase_static" = 1 ]; then
-if python3 scripts/ccc_codex_skills.py validate --repo-root . >"$TMP/codex-skills-validate.out" 2>&1 \
-   && { quick_skips scripts/ccc_codex_skills_test.py || python3 scripts/ccc_codex_skills_test.py >"$TMP/codex-skills-test.out" 2>&1; }; then
-  say "  ok Codex compatibility catalog + managed-skill transaction tests$(quick_skips scripts/ccc_codex_skills_test.py && printf ' (quick: transaction tests skipped)')"
+if python3 scripts/ccc_codex_skills.py validate --repo-root . >"$TMP/codex-skills-validate.out" 2>&1; then
+  say "  ok Codex compatibility catalog"
 else
-  err "Codex managed-skill validation/tests failed"
-  tail -10 "$TMP/codex-skills-validate.out" "$TMP/codex-skills-test.out" 2>/dev/null
+  err "Codex compatibility catalog validation failed"
+  tail -10 "$TMP/codex-skills-validate.out" 2>/dev/null
 fi
 if python3 scripts/ccc-skill-registry.py validate --repo-root . >"$TMP/skill-registry.out" 2>&1; then
   say "  ok Skill registry freshness (#1338)"
@@ -586,12 +664,6 @@ else
   grep '^ERROR' "$TMP/skill-validate.out" | head -20
   tail -1 "$TMP/skill-validate.out"
 fi
-if python3 scripts/ccc_skill_validate_test.py >"$TMP/skill-validate-test.out" 2>&1; then
-  say "  ok Skill pre-validator tests (#2386)"
-else
-  err "skill pre-validator tests failed"
-  tail -15 "$TMP/skill-validate-test.out" 2>/dev/null
-fi
 if bash scripts/canon-node-name-scan.sh >"$TMP/canon-scan.out" 2>&1; then
   say "  ok Canon node-name scan — public-safe skill jurisdiction (#1446)"
 else
@@ -618,370 +690,19 @@ else
   tail -20 "$TMP/pipefail-grep-q.out" 2>/dev/null
   printf '  fix: NEW/GREW -> use `| qgrep` (claude/hooks/lib/test-stub.sh) or mark qgrep-exempt; SHRANK -> bash scripts/pipefail-grep-q-scan.sh --update-baseline\n'
 fi
-if python3 scripts/ccc_memory_timeparse_test.py >"$TMP/timeparse-test.out" 2>&1; then
-  say "  ok NL as_of time-reference estimation tests (#871)"
-else
-  err "NL as_of timeparse tests failed"
-  tail -10 "$TMP/timeparse-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_architecture_contract.py --repo-root . >"$TMP/architecture-contract.out" 2>&1 \
-   && python3 scripts/ccc_architecture_contract_test.py >"$TMP/architecture-contract-test.out" 2>&1; then
+if python3 scripts/ccc_architecture_contract.py --repo-root . >"$TMP/architecture-contract.out" 2>&1; then
   say "  ok executable architecture import contract (#872)"
 else
-  err "architecture contract validation/tests failed"
-  tail -10 "$TMP/architecture-contract.out" "$TMP/architecture-contract-test.out" 2>/dev/null
+  err "architecture contract validation failed"
+  tail -10 "$TMP/architecture-contract.out" 2>/dev/null
 fi
-if python3 scripts/ccc_side_effect_contract.py --repo-root . >"$TMP/side-effect-contract.out" 2>&1 \
-   && python3 scripts/ccc_side_effect_contract_test.py >"$TMP/side-effect-contract-test.out" 2>&1; then
-  say "  ok typed side-effect inventory and recovery drills (#872)"
+if python3 scripts/ccc_side_effect_contract.py --repo-root . >"$TMP/side-effect-contract.out" 2>&1; then
+  say "  ok typed side-effect inventory contract (#872)"
 else
-  err "side-effect contract validation/tests failed"
-  tail -10 "$TMP/side-effect-contract.out" "$TMP/side-effect-contract-test.out" 2>/dev/null
+  err "side-effect contract validation failed"
+  tail -10 "$TMP/side-effect-contract.out" 2>/dev/null
 fi
-if python3 scripts/ccc_doctor_bootpath_test.py >"$TMP/doctor-bootpath-test.out" 2>&1; then
-  say "  ok doctor bridge boot-path guard tests"
-else
-  err "doctor bridge boot-path guard tests failed"
-  tail -10 "$TMP/doctor-bootpath-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_memory_guard_test.py >"$TMP/doctor-memory-guard-test.out" 2>&1; then
-  say "  ok doctor bridge memory-guard check tests (#2545)"
-else
-  err "doctor bridge memory-guard check tests failed"
-  tail -10 "$TMP/doctor-memory-guard-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_bridge_status_test.py >"$TMP/doctor-bridge-status-test.out" 2>&1; then
-  say "  ok doctor bridge status verdict tests"
-else
-  err "doctor bridge status verdict tests failed"
-  tail -10 "$TMP/doctor-bridge-status-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_bridge_runtime_config_test.py >"$TMP/doctor-bridge-runtime-config-test.out" 2>&1; then
-  say "  ok doctor bridge runtime config tests"
-else
-  err "doctor bridge runtime config tests failed"
-  tail -10 "$TMP/doctor-bridge-runtime-config-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_hookfiles_test.py >"$TMP/doctor-hookfiles-test.out" 2>&1; then
-  say "  ok doctor hook-tree walk tests"
-else
-  err "doctor hook-tree walk tests failed"
-  tail -10 "$TMP/doctor-hookfiles-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_selfupdate_test.py >"$TMP/doctor-selfupdate-test.out" 2>&1; then
-  say "  ok doctor self-update stall verdict tests (#1328)"
-else
-  err "doctor self-update stall verdict tests failed"
-  tail -10 "$TMP/doctor-selfupdate-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_agent_cron_test.py >"$TMP/doctor-agent-cron-test.out" 2>&1; then
-  say "  ok doctor agent-cron stale prompt-task success verdict tests (#1821)"
-else
-  err "doctor agent-cron stale prompt-task success verdict tests failed"
-  tail -10 "$TMP/doctor-agent-cron-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_push_spool_test.py >"$TMP/doctor-push-spool-test.out" 2>&1; then
-  say "  ok doctor push spool dwell verdict tests (#2223)"
-else
-  err "doctor push spool dwell verdict tests failed (an orphaned notification spool may go unseen)"
-  tail -10 "$TMP/doctor-push-spool-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_hande_bot_health_test.py >"$TMP/doctor-hande-bot-health-test.out" 2>&1; then
-  say "  ok doctor hande bot health verdict tests (#2380)"
-else
-  err "doctor hande bot health verdict tests failed (a halted hande room or a relay outage may go unseen)"
-  tail -10 "$TMP/doctor-hande-bot-health-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_bridge_deps_lock_test.py >"$TMP/doctor-bridge-deps-lock-test.out" 2>&1; then
-  say "  ok doctor bridge deps lock verdict tests (#3069)"
-else
-  err "doctor bridge deps lock verdict tests failed (a venv that stopped following requirements.lock.txt may go unseen)"
-  tail -10 "$TMP/doctor-bridge-deps-lock-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_stale_memory_test.py >"$TMP/doctor-stale-memory-test.out" 2>&1; then
-  say "  ok doctor stale-memory-guidance verdict tests (#2238)"
-else
-  err "doctor stale-memory-guidance verdict tests failed (seeded guidance may keep presenting retired Honcho as current)"
-  tail -10 "$TMP/doctor-stale-memory-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_nonharness_hooks_test.py >"$TMP/doctor-nonharness-hooks-test.out" 2>&1; then
-  say "  ok doctor nonharness-account-hooks verdict tests (#2323)"
-else
-  err "doctor nonharness-account-hooks verdict tests failed (hooks left in a retired account lane may go unseen)"
-  tail -10 "$TMP/doctor-nonharness-hooks-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_transcripts_privacy_test.py >"$TMP/doctor-transcripts-privacy-test.out" 2>&1; then
-  say "  ok doctor claude transcripts dir / snapshot refusal verdict tests (#2306)"
-else
-  err "doctor transcripts privacy tests failed (an 0755 transcripts dir may silently refuse every distill snapshot again)"
-  tail -10 "$TMP/doctor-transcripts-privacy-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_always_on_test.py >"$TMP/doctor-always-on-test.out" 2>&1; then
-  say "  ok doctor always-on injection budget tests (#2384)"
-else
-  err "doctor always-on budget tests failed (always-on text may grow past the provider cap unseen)"
-  tail -10 "$TMP/doctor-always-on-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_memory_guidance_refresh_test.py >"$TMP/refresh-guidance-test.out" 2>&1; then
-  say "  ok setup --refresh-guidance tests (#2238)"
-else
-  err "setup --refresh-guidance tests failed (a refresh may rewrite node-customized guidance or miss stale guidance)"
-  tail -10 "$TMP/refresh-guidance-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_cli_floor_test.py >"$TMP/doctor-cli-floor-test.out" 2>&1; then
-  say "  ok doctor worker Claude CLI floor verdict tests (a2a-nexus#2275)"
-else
-  err "doctor worker Claude CLI floor verdict tests failed (a model pin may outrun the node's Claude Code unseen)"
-  tail -10 "$TMP/doctor-cli-floor-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_host_credentials_test.py >"$TMP/doctor-host-credentials-test.out" 2>&1; then
-  say "  ok doctor host Claude login verdict tests (#2397)"
-else
-  err "doctor host Claude login verdict tests failed (a wiped or expiring login may go unseen until the owner's next turn)"
-  tail -10 "$TMP/doctor-host-credentials-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_web_mcp_test.py >"$TMP/doctor-web-mcp-test.out" 2>&1; then
-  say "  ok doctor Claude web MCP verdict tests (#3015)"
-else
-  err "doctor Claude web MCP verdict tests failed (a Claude node without web MCP may leave web-reader silently toolless)"
-  tail -10 "$TMP/doctor-web-mcp-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_gh_placement_test.py >"$TMP/doctor-gh-placement-test.out" 2>&1; then
-  say "  ok doctor GitHub account placement verdict tests (#3089)"
-else
-  err "doctor GitHub account placement verdict tests failed (a node holding both fleet GitHub accounts may go unseen, or a token may reach a doctor row)"
-  tail -10 "$TMP/doctor-gh-placement-test.out" 2>/dev/null
-fi
-if quick_skips scripts/graceful_timeout_copies_test.py; then
-  say "  quick: skipped scripts/graceful_timeout_copies_test.py (slow; the static phase / CI runs it)"
-else
-if python3 scripts/graceful_timeout_copies_test.py >"$TMP/graceful-timeout-test.out" 2>&1; then
-  say "  ok claude subprocess graceful-timeout copies + signal order (#2397)"
-else
-  err "graceful-timeout tests failed (a timed-out claude -p may be SIGKILLed mid OAuth refresh and wipe the host login)"
-  tail -10 "$TMP/graceful-timeout-test.out" 2>/dev/null
-fi
-fi # quick_skips
-if python3 scripts/skill_name_copies_test.py >"$TMP/skill-name-copies-test.out" 2>&1; then
-  say "  ok one skill-name rule across copies and importers (#3137)"
-else
-  err "skill-name rule copies drifted (a name could install but stay invisible to lookup, routing or retirement)"
-  tail -10 "$TMP/skill-name-copies-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_promotion_backlog_test.py >"$TMP/doctor-promotion-backlog-test.out" 2>&1; then
-  say "  ok doctor skill-promotion backlog verdict tests"
-else
-  err "doctor skill-promotion backlog verdict tests failed"
-  tail -10 "$TMP/doctor-promotion-backlog-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_prescreen_test.py >"$TMP/doctor-prescreen-test.out" 2>&1; then
-  say "  ok doctor skill-autosave prescreen verdict tests"
-else
-  err "doctor skill-autosave prescreen verdict tests failed (a dead pre-screen reviewer would go unnoticed, #2183)"
-  tail -10 "$TMP/doctor-prescreen-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_pending_backlog_test.py >"$TMP/doctor-pending-backlog-test.out" 2>&1; then
-  say "  ok doctor skill-autosave pending-backlog verdict tests"
-else
-  err "doctor skill-autosave pending-backlog verdict tests failed (an unreviewed draft queue would reach the 90-day expiry unseen, #2184)"
-  tail -10 "$TMP/doctor-pending-backlog-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_dispatch_gap_test.py >"$TMP/doctor-dispatch-gap-test.out" 2>&1; then
-  say "  ok doctor skill-promotion dispatch-gap verdict tests"
-else
-  err "doctor skill-promotion dispatch-gap verdict tests failed (an undispatched intake PR would stay invisible)"
-  tail -10 "$TMP/doctor-dispatch-gap-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_last_collect_test.py >"$TMP/doctor-last-collect-test.out" 2>&1; then
-  say "  ok doctor skill-promotion last-collect verdict tests"
-else
-  err "doctor skill-promotion last-collect verdict tests failed (a skipped or failed nightly collect would stay invisible, #2232)"
-  tail -10 "$TMP/doctor-last-collect-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_spans_rollup_tick_test.py >"$TMP/doctor-spans-rollup-tick-test.out" 2>&1; then
-  say "  ok doctor spans-rollup tick verdict tests"
-else
-  err "doctor spans-rollup tick verdict tests failed (a nightly span rollup that stopped firing would stay invisible, #2684)"
-  tail -10 "$TMP/doctor-spans-rollup-tick-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_skill_promotion_redispatch_test.py >"$TMP/skill-promotion-redispatch-test.out" 2>&1; then
-  say "  ok skill-promotion dispatch-skip ledger + redispatch selection tests"
-else
-  err "skill-promotion dispatch-skip ledger + redispatch selection tests failed"
-  tail -10 "$TMP/skill-promotion-redispatch-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_skill_promotion_ci_red_test.py >"$TMP/skill-promotion-ci-red-test.out" 2>&1; then
-  say "  ok skill-promotion CI-red intake skip-once / last-in-line / stale-close tests (#2656)"
-else
-  err "skill-promotion CI-red intake tests failed (a red intake head would again be retried forever and never closed, #2656)"
-  tail -10 "$TMP/skill-promotion-ci-red-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_skill_promotion_identity_generalize_test.py >"$TMP/skill-promotion-identity-generalize-test.out" 2>&1; then
-  say "  ok skill-promotion fleet-identity generalization tests (#2435 S4)"
-else
-  err "skill-promotion fleet-identity generalization tests failed (one identity hit would hold a whole promote batch for a human again, #2435)"
-  tail -10 "$TMP/skill-promotion-identity-generalize-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_skill_promotion_replay_gate_test.py >"$TMP/skill-promotion-replay-gate-test.out" 2>&1; then
-  say "  ok skill-promotion effect-validation gate slice-1 tests (#2463)"
-else
-  err "skill-promotion effect-validation gate slice-1 tests failed (the replay switch or plan rows would drift from the spec, #2463)"
-  tail -10 "$TMP/skill-promotion-replay-gate-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_skill_promotion_infra_retry_test.py >"$TMP/skill-promotion-infra-retry-test.out" 2>&1; then
-  say "  ok skill-promotion infrastructure-failure retry tests (#2435 S1)"
-else
-  err "skill-promotion infrastructure-failure retry tests failed (an OAuth/balance/CLI failure would fall back to human judgment, #2435)"
-  tail -10 "$TMP/skill-promotion-infra-retry-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_skill_promotion_arbitration_test.py >"$TMP/skill-promotion-arbitration-test.out" 2>&1; then
-  say "  ok skill-promotion A2A arbitration tests (#2435 S2)"
-else
-  err "skill-promotion A2A arbitration tests failed (an unsettled intake lineage would wait for a human again, #2435)"
-  tail -10 "$TMP/skill-promotion-arbitration-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_skill_promotion_api_path_mask_test.py >"$TMP/skill-promotion-api-path-mask-test.out" 2>&1; then
-  say "  ok skill-promotion possible-token API path mask tests (#2399)"
-else
-  err "skill-promotion possible-token API path mask tests failed (a gh api path would void a valid revision, or a real token would pass, #2399)"
-  tail -10 "$TMP/skill-promotion-api-path-mask-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_skill_promotion_procedure_docs_test.py >"$TMP/skill-promotion-procedure-docs-test.out" 2>&1; then
-  say "  ok skill-promotion procedure docs dir tests (#2705)"
-else
-  err "skill-promotion procedure docs dir tests failed (merged procedure docs would not reach reviewers, or a docs refresh could block a collect, #2705)"
-  tail -10 "$TMP/skill-promotion-procedure-docs-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_skill_promotion_doc_url_mask_test.py >"$TMP/skill-promotion-doc-url-mask-test.out" 2>&1; then
-  say "  ok skill-promotion possible-token public docs URL mask tests (#2694)"
-else
-  err "skill-promotion possible-token public docs URL mask tests failed (a public docs link would void a valid revision, or a webhook URL would pass, #2694)"
-  tail -10 "$TMP/skill-promotion-doc-url-mask-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_skill_promotion_config_file_test.py >"$TMP/skill-promotion-config-file-test.out" 2>&1; then
-  say "  ok skill-promotion publisher config file tests (#2239)"
-else
-  err "skill-promotion publisher config file tests failed (a cron run and status could resolve different knobs unseen, #2239)"
-  tail -10 "$TMP/skill-promotion-config-file-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_fleet_sync_test.py >"$TMP/doctor-fleet-sync-test.out" 2>&1; then
-  say "  ok doctor fleet-skills sync verdict tests"
-else
-  err "doctor fleet-skills sync verdict tests failed"
-  tail -10 "$TMP/doctor-fleet-sync-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_skill_promotion_republish_row_test.py >"$TMP/skill-promotion-republish-row-test.out" 2>&1; then
-  say "  ok skill-promotion republish publish-row tests"
-else
-  err "skill-promotion republish publish-row tests failed"
-  tail -10 "$TMP/skill-promotion-republish-row-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_skill_promotion_support_dirs_test.py >"$TMP/skill-promotion-support-dirs-test.out" 2>&1; then
-  say "  ok skill-promotion revise path-rule tests"
-else
-  err "skill-promotion revise path-rule tests failed"
-  tail -10 "$TMP/skill-promotion-support-dirs-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_skill_promotion_namespace_uri_test.py >"$TMP/skill-promotion-namespace-uri-test.out" 2>&1; then
-  say "  ok skill-promotion possible-token namespace-URI tests (#2371)"
-else
-  err "skill-promotion possible-token namespace-URI tests failed"
-  tail -10 "$TMP/skill-promotion-namespace-uri-test.out" 2>/dev/null
-fi
-if quick_skips scripts/ccc_skill_promotion_fairness_test.py; then
-  say "  quick: skipped scripts/ccc_skill_promotion_fairness_test.py (slow; the static phase / CI runs it)"
-else
-if python3 scripts/ccc_skill_promotion_fairness_test.py >"$TMP/skill-promotion-fairness-test.out" 2>&1; then
-  say "  ok skill-promotion collect fairness tests (#1617)"
-else
-  err "skill-promotion collect fairness tests failed (a backlogged node may be starving the rest)"
-  tail -10 "$TMP/skill-promotion-fairness-test.out" 2>/dev/null
-fi
-fi # quick_skips
-if python3 scripts/ccc_skill_receipt_terminal_test.py >"$TMP/skill-receipt-terminal-test.out" 2>&1; then
-  say "  ok skill-promotion receipt terminal-state tests (#1618)"
-else
-  err "skill-promotion receipt terminal-state tests failed (undeliverable receipts may retry forever)"
-  tail -10 "$TMP/skill-receipt-terminal-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_skill_verdict_malformed_test.py >"$TMP/skill-verdict-malformed-test.out" 2>&1; then
-  say "  ok skill-promotion malformed verdict visibility tests (#1629)"
-else
-  err "skill-promotion malformed verdict visibility tests failed (lost verdicts may go untraceable)"
-  tail -10 "$TMP/skill-verdict-malformed-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_revise_stall_test.py >"$TMP/doctor-revise-stall-test.out" 2>&1; then
-  say "  ok doctor skill-promotion revise-stall verdict tests (#1628)"
-else
-  err "doctor skill-promotion revise-stall verdict tests failed"
-  tail -10 "$TMP/doctor-revise-stall-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_unpromoted_test.py >"$TMP/doctor-unpromoted-test.out" 2>&1; then
-  say "  ok doctor skill-promotion unpromoted verdict tests (#1628)"
-else
-  err "doctor skill-promotion unpromoted verdict tests failed (approved candidates may stall unseen)"
-  tail -10 "$TMP/doctor-unpromoted-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_usage_telemetry_test.py >"$TMP/doctor-usage-telemetry-test.out" 2>&1; then
-  say "  ok doctor skill-usage telemetry verdict tests (#1675)"
-else
-  err "doctor skill-usage telemetry verdict tests failed (empty ledger may read as non-use)"
-  tail -10 "$TMP/doctor-usage-telemetry-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_hook_liveness_test.py >"$TMP/doctor-hook-liveness-test.out" 2>&1; then
-  say "  ok doctor bridge settings chain + hook liveness verdict tests (#3061)"
-else
-  err "doctor hook liveness tests failed (a bridge that drops settings hooks may go unseen)"
-  tail -10 "$TMP/doctor-hook-liveness-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_session_scope_audit_test.py >"$TMP/session-scope-audit-test.out" 2>&1 \
-   && python3 scripts/ccc_doctor_session_scope_test.py >>"$TMP/session-scope-audit-test.out" 2>&1; then
-  say "  ok legacy group-session audit tool + doctor row tests (#2075)"
-else
-  err "legacy group-session audit tests failed (a room may keep resuming a DM session)"
-  tail -10 "$TMP/session-scope-audit-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_doctor_marker_registry_test.py >"$TMP/doctor-marker-registry-test.out" 2>&1; then
-  say "  ok doctor cron marker registry covers every install-*-cron.sh"
-else
-  err "doctor cron marker registry guard failed (add the installer to CRON_MARKER_INSTALLERS / CRON_AUX_MARKERS)"
-  tail -10 "$TMP/doctor-marker-registry-test.out" 2>/dev/null
-fi
-if python3 scripts/a2a_piri_memory_snapshot_test.py >"$TMP/a2a-piri-memory-test.out" 2>&1; then
-  say "  ok A2A Piri shared memory snapshot producer tests"
-else
-  err "A2A Piri shared memory snapshot producer tests failed"
-  tail -10 "$TMP/a2a-piri-memory-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_owner_queue_test.py >"$TMP/owner-queue-test.out" 2>&1; then
-  say "  ok owner action queue collector tests (#2617)"
-else
-  err "owner action queue collector tests failed"
-  tail -10 "$TMP/owner-queue-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_fleet_topology_test.py >"$TMP/fleet-topology-test.out" 2>&1; then
-  say "  ok fleet inventory descriptor offline validator tests (#1451)"
-else
-  err "fleet inventory descriptor offline validator tests failed"
-  tail -10 "$TMP/fleet-topology-test.out" 2>/dev/null
-fi
-if python3 scripts/ccc_outcome_metrics_test.py >"$TMP/outcome-metrics-test.out" 2>&1; then
-  say "  ok read-only outcome metrics tests (owner wait / issue lifetime / rework, #3071)"
-else
-  err "outcome metrics tests failed (the monthly roadmap numbers would change meaning)"
-  tail -10 "$TMP/outcome-metrics-test.out" 2>/dev/null
-fi
-if quick_skips scripts/ccc_skill_usage_report_test.py; then
-  say "  quick: skipped scripts/ccc_skill_usage_report_test.py (slow; the static phase / CI runs it)"
-else
-if python3 scripts/ccc_skill_usage_report_test.py >"$TMP/skill-usage-report-test.out" 2>&1; then
-  say "  ok read-only skill usage node report + fleet aggregation tests (#2239)"
-else
-  err "skill usage report tests failed (missing telemetry may read as non-use)"
-  tail -10 "$TMP/skill-usage-report-test.out" 2>/dev/null
-fi
-fi # quick_skips
-fi # phase_static, inline python checks
+fi # phase_static, inline validators
 # A suite must not inherit the harness environment of the node it runs on
 # (#1064). The per-suite guard `ccc_test_reset_hook_env` (#1023) only reaches
 # suites that source test-stub.sh, so Python-driven suites fell outside it and
@@ -1162,69 +883,141 @@ fi # phase_hook_tests
 
 # Static phase, part 2 (sections 4b-7).
 if [ "$phase_static" = 1 ]; then
-# 4b) scripts/ python tests: ONE pytest pass (#3139). Every PYTEST_FILES entry
-# (discovered above) goes to a single `python3 -m pytest` with the repo config
-# (pyproject.toml: python_files, pythonpath), run through run_scrubbed — the
-# CCC_*/NUNCHI_* scrub the hook-test suites get (#1064) and the inline
-# `python3 scripts/<x>_test.py` blocks above never had. Those blocks, the
-# *.test.sh wrappers and the ci.yml pytest list still run the same files: the
-# double run is deliberate (#3139 PR1) and proves the wirings agree before
-# PR2-3 delete them. pytest is a CI tool, not a node dependency: when the
-# pass's interpreter cannot import it the pass is skipped with a note — except
-# under GitHub Actions (GITHUB_ACTIONS=true), where that is a FAIL, so CI can
-# never skip it silently. The interpreter is CCC_HARNESS_PYTEST_PYTHON
-# (default python3): the validate-harness-static job points it at a separate
-# setup-python install that carries pytest, so every OTHER static check keeps
-# running on the runner's bare python3, the node-like interpreter it has
-# always used.
-# Wall time (2026-12-14, 124 files, shared 8-core host): ~380-450 s in one
-# process, ~115-180 s on 4 pytest-xdist workers, so xdist is used when
+# 4b) scripts/ python tests (#3139), from discovery. Every run goes through
+# run_scrubbed — the CCC_*/NUNCHI_* scrub the hook-test suites get (#1064).
+#  - PY_DIRECT_FILES (PYTEST_EXCLUDE `:python3`): `python3 <file>` each, in
+#    every mode, with or without pytest — files pytest cannot collect.
+#  - The pytest pass: every PYTEST_FILES entry in ONE `python -m pytest` with
+#    the repo config (pyproject.toml: python_files, pythonpath). The *.test.sh
+#    wrappers and the ci.yml pytest list still run some of the same files
+#    (#3139 PR3-4 trim those). The interpreter is CCC_HARNESS_PYTEST_PYTHON
+#    (default python3): the validate-harness-static job points it at a
+#    separate setup-python install that carries pytest, so every OTHER static
+#    check keeps running on the runner's bare python3, the node-like
+#    interpreter it has always used.
+#  - The python3 fallback: pytest is a CI tool, not a node dependency. Where
+#    the pass's interpreter cannot import pytest >= 7 and this is not GitHub
+#    Actions — a node — every PY_FALLBACK_FILES entry (the pass's files with a
+#    __main__ guard) runs as its own `python3 <file>` process instead: what the
+#    hand-written blocks that used to sit in section 4 did (60 blocks naming
+#    61 files on 2026-12-14), from discovery now (#3139 PR2). The PY_NOMAIN_N files without a guard are pytest-only;
+#    CI runs them. Under GitHub Actions (GITHUB_ACTIONS=true) a missing pytest
+#    stays a FAIL, so CI can never fall back silently.
+# A python3 run gets the pass's pythonpath (.github/pythonpath; the test
+# suite pins it to pyproject.toml) prepended to PYTHONPATH, so a file imports
+# what it imports under pytest. Files run up to min(4, CPUs) at once (each is
+# its own process; the pass's xdist cap) and report in index order. A failing
+# file is named with its exit code and output (suite_failure_detail); what a
+# failure means is in its module docstring.
+# Wall time (2026-12-14, shared 8-core host): the pass ~115-180 s on 4
+# pytest-xdist workers (~380-450 s in one process), so xdist is used when
 # importable. --dist loadfile keeps every file's tests in one worker, in file
-# order — the unit a file had as its own `python3 <file>` process. (Under
+# order — the unit a file has as its own `python3 <file>` process. (Under
 # xdist, ccc_codex_memory_test.py's multiprocessing fork draws Python 3.12's
 # "multi-threaded, fork() may deadlock" DeprecationWarning; look there first
 # if the pass ever hangs. Sequential and reverse-order runs are clean.)
-# The quick phase runs only the test files changed since its base (the scope
-# rule of its shellcheck pass above): the full pass takes minutes, not seconds.
-say "== scripts/ python tests (one pytest pass, #3139) =="
+# The python3 fallback (same day, node scenario): static 118 files ~150 s at 4
+# at once (402 s one after another; the 61 files of the old blocks took ~80 s
+# in sequence); quick 92 files ~18 s (the old quick blocks: ~37 s).
+# The quick phase runs only the test files changed since its base in the
+# pass (the scope rule of its shellcheck pass above), and the fallback minus
+# QUICK_SKIP_SUITES unless changed: the full set takes minutes, not seconds.
+say "== scripts/ python tests (#3139) =="
 pytest_python="${CCC_HARNESS_PYTEST_PYTHON:-python3}"
-PYTEST_RUN=(${PYTEST_FILES[@]+"${PYTEST_FILES[@]}"})
-if [ "${phase_quick:-0}" = 1 ]; then
-  PYTEST_RUN=()
-  if [ "$quick_sc_scoped" = 1 ]; then
-    for f in ${PYTEST_FILES[@]+"${PYTEST_FILES[@]}"}; do
-      [ -n "${QUICK_CHANGED[$f]+x}" ] && PYTEST_RUN+=("$f")
-    done
-  fi
+# pytest >= 7: the pass relies on the `pythonpath` ini option (pytest 7.0);
+# an older pytest (e.g. Ubuntu 22.04's python3-pytest 6.2) would false-red.
+pytest_ok=0
+if command -v "$pytest_python" >/dev/null 2>&1 \
+   && "$pytest_python" -c 'import sys, pytest; sys.exit(int(pytest.__version__.split(".")[0]) < 7)' >/dev/null 2>&1; then
+  pytest_ok=1
+fi
+py_pythonpath="$ROOT/.github/pythonpath${PYTHONPATH:+:$PYTHONPATH}"
+py_jobs() { # -> how many python3 runs at once: min(4, online CPUs), >= 1
+  local n
+  n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 1)"
+  case "$n" in ''|*[!0-9]*|0) n=1 ;; esac
+  [ "$n" -gt 4 ] && n=4
+  printf '%s\n' "$n"
+}
+py_run_files() { # <file>... — `python3 <file>` each (scrubbed, parallel); sets py_run_failed
+  local f i=0 live=0 par rc
+  par="$(py_jobs)"
+  for f in "$@"; do
+    ( export PYTHONPATH="$py_pythonpath"
+      run_scrubbed python3 "$f" >"$TMP/py-run.$i.out" 2>&1
+      echo "$?" >"$TMP/py-run.$i.rc" ) &
+    i=$((i + 1)); live=$((live + 1))
+    if [ "$live" -ge "$par" ]; then wait -n; live=$((live - 1)); fi
+  done
+  wait
+  py_run_failed=0; i=0
+  for f in "$@"; do
+    rc="$(cat "$TMP/py-run.$i.rc" 2>/dev/null)"
+    if [ "$rc" = 0 ]; then
+      say "  ok python3 $f"
+    else
+      err "python3 $f failed (exit ${rc:-?}; #3139) — its module docstring says what that means; rerun it with CCC_*/NUNCHI_* unset"
+      suite_failure_detail "$TMP/py-run.$i.out"
+      py_run_failed=$((py_run_failed + 1))
+    fi
+    rm -f "$TMP/py-run.$i.rc" "$TMP/py-run.$i.out"
+    i=$((i + 1))
+  done
+}
+if [ "${#PY_DIRECT_FILES[@]}" -gt 0 ]; then
+  py_run_files "${PY_DIRECT_FILES[@]}"
 fi
 if [ "${#PYTEST_FILES[@]}" -eq 0 ]; then
   err "pytest pass scope is empty (discovery failed?)"
-elif [ "${#PYTEST_RUN[@]}" -eq 0 ]; then
-  if [ "$quick_sc_scoped" = 1 ]; then
-    say "  quick: no scripts/ test file changed since the base — pytest pass skipped (the static phase / CI runs all ${#PYTEST_FILES[@]})"
-  else
-    say "  quick: no base ref resolved — pytest pass skipped (the static phase / CI runs all ${#PYTEST_FILES[@]})"
+elif [ "$pytest_ok" = 1 ] || [ "${GITHUB_ACTIONS:-}" = true ]; then
+  PYTEST_RUN=(${PYTEST_FILES[@]+"${PYTEST_FILES[@]}"})
+  if [ "${phase_quick:-0}" = 1 ]; then
+    PYTEST_RUN=()
+    if [ "$quick_sc_scoped" = 1 ]; then
+      for f in ${PYTEST_FILES[@]+"${PYTEST_FILES[@]}"}; do
+        [ -n "${QUICK_CHANGED[$f]+x}" ] && PYTEST_RUN+=("$f")
+      done
+    fi
   fi
-elif ! command -v "$pytest_python" >/dev/null 2>&1 \
-     || ! "$pytest_python" -c 'import sys, pytest; sys.exit(int(pytest.__version__.split(".")[0]) < 7)' >/dev/null 2>&1; then
-  # pytest >= 7: the pass relies on the `pythonpath` ini option (pytest 7.0);
-  # an older pytest (e.g. Ubuntu 22.04's python3-pytest 6.2) would false-red.
-  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  if [ "${#PYTEST_RUN[@]}" -eq 0 ]; then
+    if [ "$quick_sc_scoped" = 1 ]; then
+      say "  quick: no scripts/ test file changed since the base — pytest pass skipped (the static phase / CI runs all ${#PYTEST_FILES[@]})"
+    else
+      say "  quick: no base ref resolved — pytest pass skipped (the static phase / CI runs all ${#PYTEST_FILES[@]})"
+    fi
+  elif [ "$pytest_ok" != 1 ]; then
     err "$pytest_python cannot import pytest >= 7 — CI must run the scripts/ pytest pass (#3139); install it in the workflow job"
   else
-    say "  ($pytest_python cannot import pytest >= 7 — scripts/ pytest pass skipped on this host; CI runs it)"
+    pytest_par=()
+    if [ "${phase_quick:-0}" != 1 ] && "$pytest_python" -c 'import xdist' >/dev/null 2>&1; then
+      pytest_par=(-n auto --maxprocesses 4 --dist loadfile)
+    fi
+    if run_scrubbed "$pytest_python" -m pytest -q -p no:cacheprovider -rfE ${pytest_par[@]+"${pytest_par[@]}"} \
+         "${PYTEST_RUN[@]}" >"$TMP/pytest-pass.out" 2>&1; then
+      say "  ok $(tail -1 "$TMP/pytest-pass.out") — ${#PYTEST_RUN[@]} of ${#PYTEST_FILES[@]} scripts/ test files$([ "${phase_quick:-0}" = 1 ] && printf ' (quick: changed files)'), CCC_*/NUNCHI_* scrubbed"
+    else
+      err "scripts/ pytest pass failed (#3139) — rerun one file: python3 -m pytest -q <file> with CCC_*/NUNCHI_* unset"
+      suite_failure_detail "$TMP/pytest-pass.out"
+    fi
   fi
 else
-  pytest_par=()
-  if [ "${phase_quick:-0}" != 1 ] && "$pytest_python" -c 'import xdist' >/dev/null 2>&1; then
-    pytest_par=(-n auto --maxprocesses 4 --dist loadfile)
-  fi
-  if run_scrubbed "$pytest_python" -m pytest -q -p no:cacheprovider -rfE ${pytest_par[@]+"${pytest_par[@]}"} \
-       "${PYTEST_RUN[@]}" >"$TMP/pytest-pass.out" 2>&1; then
-    say "  ok $(tail -1 "$TMP/pytest-pass.out") — ${#PYTEST_RUN[@]} of ${#PYTEST_FILES[@]} scripts/ test files$([ "${phase_quick:-0}" = 1 ] && printf ' (quick: changed files)'), CCC_*/NUNCHI_* scrubbed"
+  FALLBACK_RUN=(); quick_skipped=0
+  for f in ${PY_FALLBACK_FILES[@]+"${PY_FALLBACK_FILES[@]}"}; do
+    if [ "${phase_quick:-0}" = 1 ] && [ -z "${QUICK_CHANGED[$f]+x}" ] \
+       && list_has "$f" ${QUICK_SKIP_SUITES[@]+"${QUICK_SKIP_SUITES[@]}"}; then
+      quick_skipped=$((quick_skipped + 1)); continue
+    fi
+    FALLBACK_RUN+=("$f")
+  done
+  say "  ($pytest_python cannot import pytest >= 7 — python3 fallback: each main-guarded file runs as python3 <file>; CI runs the pytest pass)"
+  py_run_failed=0
+  [ "${#FALLBACK_RUN[@]}" -gt 0 ] && py_run_files "${FALLBACK_RUN[@]}"
+  py_fb_note="${PY_NOMAIN_N} pytest-only file(s) without a __main__ guard not run here (CI runs them)"
+  [ "$quick_skipped" -gt 0 ] && py_fb_note="$py_fb_note (quick: $quick_skipped slow file(s) on QUICK_SKIP_SUITES skipped; the static phase runs them)"
+  if [ "$py_run_failed" -eq 0 ]; then
+    say "  ok python3 fallback: ${#FALLBACK_RUN[@]} of ${#PY_FALLBACK_FILES[@]} main-guarded scripts/ test files passed, CCC_*/NUNCHI_* scrubbed; $py_fb_note"
   else
-    err "scripts/ pytest pass failed (#3139) — rerun one file: python3 -m pytest -q <file> with CCC_*/NUNCHI_* unset"
-    suite_failure_detail "$TMP/pytest-pass.out"
+    err "python3 fallback: $py_run_failed of ${#FALLBACK_RUN[@]} scripts/ test files failed (#3139) — see the FAIL lines above"
   fi
 fi
 

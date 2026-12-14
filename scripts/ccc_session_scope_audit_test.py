@@ -5,6 +5,8 @@ Pins the detection rule (a room row sharing its session id with a DM/legacy
 row or another room), that DM rows are never modified, that the dry-run is
 read-only and body-free, and that ``--apply`` backs up first, refuses while
 the bridge or a bound runner record is live, and is idempotent.
+
+If these tests fail, a room may keep resuming a DM session.
 """
 
 from __future__ import annotations

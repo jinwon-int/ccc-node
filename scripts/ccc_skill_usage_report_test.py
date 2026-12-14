@@ -6,6 +6,8 @@ real ownership contract (including the fleet-skills marker), usage is the
 curator's ledger union without double counting, missing telemetry never reads
 as non-use, the node command writes nothing, and the fleet aggregation picks
 archive/graduation/unused sets by the documented thresholds.
+
+If these tests fail, missing telemetry may read as non-use.
 """
 
 from __future__ import annotations

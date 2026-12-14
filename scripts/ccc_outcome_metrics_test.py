@@ -5,6 +5,8 @@ Pins the definitions the monthly numbers depend on: owner-wait intervals are
 rebuilt from marker edit history, only intervals that ended inside the window
 are summarised, a pull request counts as rework only when a push followed a
 green head, and nothing but counts and durations leaves the tool.
+
+If these tests fail, the monthly roadmap numbers would change meaning.
 """
 
 from __future__ import annotations

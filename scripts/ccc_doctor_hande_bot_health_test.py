@@ -7,6 +7,8 @@ room's halt state. Before it, those signals lived only in the bot's journal.
 These tests pin the doctor's reading of that file: a halted room needs the
 operator, a stale file / long outage / recent 403 warns, a one-retry relay
 blip does not, and the check stays quiet on a node that runs no bot.
+
+If these tests fail, a halted hande room or a relay outage may go unseen.
 """
 
 from __future__ import annotations

@@ -11,6 +11,8 @@ that make the ledger-based report trustworthy: absence is not drift, a
 dispatched/young PR is not a gap, the verdict names the latest skip code with
 a cause-specific hint, and an oversized ledger degrades to 경고 instead of
 scanning forever.
+
+If these tests fail, an undispatched intake PR would stay invisible.
 """
 
 from __future__ import annotations

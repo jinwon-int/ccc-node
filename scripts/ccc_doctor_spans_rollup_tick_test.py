@@ -7,6 +7,9 @@ stopped firing. Every delivering run writes `spans-rollup.status.json`; these
 tests pin that doctor reads it only when the cost-ledger block carries a
 spans-rollup line, flags missing / stale / failed / unusable receipts, and
 never echoes untrusted values from the file.
+
+If these tests fail, a nightly span rollup that stopped firing would stay
+invisible (#2684).
 """
 
 from __future__ import annotations
