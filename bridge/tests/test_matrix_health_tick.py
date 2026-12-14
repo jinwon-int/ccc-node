@@ -10,6 +10,9 @@ from typing import Any
 import pytest
 
 from telegram_bot.core.matrix import bot as matrix_bot
+# #3138 PR 2: the bot core looks these names up in core.frontend.room_bot, so
+# that is the module to patch.
+from telegram_bot.core.frontend import room_bot
 from test_matrix_bot import FakeProjectChat, FakeTransport, _attach, _bot
 from test_matrix_bot import matrix_config as _shared  # noqa: F401 - fixture registration below
 
@@ -94,9 +97,9 @@ class WorkloadProjectChat(FakeProjectChat):
 @pytest.mark.anyio
 async def test_serve_binds_marks_and_ticks_health(tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     reporter = RecordingReporter()
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
-    monkeypatch.setattr(matrix_bot, "_HEALTH_INTERVAL_S", 0.01)
-    monkeypatch.setattr(matrix_bot, "provider_environment_problem", lambda *_a, **_k: None)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "_HEALTH_INTERVAL_S", 0.01)
+    monkeypatch.setattr(room_bot, "provider_environment_problem", lambda *_a, **_k: None)
     bot, _chat, _manager = _bot(tmp_path)
     bot._project_chat = WorkloadProjectChat()
     holder = await _attach(bot, SignalTransport)
@@ -122,15 +125,15 @@ async def test_startup_records_missing_provider_env_instead_of_healthy(tmp_path:
     """#1771: the Matrix unit bypasses start.sh; a provider env that never
     reached it must show up at startup (names only), not as a healthy agent."""
     reporter = RecordingReporter()
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
-    monkeypatch.setattr(matrix_bot, "_HEALTH_INTERVAL_S", 0.01)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "_HEALTH_INTERVAL_S", 0.01)
     seen: list[Any] = []
 
     def problem(settings: Any, environ: Any = None) -> str:
         seen.append(settings)
         return "required provider environment missing: provider=codex missing=CCC_CODEX_REAL_CLI_PATH"
 
-    monkeypatch.setattr(matrix_bot, "provider_environment_problem", problem)
+    monkeypatch.setattr(room_bot, "provider_environment_problem", problem)
     bot, _chat, _manager = _bot(tmp_path)
     holder = await _attach(bot, SignalTransport)
 
@@ -160,8 +163,8 @@ async def test_health_tick_survives_reporter_errors_and_missing_snapshots(tmp_pa
             return super().__getattr__(name)
 
     reporter = ExplodingReporter()
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
-    monkeypatch.setattr(matrix_bot, "_HEALTH_INTERVAL_S", 0.01)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "_HEALTH_INTERVAL_S", 0.01)
     bot, _chat, _manager = _bot(tmp_path)  # FakeProjectChat has no workload_snapshot
     holder = await _attach(bot)
 
@@ -197,7 +200,7 @@ def _telegram_calls(reporter: RecordingReporter) -> list[tuple[str, tuple[Any, .
 
 def test_fresh_sync_records_telegram_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reporter = RecordingReporter()
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
     bot = _verdict_bot(tmp_path, fresh_signals())
     bot._record_transport_health()
     assert _telegram_calls(reporter) == [("record_telegram_ok", (), {})]
@@ -205,7 +208,7 @@ def test_fresh_sync_records_telegram_ok(tmp_path: Path, monkeypatch: pytest.Monk
 
 def test_stale_sync_records_telegram_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reporter = RecordingReporter()
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
     bot = _verdict_bot(tmp_path, fresh_signals(sync_age_s=matrix_bot._SYNC_STALE_S + 30))
     bot._record_transport_health()
     [(name, args, kwargs)] = _telegram_calls(reporter)
@@ -215,7 +218,7 @@ def test_stale_sync_records_telegram_error(tmp_path: Path, monkeypatch: pytest.M
 
 def test_receive_network_retry_records_error_with_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reporter = RecordingReporter()
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
     bot = _verdict_bot(tmp_path, fresh_signals(receive_failures=3, receive_error="matrix-temporary-error"))
     bot._record_transport_health()
     [(name, args, kwargs)] = _telegram_calls(reporter)
@@ -226,7 +229,7 @@ def test_receive_network_retry_records_error_with_count(tmp_path: Path, monkeypa
 
 def test_stuck_outbox_records_degraded_reason_with_send_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reporter = RecordingReporter()
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
     bot = _verdict_bot(
         tmp_path,
         fresh_signals(
@@ -247,7 +250,7 @@ def test_stuck_outbox_records_degraded_reason_with_send_error(tmp_path: Path, mo
 
 def test_no_sync_yet_waits_then_errors_after_grace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reporter = RecordingReporter()
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
     bot = _verdict_bot(tmp_path, fresh_signals(last_sync_at=None, sync_age_s=None))
     bot._record_transport_health()
     assert _telegram_calls(reporter) == []  # still "starting", never a blind ok
@@ -259,7 +262,7 @@ def test_no_sync_yet_waits_then_errors_after_grace(tmp_path: Path, monkeypatch: 
 
 def test_transport_without_signals_gets_no_automatic_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reporter = RecordingReporter()
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
     bot = _verdict_bot(tmp_path, None)
     bot._record_transport_health()
     assert _telegram_calls(reporter) == []
@@ -273,7 +276,7 @@ def _bound_reporter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
     reporter = DeferredHealthReporter()
     reporter.bind(tmp_path / "data", agent_provider="codex")
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
     return reporter
 
 
@@ -319,7 +322,7 @@ async def test_non_agent_outcomes_and_inactive_reporter_leave_agent_untouched(tm
     from test_matrix_bot import FakeSink, _job
 
     reporter = RecordingReporter()
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
     bot, chat, _manager = _bot(tmp_path)
     bot._health_active = True
     for response in (
@@ -341,7 +344,7 @@ async def test_non_agent_outcomes_and_inactive_reporter_leave_agent_untouched(tm
 @pytest.mark.anyio
 async def test_turn_exception_is_recorded_by_type_and_reraised(tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     reporter = RecordingReporter()
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
     bot, _chat, _manager = _bot(tmp_path)
     bot._health_active = True
 
@@ -420,7 +423,7 @@ async def test_transport_signals_track_sync_retries_and_outbox_head(tmp_path: Pa
 
 def test_delivery_rejection_streak_degrades_transport(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reporter = RecordingReporter()
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
     bot = _verdict_bot(tmp_path, fresh_signals())
     bot._transport.delivery_rejections_streak = 2  # below the threshold: still green
     bot._record_transport_health()
@@ -439,7 +442,7 @@ async def test_skills_turn_records_agent_health(tmp_path: Path, matrix_config: d
     from test_matrix_bot import FakeSink, _job
 
     reporter = RecordingReporter()
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
     bot, chat, _manager = _bot(tmp_path)
     bot._health_active = True
     await bot.run_turn(_job("/skills"), sink=FakeSink(), session_id=None, room_kind="direct")
@@ -454,7 +457,7 @@ async def test_skills_turn_records_agent_health(tmp_path: Path, matrix_config: d
 @pytest.mark.anyio
 async def test_turn_timeout_cancellation_records_agent_error_but_stop_does_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reporter = RecordingReporter()
-    monkeypatch.setattr(matrix_bot, "health_reporter", reporter)
+    monkeypatch.setattr(room_bot, "health_reporter", reporter)
     bot, _chat, _manager = _bot(tmp_path)
     bot._health_active = True
     bot._transport = FakeTransport({}, None)

@@ -20,6 +20,8 @@ import pytest
 
 from telegram_bot.core import revert as revert_ops
 from telegram_bot.core.matrix import bot as matrix_bot
+# #3138 PR 2: the bot core reaches revert_ops through core.frontend.room_bot.
+from telegram_bot.core.frontend import room_bot
 from telegram_bot.core.matrix.bot import (
     OWNER_ONLY_COMMAND,
     REVERT_MENU_EXPIRED,
@@ -123,7 +125,7 @@ def spy(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, str, int]]:
         calls.append((Path(conversations_dir), session_id, msg_index))
         return real(conversations_dir, session_id, msg_index)
 
-    monkeypatch.setattr(matrix_bot.revert_ops, "revert_conversation", recording)
+    monkeypatch.setattr(room_bot.revert_ops, "revert_conversation", recording)
     return calls
 
 

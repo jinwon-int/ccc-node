@@ -22,6 +22,8 @@ import pytest
 
 from telegram_bot.core import matrix_ids
 from telegram_bot.core.matrix import bot as matrix_bot
+# #3138 PR 2: _DirectRoomMap looks _fsync_directory up in core.frontend.room_bot.
+from telegram_bot.core.frontend import room_bot
 from telegram_bot.core.matrix import transport as t
 from telegram_bot.core.matrix.transport import MatrixTemporaryError, MatrixTransport
 from test_matrix_bot import OWNER, FakeSink, _bot, _job
@@ -123,7 +125,7 @@ def test_id_and_direct_room_maps_fsync_before_publishing(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(matrix_ids.os, "fsync", fsync)
     monkeypatch.setattr(matrix_ids, "_fsync_directory", lambda path: calls.append("dir:" + Path(path).name))
-    monkeypatch.setattr(matrix_bot, "_fsync_directory", lambda path: calls.append("dir:" + Path(path).name))
+    monkeypatch.setattr(room_bot, "_fsync_directory", lambda path: calls.append("dir:" + Path(path).name))
 
     ids = matrix_ids.MatrixIdMap(tmp_path / "ids" / "matrix-ids.json")
     ids.user_id("@owner:example.org")

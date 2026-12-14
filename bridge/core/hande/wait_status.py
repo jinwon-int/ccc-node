@@ -64,7 +64,7 @@ TICK_S = 15.0
 
 
 class HandeWaitStatusMixin:
-    """External-wait status for ``HandeBot``; placed ahead of ``MatrixBot`` in the MRO.
+    """External-wait status for ``HandeBot``; placed ahead of ``RoomFrontendBot`` in the MRO.
 
     Overrides the Matrix mixin's per-route sync, its delivery hook and its
     one-shot start reconcile (which becomes the re-send loop). The host

@@ -12,7 +12,8 @@ The family messenger's native E2EE bot (`native-mls-bot`, family-messenger
 *responder* over a unix socket, speaking the FLEET-WORKER JSON-lines port
 (family-messenger `docs/FLEET-WORKER.md`). With `CCC_CHANNEL=hande` **the bridge is
 that responder**: `core/hande/transport.py` listens on the socket, and
-`core/hande/bot.py` (`HandeBot`, a `MatrixBot` subclass) runs the same
+`core/hande/bot.py` (`HandeBot`, a subclass of the room bot core `RoomFrontendBot` in
+`core/frontend/room_bot.py`, which `MatrixBot` subclasses too) runs the same
 `ProjectChatHandler` turn the Matrix frontend runs — commands, the redacted approval
 snapshot and audit ledger, session continuity, continuation, waits, Danso recovery,
 health. Nothing changes on the bot side: it connects to a socket path and speaks the
@@ -20,7 +21,7 @@ port it already speaks (`--responder-unix` / `NATIVE_MLS_BOT_RESPONDER_UNIX`).
 
 ```
 native-mls-bot (steward)  ──unix socket, FLEET-WORKER frames──▶  ccc-node bridge (CCC_CHANNEL=hande)
-                                                                   HandeTransport ──TurnRunner──▶ HandeBot(MatrixBot) ──▶ ProjectChatHandler
+                                                                   HandeTransport ──TurnRunner──▶ HandeBot(RoomFrontendBot) ──▶ ProjectChatHandler
 ```
 
 Compared with the Rust `native-responder` + `scripts/ccc_adapter.py` path (which

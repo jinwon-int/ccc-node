@@ -1,8 +1,8 @@
 """Push-spool notifier of the room frontends (Hande, Matrix) (#3138).
 
 :class:`MatrixSpoolNotifier` drains the channel-neutral push spool into the
-owner's room or the fleet alert relay; ``MatrixBot.serve`` starts it, so the
-Hande bot (a ``MatrixBot`` subclass) runs it too. It moved here unchanged from
+owner's room or the fleet alert relay; ``RoomFrontendBot.serve`` starts it, so
+both the Hande and the Matrix bot run it. It moved here unchanged from
 ``core/matrix/bot.py`` together with the helpers it needs (#3138 PR 1); that
 module re-exports every name defined here, so existing import paths keep
 working.

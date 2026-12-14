@@ -210,7 +210,8 @@ async def test_a_frozen_preview_yields_the_bubble_to_the_heartbeat() -> None:
 async def test_heartbeats_pass_once_the_preview_stops_moving(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import telegram_bot.core.matrix.bot as bot_module
+    # #3138 PR 2: the bot core looks the interval up in core.frontend.room_bot.
+    from telegram_bot.core.frontend import room_bot
 
     monkeypatch.setenv("CCC_MATRIX_STREAMING", "1")
     bot, _chat, _manager = _bot(tmp_path)
@@ -220,7 +221,7 @@ async def test_heartbeats_pass_once_the_preview_stops_moving(
     clock = Clock()
     preview._clock = clock
     await preview.add_tool_call("Bash", {})
-    monkeypatch.setattr(bot_module, "STATUS_MIN_INTERVAL_S", 0.0)
+    monkeypatch.setattr(room_bot, "STATUS_MIN_INTERVAL_S", 0.0)
     await callbacks["status_callback"]("⏳ 1m", None)
     assert sink.statuses == ["🔧 Bash"]
     clock.now += 61
