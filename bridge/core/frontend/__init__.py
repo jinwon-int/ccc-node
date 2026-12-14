@@ -14,4 +14,6 @@ re-export what moved, so existing import paths keep working.
 * :mod:`telegram_bot.core.frontend.media_staging` /
   :mod:`telegram_bot.core.frontend.outbound_media` — the inbound staging and
   outbound re-read helpers both frontends share (PR 3).
+* :mod:`telegram_bot.core.frontend.switches` — the ``CCC_ROOM_*`` names of
+  the shared switches, ``CCC_MATRIX_*`` still read (PR 6).
 """

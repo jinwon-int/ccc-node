@@ -70,7 +70,7 @@ def test_transport_log_filter_withholds_client_records_once(monkeypatch: pytest.
     leaky = logging.LogRecord("nio.client", logging.WARNING, __file__, 1, "GET %s", ("https://hs/?access_token=SECRET",), None)
     assert filters[0].filter(leaky) is True
     assert leaky.getMessage() == room_bot._TRANSPORT_LOG_WITHHELD
-    own = logging.LogRecord("telegram_bot.core.matrix.bot", logging.INFO, __file__, 1, "turn %s", ("ok",), None)
+    own = logging.LogRecord(room_bot.logger.name, logging.INFO, __file__, 1, "turn %s", ("ok",), None)
     filters[0].filter(own)
     assert own.getMessage() == "turn ok"
 

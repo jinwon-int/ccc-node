@@ -132,6 +132,8 @@ ok "drop-ins: provider + parity copied" '[ -f "$HD/zz-parity.conf" ] && [ -f "$H
 ok "drop-ins: push / relay / nudge skipped" '[ ! -f "$HD/push.conf" ] && [ ! -f "$HD/70-fleet-alert-relay.conf" ] && [ ! -f "$HD/60-webhook-nudge.conf" ]'
 ok "drop-ins: CCC_MATRIX_* lines dropped, .ccc-matrix paths renamed" '! grep -q "CCC_MATRIX_STARTUP_BANNER" "$HD/zzz-provider.conf" && grep -q "/root/.ccc-hande/x" "$HD/zzz-provider.conf"'
 ok "drop-ins: pin disables push" 'grep -qx "Environment=CCC_PUSH_ENABLED=false" "$HD"/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-hande.conf'
+PIN="$HD/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-hande.conf"
+ok "drop-ins: pin unsets the nudge port under both names (#3138)" 'grep -Eq "^UnsetEnvironment=(.* )?CCC_MATRIX_WEBHOOK_NUDGE_PORT( |\$)" "$PIN" && grep -Eq "^UnsetEnvironment=(.* )?CCC_ROOM_WEBHOOK_NUDGE_PORT( |\$)" "$PIN"'
 CFG="$ROOT/etc/ccc-hande/config.json"
 ok "config written 0600" '[ "$(stat -c %a "$CFG")" = 600 ]'
 ok "config content" 'python3 - "$CFG" "$group" <<'"'"'PY'"'"'

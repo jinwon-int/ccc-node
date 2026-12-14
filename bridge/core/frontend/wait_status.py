@@ -12,8 +12,8 @@ edits, moves and redacts it (:class:`telegram_bot.core.matrix.wait_status.Matrix
 and the one fail-open entry point :meth:`~RoomWaitStatusMixin._sync_external_wait_status`.
 The four channel hooks it declares (per-route sync, ``turn_closed``,
 ``delivered``, the start-up reconcile) project nothing here; a frontend mixin
-placed ahead of it in the MRO implements them. The logger name stays
-``telegram_bot.core.matrix.wait_status`` so log lines are unchanged.
+placed ahead of it in the MRO implements them. The logger has this module's
+name since #3138 PR 6.
 """
 
 from __future__ import annotations
@@ -32,9 +32,7 @@ from telegram_bot.core.external_wait_status import (
 if TYPE_CHECKING:
     from telegram_bot.core.external_wait import ExternalWaitRegistry
 
-# Preserve the logger name from before the move: the bridge log format prints
-# %(name)s, so these log lines stay byte-identical.
-logger = logging.getLogger("telegram_bot.core.matrix.wait_status")
+logger = logging.getLogger(__name__)
 
 StatusSyncer = Callable[[int, int], Awaitable[None]]
 

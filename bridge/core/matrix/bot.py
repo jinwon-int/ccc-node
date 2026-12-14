@@ -231,6 +231,13 @@ class MatrixBot(RoomFrontendBot, MatrixWaitStatusMixin):
     did.
     """
 
+    # #3138 PR 6: what operators see keeps saying Matrix — the banner
+    # ``… ccc-node Matrix 프론트엔드 기동``, ``Matrix frontend stopped`` and the
+    # ``matrix_crash_loop`` / ``matrix_crash_loop_recovered`` alert codes.
+    channel_name = "matrix"
+    channel_label = "Matrix"
+    banner_label = "Matrix"
+
     # -- configuration ------------------------------------------------------
 
     def config_path(self) -> Path:

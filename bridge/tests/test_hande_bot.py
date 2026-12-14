@@ -179,6 +179,51 @@ def test_transport_verdict_words_the_socket_not_a_sync_loop(tmp_path: Path) -> N
     assert bot._transport_verdict() == ("wait", "", 0)
 
 
+# -- channel naming (#3138 PR 6) ---------------------------------------------------
+
+
+def test_the_startup_banner_names_hande_not_matrix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "nowhere"))
+    monkeypatch.setattr(HandeBot, "_bridge_revision", staticmethod(lambda: "abc1234"))
+    bot = HandeBot(_settings(tmp_path), project_chat=object(), session_manager=object())
+    text = bot.startup_banner()
+    assert text.startswith("hande frontend started: 🟢 ")
+    assert "ccc-node 한데 프론트엔드 기동 · codex · abc1234" in text
+    assert "Matrix" not in text
+
+
+def test_crash_loop_alerts_carry_the_hande_code_and_name(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import asyncio
+
+    from telegram_bot.core.frontend import lifecycle
+
+    spool = tmp_path / "spool"
+    bot = HandeBot(
+        _settings(tmp_path, push_enabled=True, push_spool_dir=spool),
+        project_chat=object(),
+        session_manager=object(),
+    )
+    recovered = lifecycle.CrashRecovery(streak=5, outage_seconds=120.0, last_error="RuntimeError")
+    decision = lifecycle.CrashDecision(
+        streak=5, delay_seconds=0.0, alert=True, last_error="RuntimeError", recovered=recovered
+    )
+    caplog.set_level("INFO")
+    asyncio.run(bot._crash_backoff(decision))
+    records = [json.loads(p.read_text(encoding="utf-8")) for p in spool.glob("*.json")]
+    assert sorted(r["dedup"] for r in records) == [
+        "health-alert:hande_crash_loop",
+        "health-alert:hande_crash_loop_recovered",
+    ]
+    assert all(r["text"].startswith("hande frontend ") for r in records)
+    assert "hande frontend: 5 rapid unclean exit(s) in a row" in caplog.text
+    assert "Health alert [hande_crash_loop]: hande frontend exited uncleanly" in caplog.text
+    assert "Matrix" not in caplog.text and not any("Matrix" in r["text"] for r in records)
+
+
 # -- wiring ----------------------------------------------------------------------
 
 

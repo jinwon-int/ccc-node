@@ -5,7 +5,7 @@ owner's room or the fleet alert relay; ``RoomFrontendBot.serve`` starts it, so
 both the Hande and the Matrix bot run it. It moved here unchanged from
 ``core/matrix/bot.py`` together with the helpers it needs (#3138 PR 1); that
 module re-exports every name defined here, so existing import paths keep
-working.
+working. The logger has this module's name since #3138 PR 6.
 """
 
 from __future__ import annotations
@@ -33,9 +33,7 @@ from telegram_bot.core.push_notifier import (
     mirror_dirs_from,
 )
 
-# Preserve the logger name from before this pure move: the bridge log format
-# prints %(name)s, so the notifier's log lines stay byte-identical.
-logger = logging.getLogger("telegram_bot.core.matrix.bot")
+logger = logging.getLogger(__name__)
 
 # #2242: matches the `push_fleet_relay_direct_events` config default.
 DEFAULT_FLEET_RELAY_DIRECT_EVENTS = "SelfUpdate"

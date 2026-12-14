@@ -166,7 +166,8 @@ records are kept and the misconfiguration is logged — the notifier never
 falls back to the agent room. The owner room is not required in relay mode.
 The Telegram notifier and the fan-out mirror are untouched (Telegram
 delivery is stage 2).
-The startup banner (`🟢 … Matrix 프론트엔드 기동 …`) is **not** relayed: it
+The startup banner (`🟢 … Matrix 프론트엔드 기동 …`; the 「한데」 frontend's says
+`한데`, #3138) is **not** relayed: it
 describes this agent, so it is always posted in the agent's own room (owner
 decision 2026-10-09; #2192's spool routing was reverted).
 
@@ -580,12 +581,14 @@ family chatter that does not address the bot stay silent as before.
 
 ## Live answer preview (#1796, opt-in)
 
-`CCC_MATRIX_STREAMING=1` (default **off**, like Telegram's
-`CCC_TELEGRAM_STREAMING`) streams the answer-in-progress into the turn's
+`CCC_ROOM_STREAMING=1` (default **off**, like Telegram's
+`CCC_TELEGRAM_STREAMING`; the older name `CCC_MATRIX_STREAMING` still works, see
+[Room switch names](#room-switch-names-3138)) streams the answer-in-progress into the turn's
 progress bubble — the same one-per-turn bubble the heartbeat uses: edited in
 place (`m.replace`) while it is the newest event, reposted at the bottom when
-buried. Edits are throttled by `CCC_MATRIX_DRAFT_EDIT_INTERVAL_S` (default 2 s,
-clamped 1–60). The bubble shows the last 3 tool *names* (never arguments) and
+buried. Edits are throttled by `CCC_ROOM_DRAFT_EDIT_INTERVAL_S` (formerly
+`CCC_MATRIX_DRAFT_EDIT_INTERVAL_S`; default 2 s, clamped 1–60; process
+environment only, not the `.env` files). The bubble shows the last 3 tool *names* (never arguments) and
 the tail (≤ 3,000 chars) of the current message.
 
 It is a preview, not the delivery (`core/frontend/streaming.py`, shared with the
@@ -819,20 +822,61 @@ runs too; the channel-neutral loops live in
 
 | Service | On Matrix | Switch |
 |---|---|---|
-| Rapid-crash guard | `BOT_DATA_DIR/crash-budget.json` (0600, body-free) counts consecutive *rapid unclean* exits — a run that never stopped in an orderly way and was restarted within `CCC_PROCESS_CRASH_WINDOW_SECONDS` of its own start. The next start waits `CCC_RESTART_DELAY_BASE_SECONDS·2^(n-1)` capped at `CCC_RESTART_DELAY_MAX_SECONDS`; at `CCC_MAX_RAPID_CRASHES` a `matrix_crash_loop` health alert is spooled, then a reminder 10 min and 1 h after the streak began and every 6 h after that (#2086); each names the last exit's failure kind (`dns`, `timeout`, ...). Same `crash-policy.env` numbers as the Telegram supervisor; the window is measured from when serving began (after the back-off), like the supervisor's uptime. An orderly stop (SIGTERM — also during the back-off — or a clean return) ends the streak. An alerted streak gets exactly one `matrix_crash_loop_recovered` notice (streak length, outage duration, last exit class) once a run has stayed up for the rapid window, or from the next start if that run's timer never fired; an orderly stop is not a recovery, so the notice waits for a later run that stays up. A streak that never alerted ends silently. Start-up checks inside `run()` (access control, session store) are counted; `validate_runtime_paths` runs in `__main__` before it and is not. | always on; the alert needs `CCC_PUSH_ENABLED` |
+| Rapid-crash guard | `BOT_DATA_DIR/crash-budget.json` (0600, body-free) counts consecutive *rapid unclean* exits — a run that never stopped in an orderly way and was restarted within `CCC_PROCESS_CRASH_WINDOW_SECONDS` of its own start. The next start waits `CCC_RESTART_DELAY_BASE_SECONDS·2^(n-1)` capped at `CCC_RESTART_DELAY_MAX_SECONDS`; at `CCC_MAX_RAPID_CRASHES` a `matrix_crash_loop` health alert (the 「한데」 frontend's: `hande_crash_loop`, #3138) is spooled, then a reminder 10 min and 1 h after the streak began and every 6 h after that (#2086); each names the last exit's failure kind (`dns`, `timeout`, ...). Same `crash-policy.env` numbers as the Telegram supervisor; the window is measured from when serving began (after the back-off), like the supervisor's uptime. An orderly stop (SIGTERM — also during the back-off — or a clean return) ends the streak. An alerted streak gets exactly one `matrix_crash_loop_recovered` notice (「한데」: `hande_crash_loop_recovered`) (streak length, outage duration, last exit class) once a run has stayed up for the rapid window, or from the next start if that run's timer never fired; an orderly stop is not a recovery, so the notice waits for a later run that stays up. A streak that never alerted ends silently. Start-up checks inside `run()` (access control, session store) are counted; `validate_runtime_paths` runs in `__main__` before it and is not. | always on; the alert needs `CCC_PUSH_ENABLED` |
 | Health alerts | shared probe; signals land in this frontend's `health.json`; fired alerts are spooled (dedup key `health-alert:<code>`), so a host-wide condition both frontends see reaches the owner once | `CCC_HEALTH_ALERTS_*`; spooling needs `CCC_PUSH_ENABLED` |
 | Session resource guard | shared loop over the same `ProjectChat` enforcement | `CCC_BRIDGE_SESSION_GUARD_*` (off by default) |
 | Skill-candidate collector | shared loop over this frontend's distill journal | the provider's collector switch; needs a distill journal |
 | Turn-stall probe | shared `StallProbeMonitor`; notices go to the conversation's room, recovery is the outbox-backed dead-session scan | `CCC_TURN_STALL_PROBE_MIN` (default 20 min; 0 = off) |
-| Orphan reaper | marker-scoped (`CCC_BRIDGE_CLAUDE_CHILD`) sweep at startup and every 15 min — only children a bridge started, reparented to PID 1 for 30+ min | `CCC_MATRIX_ORPHAN_REAPER=0` disables |
+| Orphan reaper | marker-scoped (`CCC_BRIDGE_CLAUDE_CHILD`) sweep at startup and every 15 min — only children a bridge started, reparented to PID 1 for 30+ min | `CCC_ROOM_ORPHAN_REAPER=0` (or `CCC_MATRIX_ORPHAN_REAPER=0`) disables |
 | Task-ledger reconciliation | at startup, records a previous process left non-terminal are closed; the room already got the transport's interrupted-turn notice and the status bubble is transport-owned, so no message is edited | always on |
-| GitHub webhook nudge | only on **`CCC_MATRIX_WEBHOOK_NUDGE_PORT`**, which must differ from the Telegram listener's `CCC_WEBHOOK_NUDGE_PORT` (default 8791): both frontends restart together under self-update and would otherwise race for one socket. Same enable flag, secret, host and body cap. | `CCC_WEBHOOK_NUDGE_ENABLED` + the Matrix port |
+| GitHub webhook nudge | only on **`CCC_ROOM_WEBHOOK_NUDGE_PORT`** (formerly `CCC_MATRIX_WEBHOOK_NUDGE_PORT`, still read), which must differ from the Telegram listener's `CCC_WEBHOOK_NUDGE_PORT` (default 8791): both frontends restart together under self-update and would otherwise race for one socket. Same enable flag, secret, host and body cap. | `CCC_WEBHOOK_NUDGE_ENABLED` + the frontend's own port |
 
 Not rebuilt, deliberately:
 
 - **"⏳ Working" heartbeat sweep** — Telegram deletes status messages a killed
   run left frozen. The Matrix status bubble belongs to the transport, which
   already closes an interrupted turn with `NOTICE_RESTARTED` on restart.
+
+## Room switch names (#3138)
+
+The bot core both room frontends run (「한데」 on every node, Matrix) reads a
+few switches that were named for Matrix. Each also has a channel-neutral
+`CCC_ROOM_*` name (`core/frontend/switches.py`); the `CCC_MATRIX_*` name keeps
+working, so no node has to change anything:
+
+| Room name | Older name (still read) | Read from |
+|---|---|---|
+| `CCC_ROOM_STARTUP_BANNER` | `CCC_MATRIX_STARTUP_BANNER` | settings (process env, project `.env`, package `.env`) |
+| `CCC_ROOM_STREAMING` | `CCC_MATRIX_STREAMING` | process env, then the `.env` layers (#2841) |
+| `CCC_ROOM_DRAFT_EDIT_INTERVAL_S` | `CCC_MATRIX_DRAFT_EDIT_INTERVAL_S` | process env only |
+| `CCC_ROOM_ORPHAN_REAPER` | `CCC_MATRIX_ORPHAN_REAPER` | process env, then the `.env` layers |
+| `CCC_ROOM_WEBHOOK_NUDGE_PORT` | `CCC_MATRIX_WEBHOOK_NUDGE_PORT` | process env, then the `.env` layers |
+
+- **Precedence**: the room name wins wherever it is set (process env or a
+  `.env` layer — a `CCC_ROOM_*` line in `.env` beats a `CCC_MATRIX_*` one in
+  the unit); the older name applies only when the room name is set nowhere;
+  neither → the default. "Set" includes a blank value, as for every switch.
+- Both frontends of a node read the same `.env` files, so a switch written
+  there applies to both — under either name, as before. Put a per-frontend
+  value (the nudge port above all) in that frontend's unit, never in `.env`.
+- **Matrix-only, no room name**: `CCC_MATRIX_CONFIG_PATH`,
+  `CCC_MATRIX_INITIALIZE`, `CCC_MATRIX_SEND_FILES` (「한데」 sends files per its
+  `attachment_out_frames` config). Grok-on-Matrix (`GrokMatrixBot`) is not the
+  room core and still reads only `CCC_MATRIX_STARTUP_BANNER`.
+- The installers keep writing (and, for the 「한데」 unit cloned from the Matrix
+  unit, dropping) the `CCC_MATRIX_*` names: a unit that set only a new name on
+  a node still running older bridge code would be ignored silently. The
+  「한데」 unit's pin drop-in unsets the nudge port under both names.
+
+What operators see names the frontend: the banner (`… ccc-node Matrix
+프론트엔드 기동` / `hande frontend started: … ccc-node 한데 프론트엔드 기동`), the
+start/stop and crash-budget log lines (`Matrix frontend stopped` / `hande
+frontend stopped`) and the crash-loop alerts (`matrix_crash_loop`,
+`matrix_crash_loop_recovered` / `hande_crash_loop`,
+`hande_crash_loop_recovered`). The shared modules log under their own names
+(`telegram_bot.core.frontend.room_bot`, `.spool_notifier`, `.lifecycle`,
+`.streaming`, `.wait_status`) instead of `telegram_bot.core.matrix.*`. Other
+diagnostic log lines of the shared core still start with `Matrix`.
 
 ## /restart and the restart receipt (#2003)
 

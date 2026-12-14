@@ -115,6 +115,9 @@ def _reset_bridge_environment() -> None:
     # MatrixBot.serve() runs the marker-scoped orphan reaper, which reads the
     # real /proc and signals matching PIDs. A test run on a node that hosts a
     # live bridge must never do that; reaper tests opt back in explicitly.
+    # Both names (#3138 PR 6): the room name wins when set, so it carries the
+    # safety default; the Matrix name stays off for anything still reading it.
+    os.environ["CCC_ROOM_ORPHAN_REAPER"] = "0"
     os.environ["CCC_MATRIX_ORPHAN_REAPER"] = "0"
 
 

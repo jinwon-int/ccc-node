@@ -297,6 +297,17 @@ class Config(
             "owner's direct rooms when the Matrix frontend starts."
         ),
     )
+    # #3138 PR 6: the channel-neutral name, read by both room frontends
+    # (「한데」, Matrix). None = unset, so CCC_MATRIX_STARTUP_BANNER still
+    # decides (core/frontend/switches.py startup_banner_enabled).
+    room_startup_banner: Optional[bool] = Field(
+        default=None,
+        alias="CCC_ROOM_STARTUP_BANNER",
+        description=(
+            "Room frontends (hande, matrix): post the one-line startup notice to the owner's "
+            "direct rooms. Wins over CCC_MATRIX_STARTUP_BANNER when set; unset = that value."
+        ),
+    )
     grok_matrix_family_rooms: bool = Field(
         default=False,
         alias="CCC_GROK_MATRIX_FAMILY_ROOMS",
