@@ -5898,7 +5898,7 @@ def _sweep_promote_merge(
     if dry_run:
         return _promote_sweep_preview(pending, mode)
     processed: list[dict[str, object]] = []
-    notify: dict[str, list[str]] = {"approved": [], "dry-run": []}
+    notify: dict[str, list[str]] = {"approved": [], "dry-run": [], "failed": []}
     for row in pending:
         pr = str(row.get("pr") or "")
         if not pr:
@@ -6007,6 +6007,8 @@ def _approve_and_merge_promote_pr(
         out.append(approval)
         if approval.get("new") is True:
             notify["approved" if mode == "true" else "dry-run"].append(pr)
+        if approval.get("notify_failure") is True:
+            notify.setdefault("failed", []).append(f"{pr}:{approval.get('code')}")
         if approval["outcome"] == "promote-autoapproved":
             approved_head = str(approval["head_sha"])
             # fleet-skills main has a merge queue: gh refuses `-d` there
@@ -6539,7 +6541,22 @@ def _promote_autoapprove(
     if mode == "true":
         blocker = _auto_approve_blocker(config)
         if blocker:
-            return {"outcome": "approve-not-configured", "pr": pr, "code": blocker}
+            # #3149: record the blocker once per (pr, head, code) so the owner
+            # hears about it once instead of never (this branch writes no
+            # other row and repeats every 15-minute cycle).
+            first = not any(
+                prior.get("code") == blocker
+                for prior in _autoapprove_rows(config, pr, head, "not-configured")
+            )
+            if first:
+                try:
+                    _append_ledger(config, {
+                        "ts": _utc_now(), "kind": _PROMOTE_AUTOAPPROVE_KIND, "pr": pr,
+                        "head_sha": head, "mode": "not-configured", "code": blocker,
+                    })
+                except PromotionError:
+                    first = False
+            return {"outcome": "approve-not-configured", "pr": pr, "code": blocker, "notify_failure": first}
         if _autoapprove_rows(config, pr, head, "approved"):
             return {"outcome": "promote-autoapproved", "pr": pr, "head_sha": head, "new": False}
         if len(_autoapprove_rows(config, pr, head, "approve-failed")) >= _AUTOAPPROVE_MAX_FAILURES:
@@ -6568,11 +6585,18 @@ def _promote_autoapprove(
     profile = str(config.approve_profile)
     code = _run_relay_approval(config, payload, pr=pr, head=head, profile=profile)
     if code:
+        # #3149: notify on the first failure per (pr, head, code) only — the
+        # 2026-12-14 `approve_exit_65` (review profile missing on the ssh
+        # target) left one ledger row and no notice at all.
+        first = not any(
+            prior.get("code") == code
+            for prior in _autoapprove_rows(config, pr, head, "approve-failed")
+        )
         _append_ledger(config, {
             "ts": _utc_now(), "kind": _PROMOTE_AUTOAPPROVE_KIND, "pr": pr,
             "head_sha": head, "mode": "approve-failed", "code": code, "profile": profile,
         })
-        return {"outcome": "approve-failed", "pr": pr, "code": code}
+        return {"outcome": "approve-failed", "pr": pr, "code": code, "notify_failure": first}
     _append_ledger(config, {
         "ts": _utc_now(), "kind": _PROMOTE_AUTOAPPROVE_KIND, "pr": pr,
         "head_sha": head, "mode": "approved", "profile": profile,
@@ -6638,11 +6662,28 @@ def _run_relay_approval(
     return None
 
 
+def _notify_promote_autoapprove_failed(config: Config, failed: list[str]) -> None:
+    """#3149: owner notice for the first auto-approve failure of a head
+    (`<pr>:<code>` entries, numbers and codes only). The PR stays waiting for
+    review until someone fixes the cause or approves by hand."""
+    if not failed:
+        return
+    text = (
+        f"⚠️ 스킬 승격 PR 자동 승인 실패 {len(failed)}건: "
+        + ", ".join(f"#{entry.replace(':', ' ', 1)}" for entry in failed)
+        + " — PR은 리뷰 대기로 남습니다. 원인 보기: 같은 인자에 --dry-run을 붙여 approve-via-relay.sh 실행"
+        " (approve_exit_65면 CCC_SKILL_PROMOTION_APPROVE_SSH_TARGET이 리뷰 프로필을 가진 릴레이를 가리키는지 확인)"
+    )
+    dedup = "SkillPromoteAutoApproveFailed:" + ",".join(failed)
+    _push_notify(config, event="SkillPromoteAutoApproveFailed", text=text, dedup=dedup[:120])
+
+
 def _notify_promote_autoapprove(config: Config, notify: dict[str, list[str]]) -> None:
     """Post-hoc owner notice (counts + PR numbers only) via the push spool —
     same contract as the autosave sweep: this process never sees the bot
     token; the bridge PushNotifier (opt-in) delivers the file. Written from
     here, not the sweep script, so the 15-minute results cron reports too."""
+    _notify_promote_autoapprove_failed(config, notify.get("failed") or [])
     approved, would = notify.get("approved") or [], notify.get("dry-run") or []
     if not (approved or would):
         return
@@ -8395,7 +8436,89 @@ def _drop_report_unlocked(config: Config, *, acks: list[str]) -> dict[str, objec
     return result
 
 
+def _switch_summary(config: Config) -> dict[str, object]:
+    """#3149: the effective publisher switches — booleans and codes only — so
+    doctor can tell a lost flag file from an idle queue. When
+    `skill-promotion.dispatch`/`.revise` vanished (2026-11-28) every collect
+    still said `publisher_enabled: true`, and no intake PR was reviewed for
+    weeks without any row saying why."""
+    mode = str(getattr(config, "auto_approve_mode", "off"))
+    return {
+        "dispatch": bool(getattr(config, "dispatch_enabled", False)),
+        "revise": bool(getattr(config, "revise_enabled", False)),
+        "auto_approve": mode,
+        "auto_approve_blocker": _auto_approve_blocker(config) if mode != "off" else None,
+    }
+
+
 def _collect(
+    config: Config, *, dry_run: bool, results_only: bool = False, lock_wait: int | None = None
+) -> dict[str, object]:
+    if not config.publisher_enabled:
+        _notify_publisher_off(config, dry_run=dry_run)
+    result = _collect_core(config, dry_run=dry_run, results_only=results_only, lock_wait=lock_wait)
+    result["switches"] = _switch_summary(config)
+    return result
+
+
+_PUBLISHER_HISTORY_DAYS = 30
+_PUBLISHER_OFF_NOTICE_KIND = "publisher-off-notice"
+
+
+def _recent_publish_activity(
+    rows: list[dict[str, object]], *, now: float, days: int = _PUBLISHER_HISTORY_DAYS
+) -> float | None:
+    """Newest timestamp of a publisher-only ledger row within `days`, else
+    None. Ordinary nodes only ever write `staged` rows; an opened intake PR or
+    any `a2a-*` row exists only where the publisher has run."""
+    cutoff = now - days * 86400
+    newest: float | None = None
+    for row in rows:
+        kind = str(row.get("kind") or "")
+        if not (row.get("outcome") in {"pr-opened", "existing-pr"} or kind.startswith("a2a-")):
+            continue
+        try:
+            ts = datetime.strptime(str(row.get("ts")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            continue
+        if ts >= cutoff and (newest is None or ts > newest):
+            newest = ts
+    return newest
+
+
+def _notify_publisher_off(config: Config, *, dry_run: bool, now: float | None = None) -> bool:
+    """#3149: one owner notice per UTC day when the publisher switch is off on
+    a node that published within the last `_PUBLISHER_HISTORY_DAYS`. The
+    2026-11-28 loss of `skill-promotion.publisher` stopped intake, results
+    and promotion for five days and only surfaced in a manual audit."""
+    if dry_run:
+        return False
+    try:
+        rows = _ledger_rows(config)
+    except PromotionError:
+        return False
+    current = time.time() if now is None else now
+    newest = _recent_publish_activity(rows, now=current)
+    if newest is None:
+        return False
+    day = time.strftime("%Y-%m-%d", time.gmtime(current))
+    if any(row.get("kind") == _PUBLISHER_OFF_NOTICE_KIND and row.get("day") == day for row in rows):
+        return False
+    try:
+        _append_ledger(config, {"ts": _utc_now(), "kind": _PUBLISHER_OFF_NOTICE_KIND, "day": day})
+    except PromotionError:
+        return False
+    ago = int(max(0.0, current - newest) // 86400)
+    text = (
+        f"⚠️ 스킬 승격 퍼블리셔가 꺼진 채 수집이 돌았습니다 — 이 노드는 {ago}일 전까지 접수·리뷰를 처리했습니다. "
+        "꺼져 있는 동안 접수 PR 발행·리뷰 결과 수집·승격이 모두 멈춥니다. "
+        "켜기: ~/.claude/state/skill-promotion.publisher(`true`, 0600) 또는 CCC_SKILL_PROMOTION_PUBLISHER=1. "
+        "퍼블리셔를 일부러 옮겼다면 이 노드의 skill-promotion/ledger.jsonl을 보관 처리하세요."
+    )
+    return _push_notify(config, event="SkillPublisherOff", text=text, dedup=f"SkillPublisherOff:{day}")
+
+
+def _collect_core(
     config: Config, *, dry_run: bool, results_only: bool = False, lock_wait: int | None = None
 ) -> dict[str, object]:
     collector = _collect_results_unlocked if results_only else _collect_unlocked
@@ -9672,6 +9795,44 @@ def _sweep_ci_red_intakes(
     return out
 
 
+_DISPATCH_OFF_NOTICE_KIND = "dispatch-off-notice"
+
+
+def _notify_dispatch_off(config: Config, *, dry_run: bool, now: float | None = None) -> str | None:
+    """#3149: one owner notice per set of owed intake PRs while the review
+    dispatch is off on the publisher. With `skill-promotion.dispatch` gone the
+    redispatch sweep returned early and nothing else ever looked: two intake
+    PRs waited 36 hours with doctor naming a weeks-old, unrelated skip code.
+    Returns the notified PR set (comma-joined numbers) or None."""
+    if dry_run or not getattr(config, "publisher_enabled", False):
+        return None
+    try:
+        rows = _ledger_rows(config)
+        open_prs = _open_intake_prs(config)
+    except PromotionError:
+        return None
+    current = time.time() if now is None else now
+    owed = _missing_dispatch_prs(rows, open_prs, now=current, limit=100)
+    numbers = sorted({str(pr.get("number")) for pr in owed}, key=lambda value: (len(value), value))
+    if not numbers:
+        return None
+    key = ",".join(numbers)
+    if any(row.get("kind") == _DISPATCH_OFF_NOTICE_KIND and row.get("prs") == key for row in rows):
+        return None
+    try:
+        _append_ledger(config, {"ts": _utc_now(), "kind": _DISPATCH_OFF_NOTICE_KIND, "prs": key})
+    except PromotionError:
+        return None
+    text = (
+        f"🔕 스킬 승격 리뷰 배정이 꺼져 있어 접수 PR {len(numbers)}건이 리뷰를 받지 못하고 있습니다: "
+        + ", ".join(f"#{number}" for number in numbers)
+        + " — 켜기: ~/.claude/state/skill-promotion.dispatch(`true`, 0600) 또는 "
+        "CCC_SKILL_PROMOTION_DISPATCH=1. 켜면 다음 수집이 밀린 PR에 리뷰를 다시 배정합니다."
+    )
+    _push_notify(config, event="SkillIntakeDispatchOff", text=text, dedup=f"SkillIntakeDispatchOff:{key}"[:120])
+    return key
+
+
 def _sweep_missing_dispatch(
     config: Config, *, dry_run: bool, now: float | None = None
 ) -> list[dict[str, object]]:
@@ -9686,6 +9847,7 @@ def _sweep_missing_dispatch(
     idempotent per transport_id + head).
     """
     if not getattr(config, "dispatch_enabled", False):
+        _notify_dispatch_off(config, dry_run=dry_run, now=now)
         return []
     rows = _ledger_rows(config)
     try:

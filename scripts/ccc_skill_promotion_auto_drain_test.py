@@ -644,12 +644,18 @@ class PromoteAutoApproveTests(unittest.TestCase):
 
     def test_unset_ssh_target_is_not_configured(self) -> None:
         out, written, calls, _ = self.sweep(ssh_target="")
+        # #3149: the first blocker per (pr, head, code) is flagged for one owner notice.
         self.assertEqual(out[0], {"outcome": "approve-not-configured", "pr": "999",
-                                  "code": "approve_ssh_target_unset"})
+                                  "code": "approve_ssh_target_unset", "notify_failure": True})
         self.assertNotIn("diff", self.verbs(calls))
         self.assertNotIn("bash", self.verbs(calls))
         self.assertNotIn("--delete-branch", self.merge_call(calls))
-        self.assertFalse([r for r in written if r["kind"] == "a2a-promote-autoapprove"])
+        # #3149: one `not-configured` row dedups the owner notice; it is not an
+        # attempt — no `approved`/`approve-failed` row, so the failure budget
+        # (_AUTOAPPROVE_MAX_FAILURES) is untouched.
+        rows = [r for r in written if r["kind"] == "a2a-promote-autoapprove"]
+        self.assertEqual([r["mode"] for r in rows], ["not-configured"])
+        self.assertEqual(rows[0]["code"], "approve_ssh_target_unset")
 
     def test_missing_approve_cmd_is_not_configured(self) -> None:
         out, _, calls, _ = self.sweep(cmd_present=False)

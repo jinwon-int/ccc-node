@@ -1609,6 +1609,42 @@ full collect can hold the lock for several minutes while it waits on intake CI,
 so the overlapping results-only run is the one that yields: with a single try it
 reports the benign locked skip and the next tick retries.
 
+#### Publisher switches and owner notices (#3149)
+
+The publisher runs on several switch files under `~/.claude/state/` —
+`skill-promotion.publisher`, `.dispatch` (A2A intake review rounds), `.revise`
+(revision rounds) and `.auto-approve` — each overridable by the matching
+`CCC_SKILL_PROMOTION_*` env. In late 2026-11 the publisher, dispatch and revise
+files vanished together; only the publisher flag was restored, and two intake
+PRs then waited 36 hours unreviewed while every collect still said
+`publisher_enabled: true`. Three things now make that visible:
+
+- **Collect result.** Every collect result (and so `last-collect.json`) carries
+  `switches`: `dispatch`, `revise`, `auto_approve` and `auto_approve_blocker`
+  (booleans and codes only).
+- **Doctor rows.** `skill-promotion switches` warns when the publisher is on but
+  dispatch or revise is off, or auto-approve is on but blocked; and when a node
+  that published within the last 30 days ran its last collect with the publisher
+  off (ordinary nodes run the same collect with the publisher off and stay
+  `정상`). `skill-promotion dispatch gap` reports `last_skip=dispatch_disabled`
+  in that case and ignores skip rows older than its 14-day window.
+  `skill-promotion auto-approve` warns while the newest auto-approve row in 14
+  days is `approve-failed` or `not-configured`.
+- **Owner notices** (push spool, numbers and codes only, deduplicated in the
+  ledger because the spool's own dedup window is 5 minutes):
+  `SkillIntakeDispatchOff` once per set of owed intake PRs while dispatch is off;
+  `SkillPromoteAutoApproveFailed` once per (PR, head, code) for a failed or
+  unconfigured auto-approval; `SkillPublisherOff` once per UTC day when a recent
+  publisher collects with the publisher off.
+
+To read a relay refusal behind `approve_exit_<rc>`, rerun the promoter's
+arguments with `--dry-run` (it sets `CCC_EXPLICIT_USER_APPROVAL=1` itself):
+`approve-via-relay.sh --review-profile seoseo-ai --repo <repo> --pr <n>
+--expected-head <sha> --operator-approved --ssh-target <target> --dry-run`.
+`approve_exit_65` with `isolated gh config directory is unsafe` means the review
+profile is missing on `CCC_SKILL_PROMOTION_APPROVE_SSH_TARGET`; point it at the
+relay that holds the profile.
+
 For separate Danso channel journals, install with `--danso-additional-state-dirs
 /absolute/channel-state:/absolute/another-state` alongside the existing
 `--danso-state-dir` and `--danso-drafting`. The installer preserves this setting on

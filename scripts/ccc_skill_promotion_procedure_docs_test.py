@@ -189,7 +189,9 @@ class ProcedureSource(unittest.TestCase):
                       inspect.getsource(promotion._dispatch_intake_revise))
 
     def test_collect_refreshes_only_on_the_locked_live_path(self) -> None:
-        source = inspect.getsource(promotion._collect)
+        # #3149: `_collect` is now a thin wrapper (switch summary, publisher-off
+        # notice); the locked live path it used to hold lives in `_collect_core`.
+        source = inspect.getsource(promotion._collect_core)
         refresh = source.find("_refresh_procedure_docs(config)")
         self.assertGreater(refresh, 0)
         # after the dry-run early return and inside the promotion lock
