@@ -70,20 +70,24 @@ FAKE_SYSTEMCTL = textwrap.dedent(
         return out
 
     def write_proc(unit, pid):
-        model = ""
+        keys = ("ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL", "CCC_MODEL_LABEL")
+        env = {}
         for path, _ in env_files(unit):
             try:
                 text = Path(path).read_text()
             except OSError:
                 continue
             for line in text.splitlines():
-                if line.startswith("ANTHROPIC_MODEL="):
-                    model = line.split("=", 1)[1].strip('"')
+                key, sep, value = line.partition("=")
+                if sep and key in keys:
+                    env[key] = value.strip('"')
         if unit in fixture.get("stale_restart", []):
-            model = fixture["old_model"]
+            env["ANTHROPIC_MODEL"] = fixture["old_model"]
+        if unit in fixture.get("stale_effort", []):
+            env["CLAUDE_CODE_EFFORT_LEVEL"] = "medium"
         d = Path(E["FAKE_PROC"]) / str(pid)
         d.mkdir(parents=True, exist_ok=True)
-        (d / "environ").write_bytes(("ANTHROPIC_MODEL=" + model + "\\0").encode())
+        (d / "environ").write_bytes("".join(f"{k}={v}\\0" for k, v in env.items()).encode())
         (d / "stat").write_text(f"{pid} (python3) S 1 " + "0 " * 20 + "\\n")
 
     if argv[:1] == ["daemon-reload"]:
@@ -699,6 +703,75 @@ class RetiredUnitTests(SwitchTestBase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(
             (self.sysd / "ccc-matrix-bridge.service.d" / f"{MAIN}new-high.conf").exists())
+
+
+
+
+class EffortAndSettingsEnvTests(SwitchTestBase):
+    """#3135: an effort-only switch restarts and verifies effort; settings env is checked."""
+
+    def _already_on_new_model(self, unit: str, pid: int, effort: str) -> None:
+        # The env file already names NEW_MODEL; only the effort differs from the target.
+        for env in (self.tg_env, self.mx_env):
+            env.write_text(env.read_text().replace(OLD_MODEL, NEW_MODEL))
+        self._running(unit, pid)
+        (self.proc / str(pid) / "environ").write_bytes(
+            f"ANTHROPIC_MODEL={NEW_MODEL}\0CLAUDE_CODE_EFFORT_LEVEL={effort}\0"
+            "CCC_MODEL_LABEL=New Model 2\0".encode()
+        )
+
+    def test_effort_only_switch_is_pending_not_already_running(self) -> None:
+        self._already_on_new_model("ccc-matrix-bridge.service", 200, effort="medium")
+        proc = self._run("--dry-run")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("ccc-matrix-bridge.service: already running", proc.stdout)
+        self.assertIn("ccc-matrix-bridge.service: live CLAUDE_CODE_EFFORT_LEVEL differ", proc.stdout)
+        self.assertIn("systemctl restart ccc-matrix-bridge.service", proc.stdout)
+
+    def test_effort_only_switch_restarts_and_verifies_effort(self) -> None:
+        self._already_on_new_model("ccc-matrix-bridge.service", 200, effort="medium")
+        proc = self._run("--restart", "--verify-timeout", "5")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(["start", "ccc-matrix-bridge.service"], [c[:2] for c in self._calls()])
+        self.assertIn("ccc-matrix-bridge.service: ANTHROPIC_MODEL=" + NEW_MODEL
+                      + " CLAUDE_CODE_EFFORT_LEVEL=high CCC_MODEL_LABEL=New Model 2", proc.stdout)
+        self.assertIn("restart verified", proc.stdout)
+
+    def test_restart_with_stale_effort_is_not_verified(self) -> None:
+        self._running("ccc-matrix-bridge.service", 200)
+        self.fixture["stale_effort"] = ["ccc-matrix-bridge.service"]
+        proc = self._run("--restart", "--verify-timeout", "1")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn(f"ANTHROPIC_MODEL={NEW_MODEL} CLAUDE_CODE_EFFORT_LEVEL=medium", proc.stdout)
+        self.assertIn("restart not verified", proc.stdout)
+
+    def test_settings_env_that_overrides_the_target_refuses_the_plan(self) -> None:
+        settings = self.claude / "settings.json"
+        settings.write_text(json.dumps(
+            {"model": OLD_MODEL, "env": {"X": SENTINEL, "CLAUDE_CODE_EFFORT_LEVEL": "medium"}}
+        ) + "\n")
+        before = self._snapshot()
+        proc = self._run()
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("env.CLAUDE_CODE_EFFORT_LEVEL overrides", proc.stdout)
+        self.assertEqual(self._snapshot(), before, "nothing may change when the plan is refused")
+        self.assertFalse(any(c[:1] == ["daemon-reload"] for c in self._calls()))
+
+    def test_settings_env_model_override_in_local_settings_refuses_too(self) -> None:
+        (self.claude / "settings.local.json").write_text(
+            json.dumps({"env": {"ANTHROPIC_MODEL": OLD_MODEL}}) + "\n")
+        proc = self._run("--dry-run")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("settings.local.json: env.ANTHROPIC_MODEL overrides", proc.stdout)
+
+    def test_settings_env_equal_to_target_only_warns(self) -> None:
+        settings = self.claude / "settings.json"
+        settings.write_text(json.dumps(
+            {"model": OLD_MODEL, "env": {"X": SENTINEL, "CLAUDE_CODE_EFFORT_LEVEL": "high"}}
+        ) + "\n")
+        proc = self._run("--dry-run")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("env.CLAUDE_CODE_EFFORT_LEVEL pins the target value", proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":
