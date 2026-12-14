@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import stat
 from pathlib import Path
 from typing import Any
 
 try:
+    # _SKILL_NAME_RE: the one skill-name rule (#3137), shared with the installers.
+    from telegram_bot.utils.skill_frontmatter import SKILL_NAME_RE as _SKILL_NAME_RE
     from telegram_bot.utils.skill_frontmatter import unquote_scalar as _unquote_scalar
 except ImportError:  # pragma: no cover - standalone/sibling load outside the package
     import importlib.util as _importlib_util
@@ -29,12 +30,12 @@ except ImportError:  # pragma: no cover - standalone/sibling load outside the pa
         raise
     _FM_MODULE = _importlib_util.module_from_spec(_FM_SPEC)
     _FM_SPEC.loader.exec_module(_FM_MODULE)
+    _SKILL_NAME_RE = _FM_MODULE.SKILL_NAME_RE
     _unquote_scalar = _FM_MODULE.unquote_scalar
 
 
 EXPLICIT_SKILL_PREFIX = "The bridge resolved the operator's command as an explicitly invoked "
 
-_SKILL_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _MAX_SKILL_BYTES = 128 * 1024
 
 

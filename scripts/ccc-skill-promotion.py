@@ -46,7 +46,9 @@ _description_trigger = importlib.util.module_from_spec(_TRIGGER_SPEC)
 _TRIGGER_SPEC.loader.exec_module(_description_trigger)
 
 
-_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+# The one skill-name rule (#3137): lowercase kebab-case, at most 64 characters.
+# Node identities reuse the same kebab grammar and keep their own, shorter caps.
+_NAME_RE = _skill_frontmatter.SKILL_NAME_RE
 # #1653: single provider vocabulary — the CCC_SKILL_PROMOTION_PROVIDERS set,
 # the scanned provider roots, and the envelope validation must not drift apart
 # (piri was accepted by the installer but rejected here at every layer).

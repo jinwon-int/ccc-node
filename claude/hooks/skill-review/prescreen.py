@@ -77,7 +77,6 @@ HANDLER_TIMEOUT_GRACE = 60
 DOC_START = "## Worker procedure"
 DOC_END = "## Receipt projection"
 _SEVERITY_RANK = {"info": 0, "minor": 1, "major": 2, "blocker": 3}
-_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
 PACKET_CONTRACT: dict[str, object] = {
     "candidateContent": "payload.skillFiles[].content — nothing else",

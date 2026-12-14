@@ -33,7 +33,8 @@ except ImportError:  # pragma: no cover - repository checkout without the adapte
     _FM_SPEC.loader.exec_module(_skill_frontmatter)
 
 
-NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+# The one skill-name rule (#3137): lowercase kebab-case, at most 64 characters.
+NAME_RE = _skill_frontmatter.SKILL_NAME_RE
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")

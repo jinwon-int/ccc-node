@@ -17,7 +17,7 @@ import subprocess
 import sys
 from typing import Any, Literal
 
-from telegram_bot.utils.skill_frontmatter import unquote_scalar
+from telegram_bot.utils.skill_frontmatter import is_valid_skill_name, unquote_scalar
 
 from .skill_candidate import _CREDENTIAL_PATTERNS, _DIRECTIVE_RE
 
@@ -38,7 +38,6 @@ _SAFE_CLASSIFICATIONS = {
     "user-owned",
     "unknown/unreadable",
 }
-_KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SAFE_PATH_COMPONENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _IPV4_RE = re.compile(r"\b(?!127(?:\.\d{1,3}){3}\b)(?:\d{1,3}\.){3}\d{1,3}\b")
 _URL_RE = re.compile(r"\b(?:https?|ssh)://[^\s<>()]+", re.IGNORECASE)
@@ -87,7 +86,7 @@ def _safe_metadata(value: object, *, kind: str, max_bytes: int = 512) -> dict[st
             f"{kind}_sha256": digest,
             f"{kind}_size": len(encoded),
         }
-    if kind == "name" and not _KEBAB_RE.fullmatch(redacted):
+    if kind == "name" and not is_valid_skill_name(redacted):
         return {
             f"{kind}_excluded_reason": "metadata_invalid_name",
             f"{kind}_sha256": digest,

@@ -61,7 +61,10 @@ re-implementing them (#1484, #1503, #1508).
 - The same convention ships `bridge/utils/skill_frontmatter.py` as
   `~/.claude/hooks/ccc_skill_frontmatter.py` (#2032): the YAML-safe single-line
   SKILL.md frontmatter renderer/decoder shared by the autosave writers, the
-  promoter, and every line-by-line frontmatter reader.
+  promoter, and every line-by-line frontmatter reader. It also owns the one
+  skill-name rule (`SKILL_NAME_RE`: kebab-case, at most 64 characters, #3137);
+  hook files that do not import it carry a pinned copy that
+  `scripts/skill_name_copies_test.py` keeps identical.
   `scripts/ccc_skill_frontmatter.py` re-exports it for repository runs.
 
 ## Status line

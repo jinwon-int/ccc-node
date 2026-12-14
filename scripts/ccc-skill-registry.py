@@ -37,14 +37,14 @@ import tempfile
 from typing import Any
 
 
-def _load_unquote() -> Any:
-    """Shared YAML scalar decoder (#2032): the sibling ccc_skill_frontmatter
-    adapter, else this checkout's canonical bridge module. A lone copy of this
-    script (test fixtures) keeps the historical verbatim reading."""
+def _load_frontmatter() -> Any:
+    """Shared SKILL.md frontmatter module (#2032): the sibling
+    ccc_skill_frontmatter adapter, else this checkout's canonical bridge
+    module, else None for a lone copy of this script (test fixtures)."""
     try:
         import ccc_skill_frontmatter
 
-        return ccc_skill_frontmatter.unquote_scalar
+        return ccc_skill_frontmatter
     except ImportError:
         pass
     import importlib.util
@@ -52,15 +52,25 @@ def _load_unquote() -> Any:
     path = Path(__file__).resolve().parents[1] / "bridge" / "utils" / "skill_frontmatter.py"
     spec = importlib.util.spec_from_file_location("ccc_skill_frontmatter", path)
     if spec is None or spec.loader is None or not path.is_file():
-        return lambda raw: raw.strip()
+        return None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.unquote_scalar
+    return module
 
 
-_unquote_scalar = _load_unquote()
+_FRONTMATTER = _load_frontmatter()
+# YAML scalar decoder; a lone copy keeps the historical verbatim reading.
+_unquote_scalar: Any = (
+    _FRONTMATTER.unquote_scalar if _FRONTMATTER is not None else lambda raw: raw.strip()
+)
 
-NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+# The one skill-name rule (#3137). A lone copy carries the identical pattern;
+# scripts/skill_name_copies_test.py fails when the two differ.
+NAME_RE = (
+    _FRONTMATTER.SKILL_NAME_RE
+    if _FRONTMATTER is not None
+    else re.compile(r"\A(?=[a-z0-9-]{1,64}\Z)[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+)
 SCHEMA_VERSION = 1
 STATUS_VALUES = ("active", "deprecated")
 DESCRIPTION_MIN = 20

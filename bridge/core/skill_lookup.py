@@ -33,6 +33,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 try:
+    # _NAME_RE: the one skill-name rule (#3137), shared with the installers.
+    from telegram_bot.utils.skill_frontmatter import SKILL_NAME_RE as _NAME_RE
     from telegram_bot.utils.skill_frontmatter import unquote_scalar as _unquote_scalar
 except ImportError:  # pragma: no cover - standalone/sibling load outside the package
     import importlib.util as _importlib_util
@@ -45,6 +47,7 @@ except ImportError:  # pragma: no cover - standalone/sibling load outside the pa
         raise
     _FM_MODULE = _importlib_util.module_from_spec(_FM_SPEC)
     _FM_SPEC.loader.exec_module(_FM_MODULE)
+    _NAME_RE = _FM_MODULE.SKILL_NAME_RE
     _unquote_scalar = _FM_MODULE.unquote_scalar
 
 MAX_QUERY_CHARS = 256
@@ -52,7 +55,6 @@ DEFAULT_LIMIT = 10
 MAX_LIMIT = 50
 MAX_SKILL_BYTES = 128 * 1024
 _FLEET_MARKER = ".ccc-fleet-skill.json"
-_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _TREE_SHA_RE = re.compile(r"[0-9a-f]{64}")
 _SOURCE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]*")
 _REGISTRY_SCHEMA_VERSION = 1
