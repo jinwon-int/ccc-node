@@ -1422,6 +1422,8 @@ class Doctor:
         self.check_skill_prescreen()
         self.check_skill_promotion_dispatch_gap()
         self.check_skill_promotion_last_collect()
+        self.check_skill_promotion_switches()
+        self.check_skill_promotion_auto_approve()
         self.check_spans_rollup_tick()
         self.check_fleet_skills_sync()
         self.check_skill_promotion_revise_stall()
@@ -3491,7 +3493,28 @@ class Doctor:
             "the `skills` check on the intake head is not green — fix the intake "
             "validation failure; the redispatch sweep retries once it passes"
         ),
+        # #3149: with the switch off no skip row is ever written, so the
+        # verdict used to name whatever stale skip code was last in the ledger.
+        "dispatch_disabled": (
+            "the publisher's review dispatch is off (the last collect ran with "
+            "switches.dispatch=false) — restore ~/.claude/state/skill-promotion.dispatch "
+            "(`true`, 0600) or set CCC_SKILL_PROMOTION_DISPATCH=1; the next collect "
+            "re-dispatches the owed intake PRs"
+        ),
     }
+
+    def _promotion_last_collect(self, state_dir: Path) -> dict | None:
+        """The persisted last collect result (#2203), or None when absent,
+        oversized or unreadable — callers that need a verdict on those states
+        use check_skill_promotion_last_collect's own reporting."""
+        path = state_dir / "skill-promotion" / "last-collect.json"
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > self._LAST_COLLECT_MAX_BYTES:
+                return None
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
 
     def check_skill_promotion_dispatch_gap(self) -> None:
         """Publisher-side: intake PRs opened but never handed to an A2A reviewer.
@@ -3542,7 +3565,9 @@ class Doctor:
                     opened[branch] = min(ts, opened.get(branch, ts))
             elif kind == "a2a-dispatch" and isinstance(branch, str):
                 dispatched.add(branch)
-            elif kind == "a2a-dispatch-skipped" and ts is not None:
+            elif kind == "a2a-dispatch-skipped" and ts is not None and ts >= window_start:
+                # #3149: only skips inside the window may explain a gap — a
+                # weeks-old code is not the cause of today's undispatched PR.
                 code = str(row.get("code", "")) or "unknown"
                 if last_skip is None or ts >= last_skip[0]:
                     last_skip = (ts, code)
@@ -3556,6 +3581,15 @@ class Doctor:
             return
         oldest_hours = int((now - min(opened[b] for b in gap)) // 3600)
         code = last_skip[1] if last_skip else "unrecorded"
+        last_collect = self._promotion_last_collect(state_dir)
+        switches = last_collect.get("switches") if last_collect else None
+        if (
+            last_collect is not None
+            and last_collect.get("publisher_enabled") is True
+            and isinstance(switches, dict)
+            and switches.get("dispatch") is False
+        ):
+            code = "dispatch_disabled"
         status = f"undispatched={len(gap)}/{len(opened)}; oldest={oldest_hours}h; last_skip={code}"
         hint = self._DISPATCH_GAP_HINTS.get(
             code,
@@ -3659,6 +3693,178 @@ class Doctor:
             )
             return
         self.add("정상", item, f"ok; published={count}; {age}", "none")
+
+    _PUBLISHER_HISTORY_DAYS = 30
+    _SWITCH_FLAG_FILES = {
+        "dispatch": "skill-promotion.dispatch",
+        "revise": "skill-promotion.revise",
+    }
+
+    def _recent_publish_activity_days(self, ledger: Path) -> int | None:
+        """Days since the newest publisher-only ledger row (an opened intake PR
+        or any `a2a-*` row) within _PUBLISHER_HISTORY_DAYS, else None. Ordinary
+        nodes only ever write `staged` rows to their ledger."""
+        try:
+            if ledger.is_symlink() or not ledger.is_file() or ledger.stat().st_size > self._DISPATCH_GAP_LEDGER_MAX_BYTES:
+                return None
+            text = ledger.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        now = time.time()
+        cutoff = now - self._PUBLISHER_HISTORY_DAYS * 86400
+        newest: float | None = None
+        for line in text.splitlines():
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            kind = str(row.get("kind") or "")
+            if not (row.get("outcome") in {"pr-opened", "existing-pr"} or kind.startswith("a2a-")):
+                continue
+            ts = self._parse_ledger_ts(row.get("ts"))
+            if ts is not None and ts >= cutoff and (newest is None or ts > newest):
+                newest = ts
+        return None if newest is None else int(max(0.0, now - newest) // 86400)
+
+    def check_skill_promotion_switches(self) -> None:
+        """Publisher-side: are the promotion switches the publisher needs on?
+
+        #3149: `skill-promotion.publisher` vanished on 2026-11-28 and only the
+        publisher flag was restored on 12-03; `.dispatch` and `.revise` stayed
+        missing, so every collect said `publisher_enabled: true` while intake
+        PRs were never reviewed. The promoter now reports its effective
+        switches in the collect result (`switches`); this row compares them.
+        A node whose last collect ran with the publisher off is only drift if
+        it published recently — ordinary nodes run the same collect and are
+        never publishers.
+        """
+        item = "skill-promotion switches"
+        state_dir = Path(
+            os.environ.get("CCC_STATE_DIR") or (self.claude_dir / "state")
+        ).expanduser()
+        data = self._promotion_last_collect(state_dir)
+        if data is None:
+            self.add("정상", item, "last-collect=absent", "none")
+            return
+        if data.get("publisher_enabled") is not True:
+            ago = self._recent_publish_activity_days(state_dir / "skill-promotion" / "ledger.jsonl")
+            if ago is None:
+                self.add("정상", item, "publisher=off (not a publisher)", "none")
+                return
+            self.add(
+                "경고",
+                item,
+                f"publisher=off; published {ago}d ago",
+                "this node ran the publisher within the last "
+                f"{self._PUBLISHER_HISTORY_DAYS} days but its last collect had it off — intake, "
+                "results and promotion are all stopped. Restore ~/.claude/state/skill-promotion.publisher "
+                "(`true`, 0600) or set CCC_SKILL_PROMOTION_PUBLISHER=1; if the publisher moved on "
+                "purpose, archive this node's skill-promotion/ledger.jsonl",
+            )
+            return
+        switches = data.get("switches")
+        if not isinstance(switches, dict):
+            self.add("정상", item, "publisher=on; switches=unreported", "none")
+            return
+        off = [name for name in ("dispatch", "revise") if switches.get(name) is False]
+        mode = switches.get("auto_approve")
+        mode_text = mode if isinstance(mode, str) and self._LAST_COLLECT_CODE_RE.match(mode.replace("-", "_")) else "unknown"
+        blocker = switches.get("auto_approve_blocker")
+        blocker_text = blocker if isinstance(blocker, str) and self._LAST_COLLECT_CODE_RE.match(blocker) else None
+        if not off and not blocker_text:
+            self.add("정상", item, f"publisher=on; dispatch=on; revise=on; auto_approve={mode_text}", "none")
+            return
+        status = "publisher=on"
+        if off:
+            status += f"; off={','.join(off)}"
+        if blocker_text:
+            status += f"; auto_approve_blocker={blocker_text}"
+        hints = []
+        if off:
+            hints.append(
+                "restore "
+                + ", ".join(f"~/.claude/state/{self._SWITCH_FLAG_FILES[name]}" for name in off)
+                + " (`true`, 0600) or the matching CCC_SKILL_PROMOTION_* env — with dispatch off no "
+                "intake PR is reviewed, with revise off no revise verdict reaches its author"
+            )
+        if blocker_text:
+            hints.append(
+                f"auto-approve is on but cannot run ({blocker_text}) — check "
+                "CCC_SKILL_PROMOTION_APPROVE_SSH_TARGET and the approve-via-relay.sh helper"
+            )
+        self.add("경고", item, status, "; ".join(hints))
+
+    _AUTOAPPROVE_WINDOW_DAYS = 14
+
+    def check_skill_promotion_auto_approve(self) -> None:
+        """Publisher-side: did the latest promote-PR auto-approval succeed?
+
+        #3149: on 2026-12-14 the first auto-approval after a credential-copy
+        cleanup failed with `approve_exit_65` (the review profile no longer
+        existed on the configured ssh target). The ledger kept one
+        `approve-failed` row and nothing reported it. Only the newest row in
+        the window counts: a later success clears an earlier failure.
+        """
+        item = "skill-promotion auto-approve"
+        state_dir = Path(
+            os.environ.get("CCC_STATE_DIR") or (self.claude_dir / "state")
+        ).expanduser()
+        ledger = state_dir / "skill-promotion" / "ledger.jsonl"
+        if ledger.is_symlink() or not ledger.is_file():
+            self.add("정상", item, "ledger=absent", "none")
+            return
+        try:
+            if ledger.stat().st_size > self._DISPATCH_GAP_LEDGER_MAX_BYTES:
+                self.add("경고", item, "ledger=oversized", f"rotate or archive {ledger}; auto-approval cannot be verified")
+                return
+            text = ledger.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            self.add("수동필요", item, "ledger=unreadable", f"inspect {ledger} permissions; auto-approval cannot be verified")
+            return
+        now = time.time()
+        window_start = now - self._AUTOAPPROVE_WINDOW_DAYS * 86400
+        latest: tuple[float, dict] | None = None
+        failures = 0
+        for line in text.splitlines():
+            if "a2a-promote-autoapprove" not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, dict) or row.get("kind") != "a2a-promote-autoapprove":
+                continue
+            ts = self._parse_ledger_ts(row.get("ts"))
+            if ts is None or ts < window_start:
+                continue
+            if row.get("mode") in {"approve-failed", "not-configured"}:
+                failures += 1
+            if latest is None or ts >= latest[0]:
+                latest = (ts, row)
+        if latest is None:
+            self.add("정상", item, f"attempts=0 (window {self._AUTOAPPROVE_WINDOW_DAYS}d)", "none")
+            return
+        ts, row = latest
+        mode = str(row.get("mode") or "")
+        if mode not in {"approve-failed", "not-configured"}:
+            self.add("정상", item, f"latest={mode or 'unknown'}; failures={failures} (window {self._AUTOAPPROVE_WINDOW_DAYS}d)", "none")
+            return
+        raw_code = row.get("code")
+        code = raw_code if isinstance(raw_code, str) and self._LAST_COLLECT_CODE_RE.match(raw_code) else "unknown"
+        pr = str(row.get("pr") or "?")
+        pr_text = pr if pr.isdigit() else "?"
+        age = int(max(0.0, now - ts) // 3600)
+        self.add(
+            "경고",
+            item,
+            f"latest={mode}; code={code}; pr=#{pr_text}; age={age}h; failures={failures}",
+            "the promote PR waits for review until this is fixed — rerun the same "
+            "approve-via-relay.sh arguments with --dry-run to read the relay error; "
+            "approve_exit_65 usually means the review profile is missing or unsafe on "
+            "CCC_SKILL_PROMOTION_APPROVE_SSH_TARGET (point it at the relay that holds the profile)",
+        )
 
     _SPANS_ROLLUP_STATUS_FILE = "spans-rollup.status.json"
     _SPANS_ROLLUP_MAX_BYTES = 64 * 1024
