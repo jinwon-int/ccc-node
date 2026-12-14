@@ -80,24 +80,28 @@ jobs:
           echo "apt failed/hung after 3 attempts" >&2
           exit 1
       # #3139: the static phase runs the scripts/ python tests in ONE pytest
-      # pass, and validate-harness.sh FAILs under GitHub Actions when python3
-      # cannot import pytest (a node without it only skips the pass). Same
-      # interpreter and hash-locked toolchain (pytest, pytest-xdist) as
-      # python-lint; the bridge deps that come with the lock are not needed
-      # by the pass (PYTEST_EXCLUDE keeps bridge-venv tests in python-lint).
-      # setup-python puts this python3 first on PATH, so the inline python
-      # checks of the static phase run on it too.
+      # pass, and validate-harness.sh FAILs under GitHub Actions when the
+      # pass's interpreter cannot import pytest (a node without it only skips
+      # the pass). That interpreter is a separate setup-python install with
+      # the same hash-locked toolchain (pytest, pytest-xdist) as python-lint,
+      # handed over as CCC_HARNESS_PYTEST_PYTHON. update-environment: false
+      # keeps it off PATH, so every other static check still runs on the
+      # runner's bare python3 — the node-like interpreter this job has always
+      # used — and cannot start depending on the bridge deps unnoticed.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: pytest-python
         with:
           python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: .github/requirements/bridge-ci.txt
-      - name: Install pytest (hash-locked CI toolchain)
-        run: python -m pip install --require-hashes -r .github/requirements/bridge-ci.txt
+          update-environment: false
+      - name: Install pytest for the scripts/ pytest pass (hash-locked CI toolchain)
+        env:
+          PYTEST_PYTHON: ${{ steps.pytest-python.outputs.python-path }}
+        run: '"$PYTEST_PYTHON" -m pip install --require-hashes -r .github/requirements/bridge-ci.txt'
       - name: Validate harness — static phase (JSON, shell syntax, shellcheck, py_compile, registration guard, scripts/ pytest pass, frontmatter)
         env:
           TMPDIR: ${{ runner.temp }}/ccc-tmp
           CCC_HARNESS_PHASE: static
+          CCC_HARNESS_PYTEST_PYTHON: ${{ steps.pytest-python.outputs.python-path }}
         run: |
           mkdir -p "$TMPDIR"
           bash scripts/validate-harness.sh

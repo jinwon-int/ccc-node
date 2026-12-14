@@ -68,6 +68,10 @@ fi
 #                                 (implies PHASE=hook-tests when PHASE is unset)
 #   CCC_HARNESS_LIST_ONLY=1       print the shard assignment for every shard
 #                                 (no suite runs) and exit 0
+#   CCC_HARNESS_PYTEST_PYTHON=<py> interpreter of the scripts/ pytest pass only
+#                                 (default python3; #3139). CI points it at a
+#                                 setup-python install kept off PATH, so the
+#                                 rest of the static phase stays on python3.
 phase_static=1; phase_hook_tests=1; phase_quick=0
 if [ -n "${CCC_HARNESS_SHARD:-}" ] && [ -z "${CCC_HARNESS_PHASE:-}" ]; then
   CCC_HARNESS_PHASE="hook-tests"
@@ -1159,10 +1163,14 @@ if [ "$phase_static" = 1 ]; then
 # `python3 scripts/<x>_test.py` blocks above never had. Those blocks, the
 # *.test.sh wrappers and the ci.yml pytest list still run the same files: the
 # double run is deliberate (#3139 PR1) and proves the wirings agree before
-# PR2-3 delete them. pytest is a CI tool, not a node dependency: when python3
-# cannot import it the pass is skipped with a note — except under GitHub
-# Actions (GITHUB_ACTIONS=true), where that is a FAIL, so CI can never skip
-# it silently (the validate-harness-static job installs pytest).
+# PR2-3 delete them. pytest is a CI tool, not a node dependency: when the
+# pass's interpreter cannot import it the pass is skipped with a note — except
+# under GitHub Actions (GITHUB_ACTIONS=true), where that is a FAIL, so CI can
+# never skip it silently. The interpreter is CCC_HARNESS_PYTEST_PYTHON
+# (default python3): the validate-harness-static job points it at a separate
+# setup-python install that carries pytest, so every OTHER static check keeps
+# running on the runner's bare python3, the node-like interpreter it has
+# always used.
 # Wall time (2026-12-14, 124 files, shared 8-core host): ~380-450 s in one
 # process, ~115-180 s on 4 pytest-xdist workers, so xdist is used when
 # importable. --dist loadfile keeps every file's tests in one worker, in file
@@ -1173,6 +1181,7 @@ if [ "$phase_static" = 1 ]; then
 # The quick phase runs only the test files changed since its base (the scope
 # rule of its shellcheck pass above): the full pass takes minutes, not seconds.
 say "== scripts/ python tests (one pytest pass, #3139) =="
+pytest_python="${CCC_HARNESS_PYTEST_PYTHON:-python3}"
 PYTEST_RUN=(${PYTEST_FILES[@]+"${PYTEST_FILES[@]}"})
 if [ "${phase_quick:-0}" = 1 ]; then
   PYTEST_RUN=()
@@ -1190,21 +1199,21 @@ elif [ "${#PYTEST_RUN[@]}" -eq 0 ]; then
   else
     say "  quick: no base ref resolved — pytest pass skipped (the static phase / CI runs all ${#PYTEST_FILES[@]})"
   fi
-elif ! command -v python3 >/dev/null 2>&1 \
-     || ! python3 -c 'import sys, pytest; sys.exit(int(pytest.__version__.split(".")[0]) < 7)' >/dev/null 2>&1; then
+elif ! command -v "$pytest_python" >/dev/null 2>&1 \
+     || ! "$pytest_python" -c 'import sys, pytest; sys.exit(int(pytest.__version__.split(".")[0]) < 7)' >/dev/null 2>&1; then
   # pytest >= 7: the pass relies on the `pythonpath` ini option (pytest 7.0);
   # an older pytest (e.g. Ubuntu 22.04's python3-pytest 6.2) would false-red.
   if [ "${GITHUB_ACTIONS:-}" = true ]; then
-    err "python3 cannot import pytest >= 7 — CI must run the scripts/ pytest pass (#3139); install it in the workflow job"
+    err "$pytest_python cannot import pytest >= 7 — CI must run the scripts/ pytest pass (#3139); install it in the workflow job"
   else
-    say "  (python3 cannot import pytest >= 7 — scripts/ pytest pass skipped on this host; CI runs it)"
+    say "  ($pytest_python cannot import pytest >= 7 — scripts/ pytest pass skipped on this host; CI runs it)"
   fi
 else
   pytest_par=()
-  if [ "${phase_quick:-0}" != 1 ] && python3 -c 'import xdist' >/dev/null 2>&1; then
+  if [ "${phase_quick:-0}" != 1 ] && "$pytest_python" -c 'import xdist' >/dev/null 2>&1; then
     pytest_par=(-n auto --maxprocesses 4 --dist loadfile)
   fi
-  if run_scrubbed python3 -m pytest -q -p no:cacheprovider -rfE ${pytest_par[@]+"${pytest_par[@]}"} \
+  if run_scrubbed "$pytest_python" -m pytest -q -p no:cacheprovider -rfE ${pytest_par[@]+"${pytest_par[@]}"} \
        "${PYTEST_RUN[@]}" >"$TMP/pytest-pass.out" 2>&1; then
     say "  ok $(tail -1 "$TMP/pytest-pass.out") — ${#PYTEST_RUN[@]} of ${#PYTEST_FILES[@]} scripts/ test files$([ "${phase_quick:-0}" = 1 ] && printf ' (quick: changed files)'), CCC_*/NUNCHI_* scrubbed"
   else

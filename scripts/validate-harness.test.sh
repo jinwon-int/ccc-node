@@ -108,10 +108,12 @@ ok "run_scrubbed: CCC_*/NUNCHI_* do not reach a python child; the rest does" \
   '[[ "$probe_py" == "CCC=[unset] NUNCHI=[unset] KEEP=[kept]" ]]'
 # Every non-comment, non-message line that invokes pytest must go through it.
 # shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
-bare_pytest="$(grep -nE 'python3? -m pytest' "$VALIDATE" | grep -vE '^[0-9]+:[[:space:]]*#' \
-  | grep -vE '(err|say) "' | grep -v 'run_scrubbed python3 -m pytest ')"
+# The pass's interpreter is a variable (CCC_HARNESS_PYTEST_PYTHON), so match a
+# bare "$pytest_python" -m pytest as well as a literal python3 one.
+bare_pytest="$(grep -nE '(python3?|"\$pytest_python") -m pytest' "$VALIDATE" | grep -vE '^[0-9]+:[[:space:]]*#' \
+  | grep -vE '(err|say) "' | grep -vF 'run_scrubbed "$pytest_python" -m pytest ')"
 ok "the scripts/ pytest pass runs pytest only through run_scrubbed" \
-  'grep -q "run_scrubbed python3 -m pytest " "$VALIDATE" && [ -z "$bare_pytest" ]'
+  'grep -qF "run_scrubbed \"\$pytest_python\" -m pytest " "$VALIDATE" && [ -z "$bare_pytest" ]'
 
 # --- #1484: the plan is DISCOVERED, not hand-listed --------------------------
 # HARNESS_SUITES / UMASK_SUITES / PY_COMPILE_FILES / SC_SCOPE used to be
@@ -424,7 +426,7 @@ ok "every PYTEST_EXCLUDE entry still runs elsewhere (inline block, ci.yml pytest
 # FAIL under GitHub Actions.
 PASS_SRC="$(sed -n '/^# 4b) scripts\/ python tests/,/^# 5) skill + agent frontmatter/p' "$VALIDATE")"
 ok "scripts/ pytest pass block (4b) is present in validate-harness.sh" \
-  '[ -n "$PASS_SRC" ] && grep -q "run_scrubbed python3 -m pytest" <<<"$PASS_SRC"'
+  '[ -n "$PASS_SRC" ] && grep -Fq "run_scrubbed \"\$pytest_python\" -m pytest" <<<"$PASS_SRC"'
 # shellcheck disable=SC2034  # the eval'd 4b block reads these
 pass_probe() { # <phase_quick> <quick_sc_scoped> <has-pytest> <has-xdist> <pytest-rc> [changed-path]...
   (
@@ -445,6 +447,7 @@ pass_probe() { # <phase_quick> <quick_sc_scoped> <has-pytest> <has-xdist> <pytes
         *) return 99 ;;
       esac
     }
+    altpython() { python3 "$@"; }
     run_scrubbed() { echo "RUN: $*" >>"$TMP/runs"; echo "2 passed in 0.01s"; return "$pytest_rc"; }
     eval "$PASS_SRC"
     cat "$TMP/runs"
@@ -461,6 +464,13 @@ ok "full pass: the ok line carries pytest's own tally and the file count" \
 pp_noxdist="$(GITHUB_ACTIONS='' pass_probe 0 0 1 0 0)"
 ok "full pass without xdist: one sequential pytest run" \
   'grep -Fxq "RUN: python3 -m pytest -q -p no:cacheprovider -rfE scripts/a_test.py scripts/sub/test_b.py" <<<"$pp_noxdist"'
+# The pass's interpreter is CCC_HARNESS_PYTEST_PYTHON (default python3): CI
+# points it at a setup-python install kept off PATH, so the rest of the static
+# phase stays on the runner's bare python3.
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
+pp_alt="$(CCC_HARNESS_PYTEST_PYTHON=altpython GITHUB_ACTIONS='' pass_probe 0 0 1 0 0)"
+ok "CCC_HARNESS_PYTEST_PYTHON picks the pass's interpreter for the probe and the run" \
+  'grep -Fxq "RUN: altpython -m pytest -q -p no:cacheprovider -rfE scripts/a_test.py scripts/sub/test_b.py" <<<"$pp_alt" && grep -Fxq "FAIL=0" <<<"$pp_alt"'
 # shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
 pp_red="$(GITHUB_ACTIONS='' pass_probe 0 0 1 0 1)"
 ok "a failing pytest run fails the harness and shows the failure detail" \
@@ -476,7 +486,7 @@ ok "no pytest under GitHub Actions: FAIL (CI can never skip the pass silently)" 
 # The version floor is real code, not just a message: run the probe line of
 # the 4b block against a fake pytest 6 and a fake pytest 7 on PYTHONPATH.
 # shellcheck disable=SC2034  # referenced inside eval'd ok() assertions
-pytest_probe_src="$(sed -n "s/^     || ! python3 -c '\(import sys, pytest; .*\)' >\/dev\/null 2>&1; then$/\1/p" "$VALIDATE")"
+pytest_probe_src="$(sed -n "s/^     || ! \"\$pytest_python\" -c '\(import sys, pytest; .*\)' >\/dev\/null 2>&1; then$/\1/p" "$VALIDATE")"
 mkdir -p "$HOSTILE/fake-pytest6/pytest" "$HOSTILE/fake-pytest7/pytest"
 printf '__version__ = "6.2.5"\n' > "$HOSTILE/fake-pytest6/pytest/__init__.py"
 printf '__version__ = "7.0.0"\n' > "$HOSTILE/fake-pytest7/pytest/__init__.py"
