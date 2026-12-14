@@ -73,6 +73,7 @@ class WalkRulesTest(unittest.TestCase):
         self.write("audit.sh")
         for skipped in (
             "audit.test.sh",
+            "audit.test.py",
             "test-stub.sh",
             "hooks.json",
             "enforcement-overlay.json",

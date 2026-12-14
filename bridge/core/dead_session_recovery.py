@@ -725,7 +725,7 @@ async def recover_dead_session_notifications(  # noqa: C901 -- #348 baseline hot
     marker_retention: int = DEFAULT_MARKER_RETENTION,
     send_timeout: float = DEFAULT_SEND_TIMEOUT,
     lock_timeout: float = DEFAULT_LOCK_TIMEOUT,
-    max_rejects: int = DEFAULT_MAX_TRANSCRIPT_REJECTS,
+    max_rejects: Optional[int] = None,
     root_retry_attempts: int = DEFAULT_ROOT_RETRY_ATTEMPTS,
     root_retry_backoff_seconds: float = DEFAULT_ROOT_RETRY_BACKOFF_SECONDS,
     wakeup_defer: Optional[Any] = None,
@@ -752,10 +752,17 @@ async def recover_dead_session_notifications(  # noqa: C901 -- #348 baseline hot
     are only written after a pass that left nothing behind (no failed
     delivery, no per-scan budget cut, no quarantine, no wakeup deferral), so
     any incomplete pass keeps rescanning until it completes.
+
+    ``max_rejects`` bounds the consecutive content rejects before a hard
+    quarantine (#423). ``None`` (the default; no bridge caller passes a
+    value) reads ``recovery_max_rejects()`` on each scan, the same way
+    ``CCC_DEAD_SESSION_RECOVERY`` is read, so ``CCC_DEAD_SESSION_MAX_REJECTS``
+    takes effect; unset, it is ``DEFAULT_MAX_TRANSCRIPT_REJECTS`` (#3137).
     """
     stats = RecoveryStats()
     if not recovery_enabled() or not conversations_dir:
         return stats
+    reject_bound = recovery_max_rejects() if max_rejects is None else max_rejects
     try:
         sessions = await session_manager.list_sessions()
     except Exception as error:
@@ -884,7 +891,7 @@ async def recover_dead_session_notifications(  # noqa: C901 -- #348 baseline hot
                     stats=stats,
                     can_notify=delivery_attempts < max_delivery_attempts_per_scan,
                     send_timeout=send_timeout,
-                    max_rejects=max_rejects,
+                    max_rejects=reject_bound,
                 ):
                     delivery_attempts += 1
                 continue

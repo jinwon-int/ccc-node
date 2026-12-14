@@ -87,6 +87,25 @@ if [ -r "$LIB" ]; then
   ok "manifest snapshot refuses a non-regular manifest" \
     '! ccc_snapshot_install_manifests "$claude" "$TMP/manifest-snap-dir" 2>/dev/null'
   rmdir "$state/repo-skills.manifest"
+
+  # Deployable hook walk (#569): runtime files ship; tests (*.test.sh and,
+  # since #3137, *.test.py), the shared test stub, bytecode, docs and the
+  # settings-compose wiring stay in the checkout.
+  walk_repo="$TMP/walk-repo"; walk_hooks="$walk_repo/claude/hooks"
+  mkdir -p "$walk_hooks/lib" "$walk_hooks/nunchi/__pycache__"
+  # The stub's fixture name is spelled in two parts on purpose: the audit in
+  # claude/hooks/lib/test-stub.test.sh treats any *.test.sh that names that
+  # file as a suite sourcing it (which must reset the hook env); this one only
+  # creates an empty fixture with that name.
+  for f in audit.sh lib/hook-common.sh nunchi/feed-receipt.py nunchi/bench-qset.tsv \
+           audit.test.sh "lib/test-stub"'.sh' nunchi/pipeline-repair.test.py \
+           nunchi/__pycache__/feed-receipt.pyc README.md hooks.json enforcement-overlay.json; do
+    : > "$walk_hooks/$f"
+  done
+  # shellcheck disable=SC2034  # expected_walk is read via eval inside ok()
+  expected_walk=$'audit.sh\nlib/hook-common.sh\nnunchi/bench-qset.tsv\nnunchi/feed-receipt.py'
+  ok "hook walk ships runtime files and skips tests, stub, bytecode, docs and wiring" \
+    '[ "$(ccc_hook_tree_files "$walk_repo")" = "$expected_walk" ]'
 fi
 
 echo "----"; echo "PASS=$pass FAIL=$fail"

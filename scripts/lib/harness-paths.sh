@@ -95,7 +95,9 @@ ccc_restore_install_manifests() { # <claude-dir> <snapshot-dir>
 # update (the old 3-place hand list silently dropped lib/mtime-prune.sh, #564).
 #
 # A file under claude/hooks/ is DEPLOYED unless it is:
-#   - a test suite (*.test.sh) or the shared test fixture (lib/test-stub.sh),
+#   - a test suite (*.test.sh, *.test.py) or the shared test fixture
+#     (lib/test-stub.sh); a *.test.py runs from the checkout through its
+#     sibling *.test.sh wrapper, never from an installed copy (#3137),
 #   - Python bytecode (__pycache__/ directories, *.pyc),
 #   - documentation (*.md — tools-cheatsheet.md is SEEDED separately, only when
 #     absent, because nodes may customize it),
@@ -110,6 +112,7 @@ ccc_hook_tree_files() { # <repo-root> — emit deployable paths relative to clau
     cd "$hooks_root" || exit 1
     find . -name __pycache__ -prune -o -type f \
       ! -name '*.test.sh' \
+      ! -name '*.test.py' \
       ! -name 'test-stub.sh' \
       ! -name '*.pyc' \
       ! -name '*.md' \

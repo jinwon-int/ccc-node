@@ -628,7 +628,7 @@ ok "full-tree parity block is present" '[ -n "$PARITY_SRC" ]'
 LARGE_FIX="$TMPD/large-hooks"
 mkdir -p "$LARGE_FIX/claude/hooks/lib"
 touch "$LARGE_FIX/claude/hooks/lib/autonomy-guard.sh" "$LARGE_FIX/claude/hooks/lib/absent.sh"
-touch "$LARGE_FIX/claude/hooks/lib/README.md"
+touch "$LARGE_FIX/claude/hooks/lib/README.md" "$LARGE_FIX/claude/hooks/lib/feed.test.py"
 large_inventory_probe() {
   (
     cd "$LARGE_FIX" || exit 1
@@ -662,6 +662,8 @@ ok "undeployed physical hook is still rejected" \
   'grep -Fq "ERR: claude/hooks/lib/absent.sh is not deployed" <<<"$large_out"'
 ok "documented README exclusion remains accepted" \
   '! grep "^ERR:" <<<"$large_out" | grep -F README.md >/dev/null'
+ok "documented python-test exclusion remains accepted (#3137)" \
+  '! grep "^ERR:" <<<"$large_out" | grep -F feed.test.py >/dev/null'
 
 # --- #2985: web-reader tools: line stays web-only (#2892 A isolation) ---------
 WR_SRC="$(sed -n '/^web_reader_tools_check() {/,/^}/p' "$VALIDATE")"

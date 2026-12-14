@@ -6,9 +6,10 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from telegram_bot.core.dead_session_recovery import (
+    DEFAULT_MAX_TRANSCRIPT_REJECTS,
     MARKER_KEY,
     QUARANTINE_KEY,
     TranscriptRejected,
@@ -17,9 +18,12 @@ from telegram_bot.core.dead_session_recovery import (
     parse_conversation_route,
     quarantine_blocks_scan,
     recover_dead_session_notifications,
+    recovery_max_rejects,
     scan_transcript,
     transcript_quarantine_record,
 )
+
+MAX_REJECTS_ENV = "CCC_DEAD_SESSION_MAX_REJECTS"
 
 
 def _queue(operation, session_id="session-1", content=None):
@@ -693,6 +697,44 @@ class TranscriptQuarantineTests(unittest.IsolatedAsyncioTestCase):
         persisted = self.sessions.sessions["7:70"][QUARANTINE_KEY]
         self.assertTrue(persisted["hard"])
         self.assertGreaterEqual(persisted["reject_count"], max_rejects)
+
+    def test_max_rejects_env_parsing(self):
+        """#3137: unset or unparseable falls back to the default; floor is 1."""
+        self.assertEqual(recovery_max_rejects({}), DEFAULT_MAX_TRANSCRIPT_REJECTS)
+        self.assertEqual(recovery_max_rejects({MAX_REJECTS_ENV: "5"}), 5)
+        self.assertEqual(recovery_max_rejects({MAX_REJECTS_ENV: "0"}), 1)
+        self.assertEqual(recovery_max_rejects({MAX_REJECTS_ENV: "-4"}), 1)
+        self.assertEqual(
+            recovery_max_rejects({MAX_REJECTS_ENV: "many"}), DEFAULT_MAX_TRANSCRIPT_REJECTS
+        )
+
+    async def test_max_rejects_env_reaches_a_scan_without_an_explicit_bound(self):
+        """#3137: the bridge callers pass no bound, so the env must set it.
+        Before the wiring the scan always used the built-in 3."""
+        with patch.dict(os.environ, {MAX_REJECTS_ENV: "1"}):
+            stats = await self._recover()
+
+        self.assertEqual((stats.rejected, stats.hard_quarantined), (1, 1))
+        self.assertTrue(self.sessions.sessions["7:70"][QUARANTINE_KEY]["hard"])
+
+    async def test_unset_max_rejects_env_keeps_the_default_bound(self):
+        """#3137: without the env the bound stays DEFAULT_MAX_TRANSCRIPT_REJECTS."""
+        with patch.dict(os.environ):
+            os.environ.pop(MAX_REJECTS_ENV, None)
+            for tick in range(DEFAULT_MAX_TRANSCRIPT_REJECTS):
+                self._churn_identity(tick)
+                stats = await self._recover()
+                record = self.sessions.sessions["7:70"][QUARANTINE_KEY]
+                last = tick == DEFAULT_MAX_TRANSCRIPT_REJECTS - 1
+                self.assertEqual(record["hard"], last)
+                self.assertEqual(stats.hard_quarantined, 1 if last else 0)
+
+    async def test_explicit_max_rejects_wins_over_env(self):
+        with patch.dict(os.environ, {MAX_REJECTS_ENV: "1"}):
+            stats = await self._recover(max_rejects=2)
+
+        self.assertEqual((stats.rejected, stats.hard_quarantined), (1, 0))
+        self.assertFalse(self.sessions.sessions["7:70"][QUARANTINE_KEY]["hard"])
 
     def test_quarantine_blocks_scan_requires_matching_identity(self):
         record = transcript_quarantine_record(self.session_id, "reason", self.path)

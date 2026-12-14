@@ -157,4 +157,4 @@ echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ] || exit 1
 
 # Native Codex formats and growing-file receipts need behavioral regressions.
-python3 "$ROOT/claude/hooks/nunchi/codex-feed-regression.py" || exit 1
+python3 "$ROOT/claude/hooks/nunchi/codex-feed.test.py" || exit 1

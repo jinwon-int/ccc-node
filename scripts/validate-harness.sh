@@ -1340,7 +1340,7 @@ tree_parity_ok=1
 while IFS= read -r f; do
   printf '%s\n' "${DEPLOYED[@]}" | grep -Fx -- "$f" >/dev/null && continue
   case "$f" in
-    *.test.sh|lib/test-stub.sh|__pycache__/*|*/__pycache__/*|*.pyc|*.md|hooks.json|enforcement-overlay.json)
+    *.test.sh|*.test.py|lib/test-stub.sh|__pycache__/*|*/__pycache__/*|*.pyc|*.md|hooks.json|enforcement-overlay.json)
       : ;;  # documented exclusion
     *)
       tree_parity_ok=0
