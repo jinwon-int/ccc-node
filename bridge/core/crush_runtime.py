@@ -33,7 +33,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeGuard
 
 from telegram_bot.utils.channel_environment import without_channel_selection
 
@@ -60,6 +60,7 @@ from .agent_runtime import (
     deny_approval,
 )
 from .turn_stall import register_turn_liveness, unregister_turn_liveness
+from .usage import UsageSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -791,23 +792,36 @@ class CrushRuntime:
 
     # -- usage ---------------------------------------------------------------
 
-    async def get_usage(self, session_id: str | None) -> Mapping[str, int | float | str]:
+    async def get_usage(self, session_id: str | None) -> UsageSnapshot:
+        # A UsageSnapshot, like every other runtime: ProjectChatHandler.get_usage
+        # passes this value straight to render_usage, which reads attributes —
+        # the plain mapping this used to return made /usage raise on a crush
+        # node (#3137 A4).
         client = await self._ensure_started()
         wsid = next(iter(self._workspaces.values()), None)
         if wsid is None or session_id is None:
-            return {"provider": "crush"}
+            return UsageSnapshot(provider="crush")
         got = await client.session_usage(wsid, session_id)
         prompt = got.get("prompt_tokens")
         completion = got.get("completion_tokens")
         cost = got.get("cost")
-        out: dict[str, int | float | str] = {"provider": "crush"}
-        if isinstance(prompt, int) and isinstance(completion, int):
-            out["input_tokens"] = prompt
-            out["output_tokens"] = completion
-            out["total_tokens"] = prompt + completion
-        if isinstance(cost, (int, float)):
-            out["total_cost_usd"] = cost
-        return out
+        input_tokens: int | None = None
+        output_tokens: int | None = None
+        total_tokens: int | None = None
+        if _is_count(prompt) and _is_count(completion):
+            input_tokens = prompt
+            output_tokens = completion
+            total_tokens = prompt + completion
+        total_cost_usd: float | None = None
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+            total_cost_usd = float(cost)
+        return UsageSnapshot(
+            provider="crush",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
+            total_cost_usd=total_cost_usd,
+        )
 
     # -- dispatcher ------------------------------------------------------------
 
@@ -1014,6 +1028,11 @@ class CrushRuntime:
             )
         )
         return decision
+
+
+def _is_count(value: object) -> TypeGuard[int]:
+    """A non-negative int token count; ``bool`` is an ``int`` subclass, not a count."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def _message_text(message: Mapping[str, Any]) -> str:
