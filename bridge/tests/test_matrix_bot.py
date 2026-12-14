@@ -812,11 +812,12 @@ async def test_typing_status_and_interim_adapters(tmp_path: Path, matrix_config:
 async def test_status_callback_forwards_new_text_after_interval(
     tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from telegram_bot.core.matrix import bot as bot_module
+    # #3138 PR 2: the bot core looks the interval up in core.frontend.room_bot.
+    from telegram_bot.core.frontend import room_bot
 
     bot, chat, _manager = _bot(tmp_path)
     sink = FakeSink()
-    monkeypatch.setattr(bot_module, "STATUS_MIN_INTERVAL_S", 0.0)
+    monkeypatch.setattr(room_bot, "STATUS_MIN_INTERVAL_S", 0.0)
 
     async def drive(kwargs: dict[str, Any]) -> None:
         await kwargs["status_callback"]("⏳ Working", None)

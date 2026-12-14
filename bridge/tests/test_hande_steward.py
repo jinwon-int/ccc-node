@@ -413,17 +413,18 @@ async def test_run_turn_tracks_identity_for_the_audit(tmp_path: Path) -> None:
         seen["identity"] = bot._steward_identity
         return TurnResult(text="ok", session_id=None)
 
-    import telegram_bot.core.matrix.bot as matrix_bot_module
+    # #3138 PR 2: HandeBot's super() is the room bot core, not MatrixBot.
+    import telegram_bot.core.frontend.room_bot as room_bot_module
 
-    original = matrix_bot_module.MatrixBot.run_turn
-    matrix_bot_module.MatrixBot.run_turn = lambda self, job, *, sink, session_id, room_kind: (
+    original = room_bot_module.RoomFrontendBot.run_turn
+    room_bot_module.RoomFrontendBot.run_turn = lambda self, job, *, sink, session_id, room_kind: (
         fake_super(job, sink=sink, session_id=session_id, room_kind=room_kind)
     )
     try:
         job = {"event_id": "t-1", "room_id": "agent", "sender": "@owner:hande", "body": "hi"}
         await bot.run_turn(job, sink=object(), session_id=None, room_kind="direct")
     finally:
-        matrix_bot_module.MatrixBot.run_turn = original
+        room_bot_module.RoomFrontendBot.run_turn = original
     assert seen["identity"] is not None and bot._steward_identity is None
 
 

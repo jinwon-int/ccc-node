@@ -1,4 +1,4 @@
-"""``HandeBot`` = ``MatrixBot`` with the hande config and transport (#2380 PR-2)."""
+"""``HandeBot`` = the room bot core with the hande config and transport (#2380 PR-2, #3138)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from telegram_bot.core.hande import state
 from telegram_bot.core.hande import bot as hande_bot
 from telegram_bot.core.hande.bot import HandeBot
 from telegram_bot.core.hande.state import HandeConfigError, load_config, validate_config
+from telegram_bot.core.frontend.room_bot import RoomFrontendBot
 from telegram_bot.core.matrix.bot import MatrixBot
 from telegram_bot.utils.channel_environment import CHANNEL_SELECTION_KEYS, without_channel_selection
 
@@ -119,16 +120,17 @@ def test_load_config_requires_a_private_file(tmp_path: Path) -> None:
 # -- bot -----------------------------------------------------------------------
 
 
-def test_hande_bot_is_a_matrix_bot_with_hande_config(tmp_path: Path) -> None:
+def test_hande_bot_is_a_room_frontend_bot_with_hande_config(tmp_path: Path) -> None:
     _write(tmp_path, _config())
     bot = HandeBot(_settings(tmp_path), project_chat=object(), session_manager=object())
-    assert isinstance(bot, MatrixBot)
+    # #3138 PR 2: the room bot core, no longer the Matrix frontend class.
+    assert isinstance(bot, RoomFrontendBot) and not isinstance(bot, MatrixBot)
     assert bot.config_path() == tmp_path / "hande.json"
     config = bot.load_config()
     assert config["account"] == "@bridgenode:hande"
     assert bot.load_config() is config  # cached
     bot.validate_runtime_paths()
-    # Owner + family resolve through the same id map MatrixBot uses.
+    # Owner + family resolve through the same id map the Matrix frontend uses.
     ints = bot.allowed_user_ints()
     assert len(ints) == 2 and bot._check_user_access(ints[0]) is True
     assert bot._check_user_access(ints[1]) is False
@@ -270,7 +272,7 @@ def test_external_wait_resume_becomes_a_hande_self_job(tmp_path: Path, notice_fr
 
 
 def test_moderator_job_runs_opinion_only_never_the_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """ccc-node#3056: a ``via: moderator`` job never reaches MatrixBot.run_turn
+    """ccc-node#3056: a ``via: moderator`` job never reaches RoomFrontendBot.run_turn
     (the owner's provider session, #1955); it is one isolated opinion call."""
     import asyncio
 
@@ -286,7 +288,7 @@ def test_moderator_job_runs_opinion_only_never_the_provider(tmp_path: Path, monk
         raise AssertionError("provider session must not run for a moderator turn")
 
     monkeypatch.setattr(hande_bot, "run_opinion", fake_opinion)
-    monkeypatch.setattr(MatrixBot, "run_turn", provider)
+    monkeypatch.setattr(RoomFrontendBot, "run_turn", provider)
     job = {"event_id": "t-1", "room_id": "team1", "sender": "@moderator:hande", "body": "q", "via": "moderator"}
     result = asyncio.run(bot.run_turn(job, sink=object(), session_id=None, room_kind="direct"))
     assert result.text == "의견" and result.session_id is None

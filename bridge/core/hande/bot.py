@@ -1,12 +1,13 @@
-"""「한데」 frontend: ``MatrixBot`` behind the native relay bot (#2380 PR-2).
+"""「한데」 frontend: ``RoomFrontendBot`` behind the native relay bot (#2380 PR-2).
 
 Everything a turn gets on Matrix — commands, the redacted approval snapshot
 and audit ledger, continuation, waits, Danso recovery, session continuity,
-health — comes from ``MatrixBot`` unchanged. This subclass swaps the two
-Matrix-specific pieces: the private config (``CCC_HANDE_CONFIG_PATH``,
-:mod:`.state`) and the transport (:class:`.transport.HandeTransport`, the
-FLEET-WORKER port server), and words the transport health verdict for a
-socket instead of a sync loop.
+health — comes from the room bot core ``RoomFrontendBot`` unchanged; the
+Matrix frontend runs the same core (#3138 PR 2: ``HandeBot`` is no longer a
+``MatrixBot`` subclass). This subclass swaps the two Matrix-specific pieces:
+the private config (``CCC_HANDE_CONFIG_PATH``, :mod:`.state`) and the
+transport (:class:`.transport.HandeTransport`, the FLEET-WORKER port server),
+and words the transport health verdict for a socket instead of a sync loop.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ import secrets
 from telegram_bot.contracts.agent_runtime import ApprovalRequestEvent, JsonValue, freeze_json
 from telegram_bot.contracts.transport import TurnResult, TurnSink
 from telegram_bot.core.approval_contract import build_approval_snapshot
-from telegram_bot.core.matrix.bot import MatrixBot
+from telegram_bot.core.frontend.room_bot import RoomFrontendBot
 
 from .opinion import DEFAULT_TIMEOUT_S as OPINION_TIMEOUT_S, run_opinion
 from .opinion_context import ContextResult, build_context as build_opinion_context
@@ -48,7 +49,7 @@ def _question_ledger_enabled() -> bool:
 
     return os.environ.get("CCC_QUESTION_LEDGER", "1").strip().lower() not in {"0", "false", "no", "off"}
 
-class HandeBot(HandeWaitStatusMixin, MatrixBot):
+class HandeBot(HandeWaitStatusMixin, RoomFrontendBot):
     """``TurnRunner`` over ``ProjectChatHandler`` for the 「한데」 relay bot.
 
     The external-wait status projection is the hande one (:mod:`.wait_status`,
@@ -57,7 +58,7 @@ class HandeBot(HandeWaitStatusMixin, MatrixBot):
     """
 
     channel_name = "hande"
-    # Re-declared for mypy: MatrixBot sets it in __init__, which mypy cannot
+    # Re-declared for mypy: RoomFrontendBot sets it in __init__, which mypy cannot
     # see through from a subclass method (has-type).
     _config: Mapping[str, Any] | None
 
@@ -142,7 +143,7 @@ class HandeBot(HandeWaitStatusMixin, MatrixBot):
         return True
 
     # The identity of the turn being served, for the steward approval audit
-    # (MatrixBot keeps only the sink and the turn id).
+    # (RoomFrontendBot keeps only the sink and the turn id).
     _steward_identity: tuple[int, int] | None = None
 
     async def run_turn(
@@ -267,12 +268,12 @@ class HandeBot(HandeWaitStatusMixin, MatrixBot):
         a Matrix ``file``. The spool file is taken over into the private
         ``matrix-media`` directory, verified there and deleted when the turn
         ends. A failure answers once with the Matrix wording and runs no model.
-        The non-owner refusal already ran in ``MatrixBot.run_turn``.
+        The non-owner refusal already ran in ``RoomFrontendBot.run_turn``.
         """
 
         from telegram_bot.core import media as core_media
         from telegram_bot.core.matrix import media as matrix_media
-        from telegram_bot.core.matrix.bot import (
+        from telegram_bot.core.frontend.room_bot import (
             ATTACHMENT_FAILED,
             ATTACHMENT_FAILED_DEFAULT,
             _turn_result,
@@ -342,7 +343,7 @@ class HandeBot(HandeWaitStatusMixin, MatrixBot):
         try:
             from telegram_bot.core import deliverables
             from telegram_bot.core import paths as path_scope
-            from telegram_bot.core.matrix.bot import FILES_DIRECT_ONLY
+            from telegram_bot.core.frontend.room_bot import FILES_DIRECT_ONLY
 
             from . import outbound
 

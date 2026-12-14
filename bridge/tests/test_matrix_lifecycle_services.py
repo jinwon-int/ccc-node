@@ -21,7 +21,8 @@ from typing import Any
 import anyio
 import pytest
 
-import telegram_bot.core.matrix.bot as bot_module
+# #3138 PR 2: the bot core looks the patched names up in core.frontend.room_bot.
+from telegram_bot.core.frontend import room_bot
 from telegram_bot.core.matrix import lifecycle as ml
 from telegram_bot.core.matrix.bot import MatrixBot
 from telegram_bot.core.task_ledger import INTERRUPTED, TaskLedger, default_task_ledger_path
@@ -259,7 +260,7 @@ async def test_crash_backoff_sleeps_and_spools_one_alert(
         slept.append(seconds)
 
     decision = ml.CrashDecision(streak=5, delay_seconds=30.0, alert=True, last_error="RuntimeError")
-    monkeypatch.setattr(bot_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(room_bot.asyncio, "sleep", fake_sleep)
     await bot._crash_backoff(decision)
     assert slept == [30.0]
     records = [json.loads(p.read_text(encoding="utf-8")) for p in spool.glob("*.json")]
@@ -491,7 +492,7 @@ async def test_stable_watch_spools_the_recovery_once_and_only_with_push(
     async def fake_sleep(seconds: float) -> None:
         slept.append(seconds)
 
-    monkeypatch.setattr(bot_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(room_bot.asyncio, "sleep", fake_sleep)
     clock = Clock()
     budget = _budget(tmp_path / "quiet", clock)
     _alerted_streak(budget, clock)
@@ -718,9 +719,9 @@ async def test_serve_launches_health_alerts_and_skips_opt_in_legs_by_default(
     tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
-    monkeypatch.setattr(bot_module, "run_health_alerts_probe", _record_loop(calls, "health"))
-    monkeypatch.setattr(bot_module, "run_session_resource_guard", _record_loop(calls, "guard"))
-    monkeypatch.setattr(bot_module, "run_skill_candidate_collector", _record_loop(calls, "collector"))
+    monkeypatch.setattr(room_bot, "run_health_alerts_probe", _record_loop(calls, "health"))
+    monkeypatch.setattr(room_bot, "run_session_resource_guard", _record_loop(calls, "guard"))
+    monkeypatch.setattr(room_bot, "run_skill_candidate_collector", _record_loop(calls, "collector"))
     spool = tmp_path / "spool"
     bot, chat = _bot(tmp_path, push_spool_dir=spool)
     await _serve_briefly(bot)
@@ -736,9 +737,9 @@ async def test_serve_launches_the_guard_and_collector_when_configured(
     tmp_path: Path, matrix_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
-    monkeypatch.setattr(bot_module, "run_health_alerts_probe", _record_loop(calls, "health"))
-    monkeypatch.setattr(bot_module, "run_session_resource_guard", _record_loop(calls, "guard"))
-    monkeypatch.setattr(bot_module, "run_skill_candidate_collector", _record_loop(calls, "collector"))
+    monkeypatch.setattr(room_bot, "run_health_alerts_probe", _record_loop(calls, "health"))
+    monkeypatch.setattr(room_bot, "run_session_resource_guard", _record_loop(calls, "guard"))
+    monkeypatch.setattr(room_bot, "run_skill_candidate_collector", _record_loop(calls, "collector"))
     journal = SimpleNamespace(validate_path=lambda: None, initialize=lambda: None)
     worker = SimpleNamespace(provider="codex")
     bot, chat = _bot(tmp_path, session_guard_enabled=True)

@@ -11,9 +11,10 @@ continuation, waits, session continuity, health.
 
 Here the **bridge is the responder**. :class:`~.transport.HandeTransport`
 listens on the socket and implements the same transport surface the Matrix
-frontend uses; :class:`~.bot.HandeBot` is ``MatrixBot`` with the Matrix
-config loader and transport swapped out. Nothing changes on the bot side: it
-connects to a socket path and speaks the port it already speaks.
+frontend uses; :class:`~.bot.HandeBot` is the room bot core the Matrix
+frontend runs (``RoomFrontendBot``, #3138) with the Matrix config loader and
+transport swapped out. Nothing changes on the bot side: it connects to a
+socket path and speaks the port it already speaks.
 
 Mapping (one line each; the long form is ``docs/hande-frontend.md``):
 
