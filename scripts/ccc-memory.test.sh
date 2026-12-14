@@ -20,6 +20,11 @@ export CCC_MEMORY_NO_REFRESH=1
 # Never let a memory-check invocation without an explicit fixture inspect a
 # checkout-local or operator journal while this broad suite is running.
 export CCC_DISTILL_JOURNAL_DIR="$TMP/default-distill-journal"
+# The indexer consults the nunchi store to drop facts nunchi has closed
+# (#3150). Pin its index-only override to an absent fixture path so no case
+# reads the operator's real store (NUNCHI_DB itself is left alone: the memory
+# check cases resolve it from their probe HOME). The filter cases unset it.
+export CCC_MEMORY_NUNCHI_DB="$TMP/no-nunchi/facts.db"
 
 state="$TMP/state"
 cache="$TMP/cache"
@@ -1413,6 +1418,120 @@ ok "missing policy file fails open (guard kind still kept via defaults)" 'rq_has
 # them, or a legitimately-produced kind is reported as unknown_kinds forever.
 ok "retention policy table covers the unified 9-kind fact enum" \
   'jq -e '\''[.kinds | keys[]] as $k | ["preference","decision","observation","context","constraint","task-progress","procedure","fact","correction"] | all(. as $need | $k | index($need) != null)'\'' >/dev/null "$ROOT/scripts/memory-retention-policy.json"'
+
+# #3150: the hot index drifted from nunchi. The distill pipeline writes each
+# fact to both stores with no shared key; nunchi closes facts (supersede,
+# completion, retire, and observations 7 days after its own insert time) but
+# the cached copy never learned, so closed facts kept surfacing at session
+# start. The indexer now drops a cached fact whose normalized text nunchi has
+# closed with no open twin. Visibility follows nunchi, not the cache's
+# durability label or its (possibly model-authored) observed_at. A missing or
+# unreadable store changes nothing (fail open).
+nc_state="$TMP/nunchi-close-state"
+nc_cache="$nc_state/cache"
+nc_mem="$nc_state/memories"
+mkdir -p "$nc_cache" "$nc_mem"
+printf 'nunchi close fixture memory\n' > "$nc_mem/MEMORY.md"
+printf 'nunchi close fixture user\n' > "$nc_mem/USER.md"
+nc_facts="$nc_state/nc-facts.jsonl"
+printf '%s\n' \
+  "{\"id\":\"nc-obs-closed\",\"kind\":\"observation\",\"text\":\"swept observation nalpha marker\",\"durability\":\"durable\",\"observed_at\":\"$OLD_TS\",\"review\":\"auto-local\"}" \
+  "{\"id\":\"nc-obs-open\",\"kind\":\"observation\",\"text\":\"still open observation nbeta marker\",\"durability\":\"durable\",\"observed_at\":\"$OLD_TS\",\"review\":\"auto-local\"}" \
+  "{\"id\":\"nc-closed\",\"kind\":\"decision\",\"text\":\"Closed   decision ngamma MARKER\",\"durability\":\"durable\",\"review\":\"auto-local\"}" \
+  "{\"id\":\"nc-twin\",\"kind\":\"decision\",\"text\":\"reopened decision ndelta marker\",\"durability\":\"durable\",\"review\":\"auto-local\"}" \
+  "{\"id\":\"nc-plain\",\"kind\":\"decision\",\"text\":\"untouched decision nepsilon marker\",\"durability\":\"durable\",\"review\":\"auto-local\"}" \
+  > "$nc_facts"
+nc_mkdb() { # <db> <closed|open>:<text> ... — a minimal peer_facts fixture store
+  python3 - "$@" <<'PYDB'
+import os, sqlite3, sys
+db = sys.argv[1]
+os.makedirs(os.path.dirname(db), exist_ok=True)
+con = sqlite3.connect(db)
+con.execute("CREATE TABLE IF NOT EXISTS peer_facts (id INTEGER PRIMARY KEY, kind TEXT, fact TEXT NOT NULL, valid_to TEXT)")
+for spec in sys.argv[2:]:
+    state, text = spec.split(":", 1)
+    con.execute("INSERT INTO peer_facts(kind, fact, valid_to) VALUES ('fact', ?, ?)",
+                (text, "2026-01-01T00:00:00+00:00" if state == "closed" else None))
+con.commit()
+con.close()
+PYDB
+}
+nc_db="$nc_state/nunchi/facts.db"
+nc_mkdb "$nc_db" "closed:swept observation nalpha marker" "open:still open observation nbeta marker" \
+  "closed:closed decision ngamma marker" "closed:reopened decision ndelta marker" \
+  "open:reopened decision ndelta marker" "open:untouched decision nepsilon marker"
+# shellcheck disable=SC2034  # read via eval inside ok()
+nc_db_sum_before="$(sha256sum "$nc_db" | cut -d' ' -f1)"
+nc_index() { # [env assignment...] — rebuilds the fixture index, prints the summary
+  env -u CCC_MEMORY_NUNCHI_DB CCC_STATE_DIR="$nc_state" CCC_MEMORY_CACHE_DIR="$nc_cache" CCC_MEMORY_DIR="$nc_mem" \
+    CCC_MEMORY_FACTS_FILE="$nc_facts" "$@" bash "$ROOT/scripts/ccc-memory-index.sh" rebuild 2>/dev/null
+}
+nq_in() { # <index-db> <marker>
+  local out
+  out="$(CCC_MEMORY_INDEX_DB="$1" bash "$ROOT/scripts/ccc-memory-search.sh" "$2" 2>/dev/null)" || return 1
+  jq -e --arg marker "$2" '.results | any(.[]; (((.path // "") + " " + (.snippet // "")) | contains($marker)))' >/dev/null <<<"$out"
+}
+nq_has() { nq_in "$nc_state/memory-index.sqlite" "$1"; }
+nc_out="$(nc_index NUNCHI_DB="$nc_db")"
+ok "#3150 observation nunchi has swept leaves the index despite its durable label" '! nq_has "nalpha"'
+ok "#3150 old observation still open in nunchi stays (age alone never drops it)" 'nq_has "nbeta"'
+ok "#3150 fact whose normalized text nunchi closed leaves the index" '! nq_has "ngamma"'
+ok "#3150 closed text with an open nunchi twin stays" 'nq_has "ndelta"'
+ok "#3150 fact nunchi never closed stays" 'nq_has "nepsilon"'
+ok "#3150 summary reports the body-free nunchi count and status" \
+  'jq -e ".retention.nunchi_closed == 2 and .retention.nunchi == \"ok\"" >/dev/null <<<"$nc_out"'
+ok "#3150 nunchi store is opened read-only (bytes unchanged, no journal)" \
+  '[ "$(sha256sum "$nc_db" | cut -d" " -f1)" = "$nc_db_sum_before" ] && [ ! -e "$nc_db-journal" ] && [ ! -e "$nc_db-wal" ]'
+nc_out="$(nc_index NUNCHI_DB="$TMP/no-nunchi/facts.db")"
+ok "#3150 absent nunchi store fails open (closed text kept)" \
+  'nq_has "ngamma" && jq -e ".retention.nunchi == \"absent\" and .retention.nunchi_closed == 0" >/dev/null <<<"$nc_out"'
+nc_out="$(nc_index NUNCHI_DB="$TMP/no-nunchi/facts.db" CCC_MEMORY_NUNCHI_DB="$nc_db")"
+ok "#3150 CCC_MEMORY_NUNCHI_DB overrides NUNCHI_DB" \
+  '! nq_has "ngamma" && jq -e ".retention.nunchi == \"ok\"" >/dev/null <<<"$nc_out"'
+nc_out="$(nc_index NUNCHI_DB="$nc_db" CCC_MEMORY_NUNCHI_FILTER=0)"
+ok "#3150 CCC_MEMORY_NUNCHI_FILTER=0 turns the nunchi filter off" \
+  'nq_has "ngamma" && jq -e ".retention.nunchi == \"off\" and .retention.nunchi_closed == 0" >/dev/null <<<"$nc_out"'
+nc_bad="$nc_state/bad-nunchi.db"
+printf 'this is not a sqlite database\n' > "$nc_bad"
+nc_out="$(nc_index NUNCHI_DB="$nc_bad")"
+ok "#3150 unreadable nunchi store fails open and is reported" \
+  'nq_has "ngamma" && jq -e ".ok == true and .retention.nunchi == \"error\"" >/dev/null <<<"$nc_out"'
+
+# #3150 audience scope: a scoped index pairs only with the store beside its own
+# state dir. It must ignore an inherited NUNCHI_DB (a private DM's refresh also
+# rebuilds the shared index) and the HOME default (the distill worker passes
+# HOME only), so another audience's closures never shape this audience's recall.
+nc_aud="$TMP/nc-audiences"
+nc_shared_state="$nc_aud/shared/state"
+mkdir -p "$nc_shared_state" "$nc_aud/shared/cache" "$nc_aud/shared/memories"
+printf '%s\n' \
+  '{"id":"nc-shared","kind":"decision","text":"shared audience decision nzeta marker","durability":"durable","review":"auto-local"}' \
+  > "$nc_shared_state/memory-facts.jsonl"
+nc_other_db="$nc_aud/private-other/nunchi/facts.db"
+nc_mkdb "$nc_other_db" "closed:shared audience decision nzeta marker"
+nc_home="$TMP/nc-home"
+nc_mkdb "$nc_home/.nunchi/facts.db" "closed:shared audience decision nzeta marker"
+nc_scoped() { # <state-dir> [env assignment...] — scoped rebuild, prints the summary
+  local sdir="$1"; shift
+  env -u CCC_MEMORY_NUNCHI_DB HOME="$nc_home" CCC_MEMORY_AUDIENCE_SCOPED=1 CCC_MEMORY_AUDIENCE_ROOT="$nc_aud" \
+    CCC_STATE_DIR="$sdir" CCC_MEMORY_INDEX_DB="$sdir/memory-index.sqlite" \
+    CCC_MEMORY_FACTS_FILE="$nc_shared_state/memory-facts.jsonl" \
+    CCC_MEMORY_CACHE_DIR="$nc_aud/shared/cache" CCC_MEMORY_DIR="$nc_aud/shared/memories" \
+    CCC_WIKI_MEMORY_ENABLED=0 "$@" bash "$ROOT/scripts/ccc-memory-index.sh" rebuild 2>/dev/null
+}
+nc_out="$(nc_scoped "$nc_shared_state" NUNCHI_DB="$nc_other_db" CCC_MEMORY_NUNCHI_DB="$nc_other_db")"
+ok "#3150 scoped index ignores inherited NUNCHI_DB, CCC_MEMORY_NUNCHI_DB and the HOME store" \
+  'nq_in "$nc_shared_state/memory-index.sqlite" "nzeta" && jq -e ".retention.nunchi == \"absent\" and .retention.nunchi_closed == 0" >/dev/null <<<"$nc_out"'
+nc_mkdb "$nc_aud/shared/nunchi/facts.db" "closed:shared audience decision nzeta marker"
+nc_out="$(nc_scoped "$nc_shared_state" NUNCHI_DB="$nc_other_db")"
+ok "#3150 scoped index applies closures from its own audience store" \
+  '! nq_in "$nc_shared_state/memory-index.sqlite" "nzeta" && jq -e ".retention.nunchi == \"ok\" and .retention.nunchi_closed == 1" >/dev/null <<<"$nc_out"'
+nc_stray="$TMP/nc-stray/state"
+mkdir -p "$nc_stray"
+# shellcheck disable=SC2034  # nc_out is read via eval inside ok()
+nc_out="$(nc_scoped "$nc_stray")"
+ok "#3150 scoped index whose state dir is outside the audience root turns the filter off" \
+  'nq_in "$nc_stray/memory-index.sqlite" "nzeta" && jq -e ".retention.nunchi == \"scope-mismatch\"" >/dev/null <<<"$nc_out"'
 
 # #871 valid-time semantics: observed_at and valid_from/valid_until are
 # different axes. Boundary rule: valid_from inclusive, valid_until exclusive.

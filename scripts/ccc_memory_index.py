@@ -110,7 +110,9 @@ def _load_retention_policy():
 
 
 RETENTION = _load_retention_policy()
-RETENTION_STATS = {"dropped": 0, "guarded": 0, "unknown_kinds": 0}
+# nunchi_closed / nunchi: #3150 (body-free count + store status).
+RETENTION_STATS = {"dropped": 0, "guarded": 0, "unknown_kinds": 0,
+                   "nunchi_closed": 0, "nunchi": "skipped"}
 # The literal set below is the fail-open floor: it must still cover the
 # unified 9-kind fact enum (#1837) when the policy file is missing/malformed,
 # otherwise a known kind would be miscounted as unknown_kinds in diagnostics.
@@ -302,6 +304,71 @@ def normalize_for_hash(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().lower())
 
 
+_OFF_VALUES = {"0", "false", "no", "off"}
+
+
+def nunchi_store_path():
+    """(path, status) of the nunchi store whose closures apply to this index.
+
+    Audience-scoped (CCC_MEMORY_AUDIENCE_SCOPED=1): only the store beside the
+    index's own state dir, <audience root>/<scope>/nunchi/facts.db — the same
+    place the bridge's audience routes keep it. Env overrides and the HOME
+    default are ignored there: a scoped indexer can inherit a private
+    NUNCHI_DB (a private DM's refresh also rebuilds the shared index) or run
+    with only HOME (the distill worker), and another audience's closures must
+    never shape this one's recall. A state dir outside the audience root
+    turns the filter off. Unscoped: CCC_MEMORY_NUNCHI_DB, else NUNCHI_DB,
+    else the default nunchi location.
+    """
+    if str(os.environ.get("CCC_MEMORY_NUNCHI_FILTER", "1")).strip().lower() in _OFF_VALUES:
+        return None, "off"
+    if str(os.environ.get("CCC_MEMORY_AUDIENCE_SCOPED", "")).strip() == "1":
+        root = os.environ.get("CCC_MEMORY_AUDIENCE_ROOT") or ""
+        state = Path(os.path.abspath(state_dir))
+        if not root or state.name != "state" or state.parent.parent != Path(os.path.abspath(root)):
+            return None, "scope-mismatch"
+        return state.parent / "nunchi" / "facts.db", None
+    return Path(
+        os.environ.get("CCC_MEMORY_NUNCHI_DB")
+        or os.environ.get("NUNCHI_DB")
+        or Path(os.environ.get("HOME", "/root")) / ".nunchi" / "facts.db"
+    ), None
+
+
+def nunchi_closed_texts():
+    """Normalized fact texts the paired nunchi store has closed (#3150).
+
+    The distill pipeline writes each fact to both nunchi and the facts cache,
+    with no shared key. nunchi later closes facts (supersede, completion,
+    owner retire, and observations 7 days after nunchi's own insert time) by
+    setting valid_to; the cache row never learns, so the closed fact kept
+    surfacing in session-start hot memory. Normalized text is the join
+    (measured 999/1000 exact on one node). A text that also has an open row
+    stays. Read-only (mode=ro); off, absent or unreadable store -> empty set,
+    i.e. fail open, with the status counted.
+    """
+    path, status = nunchi_store_path()
+    if path is None:
+        RETENTION_STATS["nunchi"] = status
+        return frozenset()
+    if not path.is_file():
+        RETENTION_STATS["nunchi"] = "absent"
+        return frozenset()
+    closed, still_open = set(), set()
+    try:
+        con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
+        try:
+            for fact, valid_to in con.execute("SELECT fact, valid_to FROM peer_facts"):
+                (closed if valid_to else still_open).add(normalize_for_hash(str(fact or "")))
+        finally:
+            con.close()
+    except Exception:
+        RETENTION_STATS["nunchi"] = "error"
+        return frozenset()
+    RETENTION_STATS["nunchi"] = "ok"
+    return frozenset(closed - still_open)
+
+
 def structured_fact_docs(path: Path):
     """Yield reviewed/local structured memory facts as indexable local docs.
 
@@ -313,6 +380,7 @@ def structured_fact_docs(path: Path):
     if not path.is_file():
         return
     seen_text = set()
+    nunchi_closed = nunchi_closed_texts()
     for line_no, raw in enumerate(read_text(path).splitlines(), start=1):
         raw = raw.strip()
         if not raw:
@@ -337,7 +405,11 @@ def structured_fact_docs(path: Path):
         # conservatively — all counted body-free in the summary diagnostics.
         if not retention_keeps(kind, durability, observed_at):
             continue
-        text = redact_text(str(obj.get("text") or obj.get("summary") or ""))
+        raw_text = str(obj.get("text") or obj.get("summary") or "")
+        if nunchi_closed and normalize_for_hash(raw_text) in nunchi_closed:
+            RETENTION_STATS["nunchi_closed"] += 1  # closed in nunchi (#3150)
+            continue
+        text = redact_text(raw_text)
         if not text:
             continue
         norm = normalize_for_hash(text)
