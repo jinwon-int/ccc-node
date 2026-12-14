@@ -10,9 +10,10 @@
 # What it runs (all from the repo root):
 #   1. CCC_HARNESS_PHASE=quick bash scripts/validate-harness.sh — the SAME
 #      static-phase code path CI runs, with shellcheck and the interpreter
-#      scan limited to files changed since the base ref and only the
-#      measured-slow suites on QUICK_SKIP_SUITES skipped; every other check,
-#      tree guards included, still runs.
+#      scan limited to files changed since the base ref, the scripts/ pytest
+#      pass limited to the changed test files — or, without pytest, the
+#      python3 fallback minus the measured-slow files on QUICK_SKIP_SUITES;
+#      every other check, tree guards included, still runs.
 #   2. python3 scripts/changelog_fragments.py check   (python-lint step in CI)
 #   3. ruff check on the changed *.py files, when ruff is installed
 # It never replaces CI: the hook-test suites, bridge tests, mypy and the

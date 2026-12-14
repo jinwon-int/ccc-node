@@ -18,6 +18,9 @@ tests pin:
 - the final round is allowed beyond the round limit exactly once per lineage;
 - arbitration dispatch is idempotent only against other arbitration rounds and
   appends its publisher-authored appendix to the worker procedure.
+
+If these tests fail, an unsettled intake lineage would wait for a human again
+(#2435).
 """
 
 from __future__ import annotations

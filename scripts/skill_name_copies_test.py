@@ -13,6 +13,9 @@ through ``scripts/ccc_skill_frontmatter.py``. The sites in COPIES cannot, and
 carry the identical pattern; the autosave install gate is shell. This test keeps
 every copy identical, checks that the importers bind the canonical pattern, and
 fails when a skill-name regex of the old shapes appears anywhere else.
+
+If these tests fail, a name could install but stay invisible to lookup,
+routing or retirement.
 """
 
 from __future__ import annotations

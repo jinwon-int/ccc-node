@@ -10,6 +10,9 @@ see COPIES). The scripts
 install to different trees and cannot share an import, so each carries a copy;
 this test keeps the copies byte-identical and checks the behaviour on real
 child processes (no claude, no network).
+
+If these tests fail, a timed-out claude -p may be SIGKILLed mid OAuth refresh
+and wipe the host login.
 """
 
 from __future__ import annotations

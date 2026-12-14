@@ -12,6 +12,8 @@ queue, so remotes were never reached across runs. Admission is now bounded per
 source, the run starts after the source the previous real collect rotated to
 (owner-only cursor under the promotion lock), and dry-run neither writes the
 cursor nor acks.
+
+If these tests fail, a backlogged node may be starving the rest.
 """
 import base64
 import hashlib

@@ -138,8 +138,10 @@ ok "real tree: a stale skill registry fails the quick check, with the fix hint" 
   'grep -q "^FAIL: skill registry validation failed" <<<"$out" && grep -q "ccc-skill-registry.py update" <<<"$out"'
 ok "real tree: the interpreter scan covers changed files in quick" \
   'grep -q "^FAIL: interpreter-less repo script invocation" <<<"$out" && grep -q "zz-qc-interp.sh" <<<"$out"'
+# It is a PYTEST_EXCLUDE `:python3` entry (#3139): python3 runs it in every
+# mode, so it fails here with or without pytest, naming the missing marker.
 ok "real tree: a tree guard named *_test.py still runs in quick (cron marker registry)" \
-  'grep -q "^FAIL: doctor cron marker registry guard failed" <<<"$out"'
+  'grep -q "^FAIL: python3 scripts/ccc_doctor_marker_registry_test.py failed" <<<"$out" && grep -q "install-zz-qc-cron.sh: MARKER .* missing from CRON_MARKER_INSTALLERS" <<<"$out"'
 
 echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

@@ -10,6 +10,9 @@ These tests pin the verdicts against a temp home: a fixture ``.claude.json``,
 an optional bridge data-dir ``.env``, and a pinned bridge process environment
 (``CCC_DOCTOR_BRIDGE_ENVIRON_FILE``). The node's real bridge, Claude config and
 MCP servers are never touched, and no credential value ever reaches a row.
+
+If these tests fail, a Claude node without web MCP may leave web-reader
+silently toolless.
 """
 
 from __future__ import annotations

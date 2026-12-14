@@ -7,6 +7,8 @@ pin that doctor reports each source with chars/bytes and share of the cap,
 stays 정상 under the cap, and over it names the sources to cut, largest first,
 with the char delta — 경고 normally, 수동필요 (exit 1) under --strict. All
 fixtures live in a temp HOME; no SessionStart hook is ever executed.
+
+If these tests fail, always-on text may grow past the provider cap unseen.
 """
 
 from __future__ import annotations

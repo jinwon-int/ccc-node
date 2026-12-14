@@ -8,7 +8,12 @@ its python tests run through three different wirings:
 1. a ``python -m pytest`` step in ``.github/workflows/ci.yml``,
 2. a ``python3 scripts/<x>_test.py`` line in ``scripts/validate-harness.sh``,
 3. a sibling ``*.test.sh`` wrapper that invokes the file — every tracked
-   ``*.test.sh`` is discovered as a hook-test suite by validate-harness.sh.
+   ``*.test.sh`` is discovered as a hook-test suite by validate-harness.sh,
+4. validate-harness.sh's discovered scripts/ pass (#3139): every
+   ``test_*.py`` / ``*_test.py`` under scripts/ that is not on its
+   ``PYTEST_EXCLUDE`` runs in the static phase (one pytest pass in CI). #3139
+   PR2 deleted the hand-written lines of wiring 2, so this is how the files
+   they named stay wired; PR4 replaces the name check with "really collected".
 
 The 2026-09-24 audit found ten files with none of the three: eight
 ``scripts/auto-distill/test_*.py`` (only ``test_redact.py`` was wired), plus
@@ -41,6 +46,12 @@ _SCRIPTS_ARG = re.compile(r"(?<![\w/.-])(scripts/[\w./-]+)")
 
 _SKIP_DIRS = {"__pycache__", "node_modules", ".venv", "venv"}
 
+# Wiring 4: the discovery rule of validate-harness.sh's scripts/ pass and its
+# PYTEST_EXCLUDE manifest (`<path>:<mode>` entries, one per line).
+_HARNESS_DISCOVERY = ("git ls-files -- 'scripts/*.py'", 'case "${f##*/}" in test_*.py|*_test.py) ;;')
+_EXCLUDE_BLOCK = re.compile(r"^PYTEST_EXCLUDE=\(\n(.*?)^\)", re.M | re.S)
+_EXCLUDE_ENTRY = re.compile(r"^\s+(scripts/\S+?\.py)(?::[\w.]+)?\s*$", re.M)
+
 
 def _scripts_test_files():
     """Tracked-shape python test files under scripts/ (both naming styles)."""
@@ -68,6 +79,19 @@ def _tracked_test_sh_texts():
         yield path, path.read_text(encoding="utf-8", errors="replace")
 
 
+def _harness_discovered(harness, present):
+    """Files of ``present`` that validate-harness.sh's scripts/ pass discovers.
+
+    Empty when the discovery rule is gone from the script, so removing it
+    turns this guard red instead of leaving every file "wired".
+    """
+    if not all(marker in harness for marker in _HARNESS_DISCOVERY):
+        return set()
+    block = _EXCLUDE_BLOCK.search(harness)
+    excluded = set(_EXCLUDE_ENTRY.findall(block.group(1))) if block else set()
+    return {p for p in present if p not in excluded}
+
+
 def _wired_files(present):
     """Subset of ``present`` that some CI-reachable runner names."""
     ci = CI_YML.read_text(encoding="utf-8")
@@ -75,11 +99,12 @@ def _wired_files(present):
     wrappers = "\n".join(t for _, t in _tracked_test_sh_texts())
     by_name = harness + "\n" + wrappers
     pytest_paths = _pytest_paths(ci) | _pytest_paths(harness)
+    discovered = _harness_discovered(harness, present)
 
     wired = set()
     for rel in present:
         base = rel.rsplit("/", 1)[-1]
-        if base in by_name or rel in ci:
+        if base in by_name or rel in ci or rel in discovered:
             wired.add(rel)
             continue
         if any(rel == p or rel.startswith(p.rstrip("/") + "/") for p in pytest_paths):
@@ -108,6 +133,18 @@ class ScriptsTestCollectionTests(unittest.TestCase):
         inside = {p for p in self.present if p.startswith("scripts/auto-distill/")}
         self.assertTrue(inside)
         self.assertTrue(inside <= self.wired, sorted(inside - self.wired))
+
+    def test_harness_discovery_counts_as_wiring(self):
+        # Wiring 4 (#3139): validate-harness.sh discovers scripts/ tests from
+        # the index. A file it used to name in a hand-written block is now
+        # wired only that way; a PYTEST_EXCLUDE entry is not.
+        harness = VALIDATE_HARNESS.read_text(encoding="utf-8")
+        discovered = _harness_discovered(harness, self.present)
+        self.assertIn("scripts/ccc_doctor_push_spool_test.py", discovered)
+        self.assertNotIn("scripts/danso_native_memory_test.py", discovered)
+        self.assertNotIn("scripts/ccc_doctor_marker_registry_test.py", discovered)
+        # Without the discovery rule nothing counts as discovered.
+        self.assertEqual(set(), _harness_discovered("PYTEST_EXCLUDE=(\n)\n", self.present))
 
     def test_every_scripts_test_file_runs_somewhere(self):
         orphaned = sorted(self.present - self.wired)

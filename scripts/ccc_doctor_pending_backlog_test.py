@@ -8,6 +8,9 @@ the expiry discards work nobody looked at. These tests pin: an absent queue
 is not drift, a young queue is healthy, decided/approved/proposal entries
 do not count, the verdict reports the oldest age and the expiry setting,
 and age falls back from meta.json to the directory stamp.
+
+If these tests fail, an unreviewed draft queue would reach the 90-day expiry
+unseen (#2184).
 """
 
 from __future__ import annotations

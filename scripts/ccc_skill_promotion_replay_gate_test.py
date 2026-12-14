@@ -6,6 +6,9 @@ owner flag file, typo fails closed); `_sweep_replay_plans` is inert when off,
 writes one `a2a-replay-plan` per approved unpromoted tree (idempotent), previews
 under dry-run, and notes `replay_worker_not_deployed` under `true`; the
 promote body gets a section only when the gate is on.
+
+If these tests fail, the replay switch or plan rows would drift from the spec
+(#2463).
 """
 
 from __future__ import annotations

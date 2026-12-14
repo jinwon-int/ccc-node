@@ -4,6 +4,8 @@
 no attempt cap and no PR-liveness check, so a task whose broker result never
 arrives is retried forever. Field case: fleet-skills#104 was CLOSED and still
 re-polled on every nightly run for a week.
+
+If these tests fail, undeliverable receipts may retry forever.
 """
 import importlib.util
 import json

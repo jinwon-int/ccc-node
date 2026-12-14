@@ -7,6 +7,9 @@ overwrites them, so nodes seeded before the Honcho retirement (2026-09-01,
 ``~/.hermes/honcho.json``, Routing -> Honcho. These tests pin that the doctor
 flags those shapes, stays quiet on text that names Honcho as retired, and
 never rewrites the files.
+
+If these tests fail, seeded guidance may keep presenting retired Honcho as
+current.
 """
 
 from __future__ import annotations

@@ -7,6 +7,9 @@ broker's deploy checkout (detached at an older commit), so the merged text
 reached no reviser until the next broker deploy. Owner decision A: an opt-in
 `procedure_docs_dir` that follows main, fast-forwarded once per collect, with
 every dispatch row recording which procedure text it used.
+
+If these tests fail, merged procedure docs would not reach reviewers, or a
+docs refresh could block a collect (#2705).
 """
 
 from __future__ import annotations

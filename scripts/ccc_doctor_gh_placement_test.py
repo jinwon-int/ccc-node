@@ -10,6 +10,9 @@ These tests rebuild each of those shapes under a temp directory and pin the
 verdicts. The check's sources are redirected with ``CCC_DOCTOR_GH_*`` overrides,
 so the node's real gh logins, runner files, worker environment and ``/proc`` are
 never read. They also pin that no token, token digest or path reaches a row.
+
+If these tests fail, a node holding both fleet GitHub accounts may go unseen,
+or a token may reach a doctor row.
 """
 
 from __future__ import annotations

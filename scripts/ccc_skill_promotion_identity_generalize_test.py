@@ -19,6 +19,9 @@ switch at `true`, these tests pin:
   round's outcome settles the hold again; a PR closed and not seen open
   again is left alone;
 - `_arbitration_state` ignores identity rounds.
+
+If these tests fail, one identity hit would hold a whole promote batch for a
+human again (#2435).
 """
 
 from __future__ import annotations

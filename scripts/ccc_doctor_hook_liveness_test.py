@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""#3061: doctor rows for silent hook failures — bridge settings chain + hook liveness."""
+"""#3061: doctor rows for silent hook failures — bridge settings chain + hook liveness.
+
+If these tests fail, a bridge that drops settings hooks may go unseen.
+"""
 
 from __future__ import annotations
 

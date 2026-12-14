@@ -16,6 +16,8 @@ drift, a failing recording path is reported as a defect on its own terms and
 never folded into the staleness verdict, an unparsable stamp never reads as
 "brand new", and no verdict escalates past 경고 -- a node being idle is not a
 locally repairable fault and must not block `doctor --fix`.
+
+If these tests fail, empty ledger may read as non-use.
 """
 
 from __future__ import annotations

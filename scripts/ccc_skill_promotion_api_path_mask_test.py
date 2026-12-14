@@ -9,6 +9,9 @@ every segment reads as a word (lowercase/Capitalised word, letters-only caps
 placeholder, number); a random base64 run, any URL, and a path with one
 non-word segment still fail. A re-gating failure records file:line and match
 length — never the value.
+
+If these tests fail, a gh api path would void a valid revision, or a real
+token would pass (#2399).
 """
 
 from __future__ import annotations

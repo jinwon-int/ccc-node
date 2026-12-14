@@ -8,6 +8,9 @@ segments leaves a 40-char `[A-Za-z0-9+/]` run after the host, so the re-gate
 voided an otherwise valid revision. Owner decision A on #2694: mask only a
 fixed allowlist of public docs hosts, only when every path segment reads as a
 word; every other URL (webhooks above all, #2371) still fails.
+
+If these tests fail, a public docs link would void a valid revision, or a
+webhook URL would pass (#2694).
 """
 
 from __future__ import annotations
