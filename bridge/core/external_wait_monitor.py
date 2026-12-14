@@ -102,9 +102,6 @@ DETACHED_JOB_NOTIFY_ONLY_EXTENSION_SECONDS = 48 * 60 * 60
 DETACHED_JOB_NOTICE_EVENT = "DetachedJob"
 #: Only the tail of a (possibly huge) log is read; the marker is appended last.
 _DETACHED_LOG_TAIL_BYTES = 8192
-#: Live run statuses (#2590). ``waiting`` is an environment approval gate
-#: (deployment review) — NOT terminal: the run continues once approved.
-ACTIONS_RUN_PENDING_STATUSES = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 #: Completed-run conclusions mapped to a terminal status. ``neutral`` is a
 #: deliberate non-failure; everything not listed (including unknown future
 #: conclusions) is treated as a failure so a promise never silently reports
@@ -163,10 +160,6 @@ class ActionsRunState:
 
 class WaitTransport(Protocol):
     async def fetch_pr_state(self, repo: str, pr_number: int) -> PrState: ...
-
-
-class ActionsRunTransport(Protocol):
-    async def fetch_actions_run(self, repo: str, run_id: int) -> ActionsRunState: ...
 
 
 class MergeQueueTransport(Protocol):

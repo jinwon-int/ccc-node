@@ -1656,25 +1656,6 @@ def _discover(config: Config) -> tuple[list[Candidate], list[dict[str, str]], li
     return candidates, blocked, repaired
 
 
-def _display_name(name: str) -> str:
-    return " ".join(part.capitalize() for part in name.split("-"))[:80]
-
-
-def _yaml_interface(candidate: Candidate) -> bytes:
-    short = " ".join(candidate.description.split())[:100]
-    values = {
-        "display": _display_name(candidate.name),
-        "short": short,
-        "prompt": f"Use ${candidate.name} when this reusable procedure matches the task.",
-    }
-    return (
-        "interface:\n"
-        f"  display_name: {json.dumps(values['display'], ensure_ascii=False)}\n"
-        f"  short_description: {json.dumps(values['short'], ensure_ascii=False)}\n"
-        f"  default_prompt: {json.dumps(values['prompt'], ensure_ascii=False)}\n"
-    ).encode()
-
-
 def _description_tokens(value: str) -> set[str]:
     return {token for token in re.split(r"[^a-z0-9]+", value.lower()) if len(token) >= 3}
 
@@ -1723,31 +1704,6 @@ def _central_dedup(root: Path, candidate: Candidate) -> None:
             union = wanted_tokens | existing_tokens
             if len(union) >= 6 and len(wanted_tokens & existing_tokens) * 100 >= len(union) * 60:
                 raise PromotionError("central_description_similar")
-
-
-def _update_catalog(root: Path, candidate: Candidate) -> None:
-    path = root / "codex" / "compatibility.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        raise PromotionError("catalog_invalid") from None
-    classifications = data.get("classifications")
-    managed = data.get("managed_skills")
-    if not isinstance(classifications, list) or not isinstance(managed, list):
-        raise PromotionError("catalog_invalid")
-    # Unified canonical root (#1393): promoted fleet skills land in skills/,
-    # the provider split is a compatibility.json audience concern, not a path.
-    pattern = f"skills/{candidate.name}/**"
-    if any(isinstance(item, dict) and item.get("pattern") == pattern for item in classifications):
-        raise PromotionError("central_name_exists")
-    if any(isinstance(item, dict) and item.get("name") == candidate.name for item in managed):
-        raise PromotionError("central_name_exists")
-    classifications.append(
-        {"pattern": pattern, "compatibility": "adapted", "codex_skill": candidate.name}
-    )
-    managed.append({"name": candidate.name, "source": f"skills/{candidate.name}"})
-    managed.sort(key=lambda item: str(item.get("name", "")) if isinstance(item, dict) else "")
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def _candidate_id(candidate: Candidate) -> str:

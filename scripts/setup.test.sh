@@ -905,6 +905,8 @@ ok "installed lifecycle feed points at this checkout bridge venv" \
   'grep -Fq "$ROOT/bridge/venv/bin/python" "$rewrite_claude/hooks/lifecycle-feed.sh"'
 ok "hook-tree walk excludes tests, fixtures, bytecode, and settings-compose wiring" \
   '[ ! -e "$rewrite_claude/hooks/redact.test.sh" ] && [ ! -e "$rewrite_claude/hooks/distill/extract.test.sh" ] && [ ! -e "$rewrite_claude/hooks/lib/test-stub.sh" ] && [ ! -e "$rewrite_claude/hooks/__pycache__" ] && [ ! -e "$rewrite_claude/hooks/hooks.json" ] && [ ! -e "$rewrite_claude/hooks/enforcement-overlay.json" ]'
+ok "hook-tree walk excludes python tests but ships the nunchi modules they exercise (#3137)" \
+  '[ ! -e "$rewrite_claude/hooks/nunchi/pipeline-repair.test.py" ] && [ ! -e "$rewrite_claude/hooks/nunchi/codex-feed.test.py" ] && [ -x "$rewrite_claude/hooks/nunchi/feed-receipt.py" ] && [ -x "$rewrite_claude/hooks/nunchi/session-tail.py" ]'
 ok "hook-tree walk dry-run renders nested hook copies without writing anything" \
   '[ "$codex_dry_rc" = 0 ] && grep -Fq "$nonroot_claude/hooks/distill/resume-write.sh" <<<"$codex_dry_out" && grep -Fq "$nonroot_claude/hooks/lib/mtime-prune.sh" <<<"$codex_dry_out" && grep -Fq "$nonroot_claude/hooks/lifecycle-feed.sh" <<<"$codex_dry_out" && [ ! -e "$nonroot_claude" ]'
 

@@ -223,10 +223,6 @@ def commit_run_state(task_id, task, disable=False):
         return True
 
 
-def validate_doc(data):
-    return validate_store(data)
-
-
 def lock_path(task_id):
     base = store.parent if str(store.parent) != '.' else Path.cwd()
     return base / 'locks' / f'{task_id}.lock'

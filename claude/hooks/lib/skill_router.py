@@ -381,11 +381,6 @@ def prompt_concepts(text: str, synonyms: Iterable[Tuple[str, List[str]]]) -> Tup
     return tokens, concept_of
 
 
-def expand_prompt(text: str, synonyms: Iterable[Tuple[str, List[str]]]) -> List[str]:
-    """Prompt tokens plus English tokens for every synonym surface found in it."""
-    return prompt_concepts(text, synonyms)[0]
-
-
 # --- index -------------------------------------------------------------------------
 
 

@@ -63,7 +63,7 @@ HOOK_FILES_FALLBACK = [
 ]
 # Mirrors the exclusions in ccc_hook_tree_files (harness-paths.sh).
 HOOK_TREE_SKIP_NAMES = {"test-stub.sh", "hooks.json", "enforcement-overlay.json"}
-HOOK_TREE_SKIP_SUFFIXES = (".test.sh", ".pyc", ".md")
+HOOK_TREE_SKIP_SUFFIXES = (".test.sh", ".test.py", ".pyc", ".md")
 OUTPUT_STYLE_FILES = ["output-styles/ccc-report.md"]
 # Files scripts/install-a2a-review-handler.sh copies onto a worker (#2357). The
 # installer's `--list` is the source of truth; ccc_doctor_a2a_handlers_test.py
@@ -6860,9 +6860,6 @@ class Doctor:
             ],
         }
         return json.dumps(report, ensure_ascii=False, sort_keys=True)
-
-    def print_json_report(self) -> None:
-        print(self.json_report_text())
 
     def report_exit_code(self) -> int:
         """Exit non-zero for correctable/manual findings; warnings do not count."""

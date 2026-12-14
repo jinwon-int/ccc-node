@@ -1328,10 +1328,6 @@ class ProjectChatHandler(
         finally:
             await self.drain_usage_writes()
 
-    @property
-    def is_draining(self) -> bool:
-        return self._shutdown_draining
-
     def waiting_for_turn_snapshot(self) -> int:
         """Requests registered by the bridge but not admitted by a runtime."""
 

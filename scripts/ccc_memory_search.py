@@ -194,9 +194,6 @@ def tokens_for(q: str):
             toks.append(lo)
     return toks[:12]
 
-def fts_expr(toks):
-    return " OR ".join('"%s"' % t.replace('"', '""') for t in toks)
-
 def fts_query(toks):
     # Build a sanitized FTS5 MATCH from extracted tokens so it never trips over
     # the ':' / '-' / '/' punctuation in the task-aware query (which made the old
