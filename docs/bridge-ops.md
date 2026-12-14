@@ -344,6 +344,14 @@ the per-chat `model` (and `effort`, if the chat pinned one) of claude-provider
 chats on a `claude-*` model. The A2A worker model (`A2A_CLAUDE_MODEL`) is out of
 scope.
 
+Claude Code applies the `env` block of `~/.claude/settings.json` /
+`settings.local.json` over its own environment when it starts, so an
+`env.ANTHROPIC_MODEL` or `env.CLAUDE_CODE_EFFORT_LEVEL` there wins over what the
+bridge passes, and `/proc/<pid>/environ` (read before that) does not show it.
+The script refuses to plan (exit 2, nothing changed) when such a key differs
+from the target and warns when it equals it (#3135). Remove the key; the bridge
+env is the source.
+
 1. Preview. This writes nothing and prints only paths plus the model id,
    effort and label being set, never env contents:
 
@@ -362,11 +370,14 @@ scope.
    the script exits 1. A re-run on the same slug changes nothing.
 3. Restart. The script does not restart by default. It prints
    `bridge-idle-gate.py --unit <u> && systemctl restart <u>` for each active
-   unit that is not already running the model. A restart is an owner-approved
+   unit whose live `ANTHROPIC_MODEL`, `CLAUDE_CODE_EFFORT_LEVEL` or
+   `CCC_MODEL_LABEL` differs from the target, so an effort-only switch is
+   restarted too (#3135). A restart is an owner-approved
    step. `--restart` does it for you: each unit waits for the idle gate (at most
    `--idle-timeout`, default 1800 s), is stopped, gets its own `sessions.json`
-   re-applied while down, is started, and must show the new
-   `ANTHROPIC_MODEL` in `/proc/<MainPID>/environ`. A failure exits 1 and prints
+   re-applied while down, is started, and must show the target
+   `ANTHROPIC_MODEL`, `CLAUDE_CODE_EFFORT_LEVEL` and `CCC_MODEL_LABEL` in
+   `/proc/<MainPID>/environ`. A failure exits 1 and prints
    the rollback command; nothing is rolled back automatically. The script
    refuses to restart the unit it is running inside. From a bridge chat,
    detach it first, for example

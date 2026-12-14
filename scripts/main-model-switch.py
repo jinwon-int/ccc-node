@@ -44,11 +44,20 @@ What it changes (only paths are ever printed, never env file contents):
   changed) and after (else everything is rolled back, exit 1).
 
 Nothing is restarted by default: the restart commands for the active target
-units are printed. ``--restart`` waits for ``bridge-idle-gate.py`` to report
-idle (bounded by ``--idle-timeout``), restarts, and verifies
-``/proc/<MainPID>/environ`` ``ANTHROPIC_MODEL``. A failed restart is reported
-(exit 1) together with the rollback command; it is not rolled back
-automatically.
+units are printed. A unit is pending when ``/proc/<MainPID>/environ`` differs
+from the target in ``ANTHROPIC_MODEL``, ``CLAUDE_CODE_EFFORT_LEVEL`` or
+``CCC_MODEL_LABEL`` -- an effort-only switch needs a restart too (#3135).
+``--restart`` waits for ``bridge-idle-gate.py`` to report idle (bounded by
+``--idle-timeout``), restarts, and verifies the same three values. A failed
+restart is reported (exit 1) together with the rollback command; it is not
+rolled back automatically.
+
+Claude Code applies the ``env`` block of ``<claude-dir>/settings.json`` /
+``settings.local.json`` over its process environment at start, so an
+``env.ANTHROPIC_MODEL`` or ``env.CLAUDE_CODE_EFFORT_LEVEL`` there overrides
+what the bridge passes, and ``/proc/<pid>/environ`` (read before that) cannot
+show it. The plan refuses (exit 2, nothing changed) when such a key differs
+from the target, and warns when it equals the target (#3135).
 
 Every touched file is copied to ``<backup-root>/main-<slug>-<node>-<ts>/files``
 and listed in ``manifest.json`` (paths only); ``--rollback <dir>`` restores
@@ -95,6 +104,10 @@ UNIT_DIR_GLOB = "ccc-*-bridge.service.d"
 MODEL_KEY = "ANTHROPIC_MODEL"
 EFFORT_KEY = "CLAUDE_CODE_EFFORT_LEVEL"
 LABEL_KEY = "CCC_MODEL_LABEL"
+# Live values a restart must bring in line with the target (#3135).
+LIVE_KEYS = (MODEL_KEY, EFFORT_KEY, LABEL_KEY)
+# settings.json "env" keys Claude Code applies over the bridge's environment.
+SETTINGS_ENV_KEYS = (MODEL_KEY, EFFORT_KEY)
 DEFAULT_DATA_DIRS = ("~/.telegram_bot", "~/.ccc-matrix", "~/.ccc-hande")
 SYSTEMCTL_TIMEOUT_S = 60.0
 
@@ -442,6 +455,24 @@ def _plan_dropins(
             plan.retire_dropins.append(main.path)
 
 
+def _check_settings_env(path: Path, data: dict, args: argparse.Namespace) -> None:
+    """Refuse a switch that a settings ``env`` block would silently override (#3135)."""
+    env = data.get("env")
+    if not isinstance(env, dict):
+        return
+    target = {MODEL_KEY: args.model, EFFORT_KEY: args.effort}
+    for key in SETTINGS_ENV_KEYS:
+        if key not in env:
+            continue
+        if env[key] != target[key]:
+            raise SwitchError(
+                f"{path}: env.{key} overrides the bridge's {key} when Claude Code starts and"
+                " differs from the target -- remove that key (the bridge env is the source)"
+                " and re-run"
+            )
+        warn(f"{path}: env.{key} pins the target value; a later switch will need it removed")
+
+
 def _plan_settings(plan: Plan, args: argparse.Namespace) -> None:
     for name in ("settings.json", "settings.local.json"):
         path = args.claude_dir / name
@@ -452,7 +483,10 @@ def _plan_settings(plan: Plan, args: argparse.Namespace) -> None:
         except (OSError, ValueError):
             warn(f"{path}: not readable JSON; skipped")
             continue
-        if not isinstance(data, dict) or "model" not in data or data["model"] == args.model:
+        if not isinstance(data, dict):
+            continue
+        _check_settings_env(path, data, args)
+        if "model" not in data or data["model"] == args.model:
             continue
         data["model"] = args.model
         mode, owner = file_meta(path)
@@ -597,17 +631,40 @@ def unit_main_pid(unit: str) -> tuple[int, Path | None]:
     return pid, data_dir
 
 
-def live_model(proc_root: Path, pid: int) -> str | None:
+def live_env(proc_root: Path, pid: int) -> dict[str, str] | None:
+    """The LIVE_KEYS values in ``/proc/<pid>/environ`` (None when unreadable)."""
     if pid <= 0:
         return None
     try:
         raw = (proc_root / str(pid) / "environ").read_bytes()
     except OSError:
         return None
+    out: dict[str, str] = {}
     for item in raw.split(b"\0"):
-        if item.startswith(MODEL_KEY.encode() + b"="):
-            return item.split(b"=", 1)[1].decode("utf-8", "replace")
-    return None
+        key, sep, value = item.partition(b"=")
+        name = key.decode("utf-8", "replace")
+        if sep and name in LIVE_KEYS:
+            out[name] = value.decode("utf-8", "replace")
+    return out
+
+
+def live_model(proc_root: Path, pid: int) -> str | None:
+    env = live_env(proc_root, pid)
+    return None if env is None else env.get(MODEL_KEY)
+
+
+def live_mismatch(env: dict[str, str] | None, args: argparse.Namespace) -> list[str]:
+    """LIVE_KEYS whose live value differs from the switch target (#3135)."""
+    if env is None:
+        return list(LIVE_KEYS)
+    target = {MODEL_KEY: args.model, EFFORT_KEY: args.effort, LABEL_KEY: args.label}
+    return [key for key in LIVE_KEYS if env.get(key) != target[key]]
+
+
+def _live_summary(env: dict[str, str] | None) -> str:
+    if env is None:
+        return "<unreadable>"
+    return " ".join(f"{key}={env.get(key, '<unset>')}" for key in LIVE_KEYS)
 
 
 def active_units(units: list[str]) -> list[str]:
@@ -682,12 +739,12 @@ def restart_unit(unit: str, args: argparse.Namespace) -> bool:
     seen = None
     while True:
         pid, _ = unit_main_pid(unit)
-        seen = live_model(args.proc, pid)
-        if seen == args.model or time.monotonic() >= deadline:
+        seen = live_env(args.proc, pid)
+        if not live_mismatch(seen, args) or time.monotonic() >= deadline:
             break
         time.sleep(1.0)
-    say(f"{unit}: {MODEL_KEY}={seen if seen is not None else '<unreadable>'}")
-    return seen == args.model
+    say(f"{unit}: {_live_summary(seen)}")
+    return not live_mismatch(seen, args)
 
 
 def _self_cgroup(path: Path) -> str:
@@ -701,9 +758,11 @@ def handle_restarts(units: list[str], args: argparse.Namespace, backup_dir: Path
     pending = []
     for unit in active_units(units):
         pid, _ = unit_main_pid(unit)
-        if live_model(args.proc, pid) == args.model:
-            say(f"{unit}: already running {args.model}")
+        differs = live_mismatch(live_env(args.proc, pid), args)
+        if not differs:
+            say(f"{unit}: already running {args.model} ({EFFORT_KEY}={args.effort})")
         else:
+            say(f"{unit}: live {', '.join(differs)} differ from the target")
             pending.append(unit)
     if not pending:
         return EXIT_OK
