@@ -77,10 +77,12 @@ from telegram_bot.core.approval_contract import (  # noqa: F401 (re-exported, #3
     opaque_ref,
 )
 from telegram_bot.core.answer_menu import ANSWER_NEEDED_ONE, MAX_CARD_ITEMS, menu_reply_number  # noqa: F401 (re-exported, #3138)
-from telegram_bot.core.bot_danso_recovery import (  # noqa: F401 (re-exported, #3138)
+# #3138 PR 4: the room core's Danso recovery base is the channel-neutral flow;
+# the Telegram adapter (core.bot_danso_recovery) is no longer imported here.
+from telegram_bot.core.danso_recovery_flow import (  # noqa: F401 (re-exported, #3138)
     OFFER,
     RECOVERY_TEXT_ACTIONS,
-    DansoRecoveryMixin,
+    DansoRecoveryFlowMixin,
 )
 from telegram_bot.core.continuation import STATE_RUNNING, ContinuationQueue  # noqa: F401 (re-exported, #3138)
 from telegram_bot.core.continuation import default_queue_path as continuation_queue_path  # noqa: F401 (re-exported, #3138)
@@ -178,7 +180,6 @@ from telegram_bot.core.frontend.room_bot import (  # noqa: F401 (re-exported, #3
     _NON_AGENT_ERRORS,
     _NON_AGENT_FAILURE_CLASSES,
     NON_OWNER_TURN_REFUSED,
-    _NoticeApp,
     _NoticeBotPort,
     _NotificationRoute,
     _NullSink,

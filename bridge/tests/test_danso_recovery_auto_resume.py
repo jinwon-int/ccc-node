@@ -132,7 +132,7 @@ def no_sleep(bot, monkeypatch):
 
     async def fake_sleep(seconds):
         slept.append(seconds)
-    monkeypatch.setattr('telegram_bot.core.bot_danso_recovery.asyncio.sleep', fake_sleep)
+    monkeypatch.setattr('telegram_bot.core.danso_recovery_flow.asyncio.sleep', fake_sleep)
     return slept
 
 

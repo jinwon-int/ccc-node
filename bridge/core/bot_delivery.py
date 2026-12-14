@@ -42,11 +42,11 @@ from telegram_bot.core.bot_shared import build_reply_context_prefix
 from telegram_bot.core.bot_ports import (
     EnqueueUserTaskFn,
     MemoryConfigPort,
-    ProcessUserMessageTextFn,
     ProjectChatPort,
     SessionManagerPort,
     StreamingConfigPort,
 )
+from telegram_bot.core.bot_telegram_ports import ProcessUserMessageTextFn
 from telegram_bot.utils.chat_logger import log_debug
 from telegram_bot.utils.tg_format import wrap_markdown_tables
 from telegram_bot.utils.tg_robust import send_with_retry

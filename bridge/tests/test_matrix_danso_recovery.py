@@ -318,7 +318,7 @@ async def test_self_job_retries_once_after_a_stale_lock_refusal(tmp_path: Path, 
 
     async def fake_sleep(seconds: float) -> None:
         slept.append(seconds)
-    monkeypatch.setattr("telegram_bot.core.bot_danso_recovery.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr("telegram_bot.core.danso_recovery_flow.asyncio.sleep", fake_sleep)
     await bot._startup_danso_recovery_scan()
     failure = ChatResponse(content="❌ Processing failed: session", success=False, session_id="sid", failure_code="danso_session")
     responses = iter([failure, ChatResponse(content="continued", session_id="sid")])

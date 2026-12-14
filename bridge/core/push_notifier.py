@@ -30,11 +30,14 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
-
-from telegram.ext import Application
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from telegram_bot.utils.config import config
+
+if TYPE_CHECKING:
+    # Typing only (#3138 PR 4): the room frontends' spool notifier builds on this
+    # module and runs without python-telegram-bot; delivery duck-types ``.bot``.
+    from telegram.ext import Application
 
 logger = logging.getLogger(__name__)
 
@@ -244,7 +247,7 @@ class PushNotifier:
             return int(allowed[0])
         return None
 
-    async def run(self, application: Application, stop_event: asyncio.Event) -> None:
+    async def run(self, application: "Application", stop_event: asyncio.Event) -> None:
         if not self.enabled:
             logger.info("Push notifier disabled (config.push_enabled is false)")
             return
@@ -281,7 +284,7 @@ class PushNotifier:
             except asyncio.TimeoutError:
                 pass
 
-    async def _drain(self, application: Application, target: int, sent_dir: Path) -> None:
+    async def _drain(self, application: "Application", target: int, sent_dir: Path) -> None:
         ready = fan_out_pending(self.spool_dir, self.mirror_dirs) if self.mirror_dirs else None
         for p in sorted(self.spool_dir.glob("*.json")):
             if not p.is_file():

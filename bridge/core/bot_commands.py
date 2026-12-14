@@ -64,10 +64,10 @@ from telegram_bot.core.bot_ports import (
     EnqueueUserTaskFn,
     MemoryConfigPort,
     ProjectChatPort,
-    ReplySmartFn,
     RuntimeDataConfigPort,
     SessionManagerPort,
 )
+from telegram_bot.core.bot_telegram_ports import ReplySmartFn
 from telegram_bot.core.usage import UsageSnapshot, render_usage
 from telegram_bot.core.skill_command import (
     SkillCommandResolutionError,

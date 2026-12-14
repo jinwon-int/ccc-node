@@ -22,9 +22,16 @@ re-declare ``_config: BotConfigPort`` because sibling bases may not declare
 one attribute with different (non-equivalent) types.
 
 Every signature below is derived from the concrete implementation, not from
-the old stubs. Bound-method ports (``ReplySmartFn`` etc.) describe methods the
-composed ``TelegramBot`` provides from *another* mixin and are shared where
+the old stubs. Bound-method ports (``EnqueueUserTaskFn`` etc.) describe methods
+the composed ``TelegramBot`` provides from *another* mixin and are shared where
 two mixins previously duplicated them.
+
+#3138 PR 4: the channel-neutral memory writeback (``core.memory_distill``) and
+Danso recovery flow (``core.danso_recovery_flow``), which the room frontends
+run too, type their collaborators with these ports, so this module imports
+nothing from python-telegram-bot. The two ports whose signatures carry
+Telegram types (``ReplySmartFn``, ``ProcessUserMessageTextFn``) live in
+``core.bot_telegram_ports``.
 """
 
 from __future__ import annotations
@@ -32,6 +39,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Iterable,
@@ -41,8 +49,6 @@ from typing import (
     Protocol,
     Sequence,
 )
-
-from telegram import Message, Update
 
 from telegram_bot.memory.distill_types import DistillJob
 
@@ -62,6 +68,9 @@ from telegram_bot.core.project_chat_types import (
 )
 from telegram_bot.core.usage import UsageSnapshot
 from telegram_bot.core.usage_meter import MODE_INTERACTIVE, UsageMeter
+
+if TYPE_CHECKING:
+    from telegram_bot.core.danso_recovery import RecoverySnapshot
 
 # ``core.session_scope.storage_key`` returns the bare ``user_id`` for DMs and an
 # ``"actor:chat"`` string for group / shared scopes. ``SessionManager`` still
@@ -306,7 +315,11 @@ class SessionManagerPort(Protocol):
         expected: Mapping[str, Any],
         updates: Optional[Mapping[str, Any]] = None,
         remove_fields: Iterable[str] = (),
+        absent_fields: Iterable[str] = (),
+        guard: Callable[[], bool] | None = None,
     ) -> bool: ...
+
+    async def list_sessions(self) -> dict[str, dict[str, Any]]: ...
 
     async def update_session(self, key: ConversationKey, data: dict[str, Any]) -> None: ...
 
@@ -361,6 +374,10 @@ class ProjectChatPort(Protocol):
     async def get_usage(
         self, user_id: int, chat_id: int, session_id: str | None
     ) -> UsageSnapshot: ...
+
+    async def inspect_danso_recovery(
+        self, session_id: Optional[str], user_id: int, chat_id: int
+    ) -> RecoverySnapshot: ...
 
     async def list_runtime_models(self) -> Sequence[ModelInfo]: ...
 
@@ -447,34 +464,6 @@ class DistillLocalSinkWorkerPort(Protocol):
     async def refresh_route(self, *, audience: str, scope: str) -> None: ...
 
     async def write_once(self, *, job_id: str) -> DistillJob: ...
-
-
-class ReplySmartFn(Protocol):
-    """``BotDeliveryMixin._reply_smart`` as seen by the command and voice mixins."""
-
-    async def __call__(
-        self,
-        message: Message,
-        content: str,
-        parse_mode: str = "Markdown",
-        force_options: bool = False,
-        streamed: bool = False,
-        user_id: Optional[int] = None,
-    ) -> None: ...
-
-
-class ProcessUserMessageTextFn(Protocol):
-    """``TelegramBot._process_user_message_text`` as seen by delivery and voice."""
-
-    async def __call__(
-        self,
-        update: Update,
-        user_id: int,
-        text: str,
-        message_source: str = "text",
-        voice_input_preview: Optional[str] = None,
-        sensitive_log_event: Optional[str] = None,
-    ) -> None: ...
 
 
 class EnqueueUserTaskFn(Protocol):

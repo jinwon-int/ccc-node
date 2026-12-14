@@ -235,6 +235,17 @@ class BotLifecycleMixin(MemoryDistillMixin):
     _deliver_markdown: _DeliverMarkdown
     _conversation_key: Callable[[int, int | None], Any]
 
+    @property
+    def _settings(self) -> Any:
+        """The bridge ``Settings`` under the name the channel-neutral mixins read.
+
+        ``TelegramBot`` keeps its ``Settings`` in ``_config``; the room bots keep
+        theirs in ``_settings`` (their ``_config`` is the transport JSON). The
+        memory writeback and the Danso recovery flow read ``_settings`` on both
+        bot families (#3138 PR 4).
+        """
+        return self._config
+
     async def _restart_receipt_loop(self, stop_event: asyncio.Event) -> None:
         """Deliver a terminal restart receipt after the replacement is healthy."""
         while not stop_event.is_set():

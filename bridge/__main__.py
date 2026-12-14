@@ -473,11 +473,23 @@ def _distill_fallback_snapshot_readers(settings: Settings) -> dict[str, Any]:
     return {"claude": ClaudeTranscriptSnapshotReader(_claude_transcripts_dir(settings))}
 
 
+def _telegram_application_builder(settings: Settings, telegram_port: Any) -> Any:
+    """The PTB application builder, resolved only for the Telegram channel (#3138 PR 4).
+
+    Only the Telegram frontend builds a PTB application, so the room frontends
+    (matrix, hande) compose without python-telegram-bot installed.
+    """
+    if telegram_port or getattr(settings, "channel", "telegram") != "telegram":
+        return telegram_port
+    from telegram.ext import Application
+
+    return Application.builder
+
+
 def _build_standard_context(
     settings: Settings, *, sdk_factory: Any = None, agent_runtime: Any = None,
     telegram_port: Any = None, clock: Any = None,
 ) -> AppContext:
-    from telegram.ext import Application
     from telegram_bot.core.project_chat import ProjectChatHandler
     from telegram_bot.memory.distill_journal import DistillJournal
     from telegram_bot.session.manager import SessionManager
@@ -596,7 +608,7 @@ def _build_standard_context(
         from telegram_bot.core.danso_runtime import build_danso_runtime
 
         agent_runtime = build_danso_runtime(settings)
-    telegram_port = telegram_port or Application.builder
+    telegram_port = _telegram_application_builder(settings, telegram_port)
     clock = clock or time
     bind_logs_dir(settings.logs_dir)
     health_reporter.bind(
