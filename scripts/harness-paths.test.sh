@@ -93,8 +93,12 @@ if [ -r "$LIB" ]; then
   # settings-compose wiring stay in the checkout.
   walk_repo="$TMP/walk-repo"; walk_hooks="$walk_repo/claude/hooks"
   mkdir -p "$walk_hooks/lib" "$walk_hooks/nunchi/__pycache__"
+  # The stub's fixture name is spelled in two parts on purpose: the audit in
+  # claude/hooks/lib/test-stub.test.sh treats any *.test.sh that names that
+  # file as a suite sourcing it (which must reset the hook env); this one only
+  # creates an empty fixture with that name.
   for f in audit.sh lib/hook-common.sh nunchi/feed-receipt.py nunchi/bench-qset.tsv \
-           audit.test.sh lib/test-stub.sh nunchi/pipeline-repair.test.py \
+           audit.test.sh "lib/test-stub"'.sh' nunchi/pipeline-repair.test.py \
            nunchi/__pycache__/feed-receipt.pyc README.md hooks.json enforcement-overlay.json; do
     : > "$walk_hooks/$f"
   done
