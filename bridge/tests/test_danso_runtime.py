@@ -1635,8 +1635,86 @@ async def test_zai_auth_mode_routes_glm_with_mode_default_model_and_env(configur
         (Path(settings.danso_workspace) / "environment.json").read_text())
     assert "ZAI_API_KEY" in child_env
     assert "DANSO_GLM_ENDPOINT" in child_env
+    assert "DANSO_GLM_THINKING" not in child_env, "unset stays unset (danso default enabled)"
     assert "OPENAI_API_KEY" not in child_env
     assert "DANSO_PROVIDER_STREAM" not in child_env
+
+
+@pytest.mark.anyio
+async def test_zai_glm_thinking_omit_reaches_native_child_env(configured, tmp_path):
+    # OpenAI-compatible GLM hosts (Venice) reject Z.AI's `thinking` body field
+    # with HTTP 400; danso's `omit` leaves it out. The bridge must forward the
+    # switch through the worker's explicit env allowlist with the base URL.
+    environ = {
+        "TELEGRAM_BOT_TOKEN": "123456:synthetic",
+        "ALLOWED_USER_IDS": "[7]",
+        "CCC_AGENT_PROVIDER": "danso",
+        "CCC_DANSO_CLI_PATH": configured.danso_cli_path,
+        "CCC_DANSO_WORKSPACE": configured.danso_workspace,
+        "CCC_DANSO_STATE_DIR": str(tmp_path / "private-zai-omit"),
+        "CCC_DANSO_AUTH_MODE": "zai",
+        "ZAI_API_KEY": "fixture-zai-key",
+        "DANSO_GLM_BASE_URL": "https://glm-compatible.example/api/v1",
+        "DANSO_GLM_THINKING": "omit",
+        "CCC_DANSO_MODEL": "vendor-org-glm-5-2",
+        "CCC_DANSO_TIMEOUT_SECONDS": "3",
+    }
+    settings = Settings.load(project_root=configured.project_root,
+                             bot_env_file=tmp_path / "absent-zai-omit", environ=environ)
+    assert settings.danso_glm_thinking == "omit"
+    runtime = build_danso_runtime(settings)
+    assert runtime.provider == "glm"
+    assert runtime.model == "vendor-org-glm-5-2"
+    assert runtime.environment.get("DANSO_GLM_THINKING") == "omit"
+    assert runtime.environment.get("DANSO_GLM_BASE_URL") == "https://glm-compatible.example/api/v1"
+    session = await runtime.start_or_resume(
+        SessionRequest(working_directory=settings.danso_workspace))
+    events = [event async for event in session.send_turn("ok")]
+    assert events[-1].kind == "completion"
+    child_env = json.loads(
+        (Path(settings.danso_workspace) / "environment.json").read_text())
+    assert "DANSO_GLM_THINKING" in child_env
+    assert "DANSO_GLM_BASE_URL" in child_env
+    assert "OPENAI_API_KEY" not in child_env
+    with pytest.raises(Exception):
+        Settings.load(project_root=configured.project_root,
+                      bot_env_file=tmp_path / "absent-zai-bad",
+                      environ={**environ, "DANSO_GLM_THINKING": "none"})
+
+
+@pytest.mark.parametrize(("model", "base", "ok"), [
+    ("glm-5.3-flash", None, True),
+    ("glm-5.3-flash", "https://glm-compatible.example/api/v1", True),
+    ("vendor-org-glm-5-2", "https://glm-compatible.example/api/v1", True),
+    ("vendor/glm-4.6", "https://glm-compatible.example/api/v1", True),
+    # Vendor-prefixed names only with an explicit host; Z.AI itself uses glm-*.
+    ("vendor-org-glm-5-2", None, False),
+    # The zai lane stays GLM-only even on a custom host.
+    ("vendor-org-llama-4", "https://glm-compatible.example/api/v1", False),
+    ("glmish-5", "https://glm-compatible.example/api/v1", False),
+    ("vendor-org-glm-", "https://glm-compatible.example/api/v1", False),
+])
+def test_zai_model_names_accept_hosted_glm_only_with_explicit_base(configured, tmp_path, model, base, ok):
+    environ = {
+        "TELEGRAM_BOT_TOKEN": "123456:synthetic",
+        "ALLOWED_USER_IDS": "[7]",
+        "CCC_AGENT_PROVIDER": "danso",
+        "CCC_DANSO_CLI_PATH": configured.danso_cli_path,
+        "CCC_DANSO_WORKSPACE": configured.danso_workspace,
+        "CCC_DANSO_STATE_DIR": str(tmp_path / "private-zai-names"),
+        "CCC_DANSO_AUTH_MODE": "zai",
+        "ZAI_API_KEY": "fixture-zai-key",
+        "CCC_DANSO_MODEL": model,
+    }
+    if base:
+        environ["DANSO_GLM_BASE_URL"] = base
+    settings = Settings.load(project_root=configured.project_root,
+                             bot_env_file=tmp_path / "absent-zai-names", environ=environ)
+    if ok:
+        assert build_danso_runtime(settings).model == model
+    else:
+        with pytest.raises(ValueError, match="supports GLM models"):
+            build_danso_runtime(settings)
 
 
 @pytest.mark.anyio

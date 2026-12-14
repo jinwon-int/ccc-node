@@ -353,3 +353,33 @@ async def test_zai_auth_mode_passes_only_glm_credentials(tmp_path, monkeypatch):
     assert child["DANSO_GLM_ENDPOINT"] == "coding"
     assert child["OPENAI_API_KEY"] is None, "openai credentials must not leak into the zai lane"
     assert child["TELEGRAM_BOT_TOKEN"] is None
+
+
+@pytest.mark.anyio
+async def test_zai_auth_mode_forwards_glm_thinking_omit_only_when_set(tmp_path):
+    ident, _ = journal(tmp_path / "private")
+    snapshot = read_danso_snapshot(
+        tmp_path / "private", ident, bounds=TranscriptBounds(), cwd=Path("/fixture")
+    )
+    data = build_extraction_input(snapshot, provider="danso", trigger=DistillTrigger.CHECKPOINT)
+    captured = tmp_path / "environment.json"
+    script = tmp_path / "danso"
+    script.write_text(
+        "#!/usr/bin/python3\nimport os,sys,json,pathlib\n"
+        f"p=pathlib.Path({str(captured)!r})\n"
+        "p.write_text(json.dumps({k: os.environ.get(k) for k in "
+        "('ZAI_API_KEY','DANSO_GLM_BASE_URL','DANSO_GLM_THINKING')}))\n"
+        f"print({json.dumps(output(data))!r})\n"
+    )
+    script.chmod(0o700)
+    base = dict(danso_model="fixture-glm-compatible", danso_cli_path=str(script),
+                danso_auth_mode="zai", zai_api_key="synthetic-zai-key",
+                danso_glm_base_url="https://glm-compatible.example/api/v1",
+                danso_glm_endpoint=None)
+    for extra, want in (({"danso_glm_thinking": "omit"}, "omit"), ({}, None)):
+        backend = DansoDistillBackend(SimpleNamespace(**base, **extra), wiki_enabled=False,
+                                      model="provider-default", timeout_seconds=5)
+        await backend.extract(data)
+        child = json.loads(captured.read_text())
+        assert child["DANSO_GLM_BASE_URL"] == "https://glm-compatible.example/api/v1"
+        assert child["DANSO_GLM_THINKING"] == want
