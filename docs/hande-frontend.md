@@ -401,6 +401,15 @@ processes whose environment has `CCC_CHANNEL=hande`, takes `<home>` from that pr
   --channel hande --status` renders it with the `Hande:` label.
 - **Notices are counted, not delivered**, until the bot speaks the `notice` frame
   (`health_signals().notices_dropped`).
+- **Names in banner, logs and alerts (#3138).** The startup banner reads
+  `hande frontend started: 🟢 <node> ccc-node 한데 프론트엔드 기동 · …`, the lifecycle
+  lines `hande frontend stopped` / `hande frontend: N rapid unclean exit(s) …`, and the
+  rapid-crash alerts carry the codes `hande_crash_loop` / `hande_crash_loop_recovered`
+  (dedup `health-alert:hande_crash_loop`; the Matrix frontend keeps `matrix_crash_loop`).
+  The shared switches have channel-neutral names — `CCC_ROOM_STARTUP_BANNER`,
+  `CCC_ROOM_STREAMING`, `CCC_ROOM_DRAFT_EDIT_INTERVAL_S`, `CCC_ROOM_ORPHAN_REAPER`,
+  `CCC_ROOM_WEBHOOK_NUDGE_PORT` — and the `CCC_MATRIX_*` names still work (the room name
+  wins when both are set; see `docs/matrix-frontend.md` "Room switch names").
 - **One push-spool consumer per node.** Since the Matrix bridges were retired
   (2026-11-06/07, Wiki DOC-4543 TM-4544) the hande unit is the node's spool consumer:
   `CCC_PUSH_ENABLED=true` there (with `CCC_PUSH_FLEET_RELAY_*` for fleet alerts —

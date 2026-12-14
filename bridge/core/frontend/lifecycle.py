@@ -30,10 +30,12 @@ remaining ones for Matrix rather than porting them line by line:
   notice seam and the outbox-backed dead-session recovery (#1998). On by
   default at 20 min, exactly as on Telegram (``CCC_TURN_STALL_PROBE_MIN``;
   ``0`` opts out, #1741).
-* **Webhook nudge** — opt-in, and only on an *explicit Matrix port*
-  (``CCC_MATRIX_WEBHOOK_NUDGE_PORT``). Both frontends restart together
-  under self-update; sharing ``CCC_WEBHOOK_NUDGE_PORT`` would make them race
-  for the socket, and the loser's waits would silently lose their nudges.
+* **Webhook nudge** — opt-in, and only on an *explicit port of the room
+  frontend's own* (``CCC_ROOM_WEBHOOK_NUDGE_PORT``, formerly
+  ``CCC_MATRIX_WEBHOOK_NUDGE_PORT`` — still read). Both frontends restart
+  together under self-update; sharing ``CCC_WEBHOOK_NUDGE_PORT`` would make
+  them race for the socket, and the loser's waits would silently lose their
+  nudges.
 * **Orphan reaper** — the shared marker-scoped reaper (only processes a
   bridge started, ``CCC_BRIDGE_CLAUDE_CHILD``), at startup and periodically.
 
@@ -43,8 +45,11 @@ reuse the channel-neutral loops in ``core.lifecycle_loops``.
 #3138 PR 3: moved unchanged from ``core/matrix/lifecycle.py``. The room bot
 core (``RoomFrontendBot``) runs these services for both room frontends, the
 「한데」 one included, so they live with it; ``core.matrix.lifecycle``
-re-exports every name. The logger name stays ``telegram_bot.core.matrix.lifecycle``
-so log lines are unchanged. The Matrix wording in alerts and logs is #3138 PR 6.
+re-exports every name. #3138 PR 6: the crash-loop alerts take the frontend's
+channel (code) and label (text) from the caller — the Matrix frontend keeps
+``matrix_crash_loop`` / ``matrix_crash_loop_recovered`` — the nudge port has
+the room name ``CCC_ROOM_WEBHOOK_NUDGE_PORT``, and the logger has this
+module's own name.
 """
 
 from __future__ import annotations
@@ -58,15 +63,27 @@ import time
 from typing import Any, Awaitable, Callable, Mapping, Optional
 
 from telegram_bot.core import crash_policy
+from telegram_bot.core.frontend import switches
 
-# Preserve the logger name from before the move: the bridge log format prints
-# %(name)s, so these log lines stay byte-identical.
-logger = logging.getLogger("telegram_bot.core.matrix.lifecycle")
+logger = logging.getLogger(__name__)
 
 CRASH_BUDGET_FILENAME = "crash-budget.json"
+# The Matrix frontend's alert codes (#1825); every room frontend gets its own
+# pair from ``crash_loop_alert_codes`` (「한데」: ``hande_crash_loop``, #3138).
 CRASH_LOOP_ALERT_CODE = "matrix_crash_loop"
 CRASH_LOOP_RECOVERED_ALERT_CODE = "matrix_crash_loop_recovered"
-MATRIX_NUDGE_PORT_ENV = "CCC_MATRIX_WEBHOOK_NUDGE_PORT"
+ROOM_NUDGE_PORT_ENV = switches.room_name(switches.WEBHOOK_NUDGE_PORT)
+MATRIX_NUDGE_PORT_ENV = switches.matrix_name(switches.WEBHOOK_NUDGE_PORT)
+
+
+def crash_loop_alert_codes(channel: str) -> tuple[str, str]:
+    """``(<channel>_crash_loop, <channel>_crash_loop_recovered)`` for a room frontend.
+
+    ``channel`` is the frontend's ``channel_name`` (``matrix``, ``hande``), so
+    the Matrix frontend keeps the codes it has always spooled.
+    """
+
+    return f"{channel}_crash_loop", f"{channel}_crash_loop_recovered"
 
 
 # -- rapid-crash budget ---------------------------------------------------------
@@ -208,7 +225,7 @@ class CrashBudget:
             os.replace(tmp, self._path)
         except OSError as error:
             # Accounting must never keep the frontend from starting.
-            logger.warning("Matrix crash budget not persisted: %s", type(error).__name__)
+            logger.warning("Crash budget not persisted: %s", type(error).__name__)
 
     def delay_for(self, streak: int) -> float:
         if streak <= 0:
@@ -364,8 +381,12 @@ class CrashBudget:
         )
 
 
-def crash_loop_alert(decision: CrashDecision) -> Any:
-    """Owner alert for a rapid-crash streak (constant template + numbers only)."""
+def crash_loop_alert(decision: CrashDecision, *, channel: str, label: str) -> Any:
+    """Owner alert for a rapid-crash streak (constant template + numbers only).
+
+    ``channel`` picks the code (``crash_loop_alert_codes``), ``label`` names
+    the frontend in the text (``Matrix``, ``hande``).
+    """
 
     from telegram_bot.utils.health_alerts import FAILURE_OTHER, Alert, format_failure_cause
 
@@ -376,24 +397,26 @@ def crash_loop_alert(decision: CrashDecision) -> Any:
     delayed = f"Restarts are now delayed {int(decision.delay_seconds)}s."
     if decision.stage > 0:
         message = (
-            f"Matrix frontend is still crash-looping: {decision.streak} rapid unclean "
+            f"{label} frontend is still crash-looping: {decision.streak} rapid unclean "
             f"exits over {int(max(0.0, decision.elapsed_seconds))}s since the streak "
             f"began (reminder {decision.stage}){last_exit}. {delayed}{cause}"
         )
     else:
         message = (
-            f"Matrix frontend exited uncleanly {decision.streak} times in a row, each "
+            f"{label} frontend exited uncleanly {decision.streak} times in a row, each "
             f"within {crash_policy.PROCESS_CRASH_WINDOW_SECONDS}s of starting{last_exit}. "
             f"{delayed}{cause}"
         )
-    return Alert(code=CRASH_LOOP_ALERT_CODE, message=message, stage=decision.stage)
+    code, _recovered = crash_loop_alert_codes(channel)
+    return Alert(code=code, message=message, stage=decision.stage)
 
 
-def crash_loop_recovered_alert(recovery: CrashRecovery) -> Any:
+def crash_loop_recovered_alert(recovery: CrashRecovery, *, channel: str, label: str) -> Any:
     """Owner notice that an alerted rapid-crash streak ended (constant template + numbers only).
 
     Its own code — hence its own dedup key — so a spool consumer never folds
     it into the crash-loop alert, and it never suppresses a later streak's.
+    ``channel`` and ``label`` as for :func:`crash_loop_alert`.
     """
 
     from telegram_bot.utils.health_alerts import Alert
@@ -401,11 +424,12 @@ def crash_loop_recovered_alert(recovery: CrashRecovery) -> Any:
     over = f" over {int(max(0.0, recovery.outage_seconds))}s" if recovery.outage_seconds is not None else ""
     last_exit = f" (last exit: {recovery.last_error})" if recovery.last_error else ""
     message = (
-        f"Matrix frontend recovered from its crash loop: a run stayed up past the "
+        f"{label} frontend recovered from its crash loop: a run stayed up past the "
         f"{crash_policy.PROCESS_CRASH_WINDOW_SECONDS}s rapid window after "
         f"{recovery.streak} rapid unclean exits{over}{last_exit}."
     )
-    return Alert(code=CRASH_LOOP_RECOVERED_ALERT_CODE, message=message)
+    _code, recovered = crash_loop_alert_codes(channel)
+    return Alert(code=recovered, message=message)
 
 
 # -- task ledger ------------------------------------------------------------------
@@ -515,16 +539,18 @@ def build_turn_stall_probe(
 
 
 def build_webhook_nudge_server(
-    data_dir: Path, *, environ: Optional[Mapping[str, str]] = None
+    data_dir: Path, *, environ: Optional[Mapping[str, str]] = None, label: str = "room"
 ) -> Any:
     """GitHub webhook nudge listener for this frontend's external waits (#1222).
 
     ``None`` unless ``CCC_WEBHOOK_NUDGE_ENABLED`` is on **and**
-    ``CCC_MATRIX_WEBHOOK_NUDGE_PORT`` names a port different from the
+    ``CCC_ROOM_WEBHOOK_NUDGE_PORT`` (else the older
+    ``CCC_MATRIX_WEBHOOK_NUDGE_PORT``, #3138) names a port different from the
     Telegram listener's. The Telegram frontend keeps ``CCC_WEBHOOK_NUDGE_PORT``;
     the same secret, host and body cap apply. A verified delivery only pulls
     a matching wait's next poll forward — the monitor still reads GitHub
-    through its authenticated transport.
+    through its authenticated transport. ``label`` names the frontend in the
+    log lines (``Matrix``, ``hande``).
     """
 
     from telegram_bot.core.external_wait import ExternalWaitRegistry, default_registry_path
@@ -537,31 +563,34 @@ def build_webhook_nudge_server(
     env = dotenv_fallback.merged_environ() if environ is None else dict(environ)
     if (env.get("CCC_WEBHOOK_NUDGE_ENABLED") or "").strip().lower() not in {"1", "true", "yes", "on"}:
         return None
-    raw_port = (env.get(MATRIX_NUDGE_PORT_ENV) or "").strip()
+    port_env = switches.name_in_effect(switches.WEBHOOK_NUDGE_PORT, env)
+    raw_port = (env.get(port_env) or "").strip()
     if not raw_port:
         logger.info(
-            "Matrix webhook nudge not started: set %s to a port of its own "
+            "%s webhook nudge not started: set %s to a port of its own "
             "(the Telegram listener keeps CCC_WEBHOOK_NUDGE_PORT)",
-            MATRIX_NUDGE_PORT_ENV,
+            label,
+            port_env,
         )
         return None
     try:
         port = int(raw_port)
     except ValueError:
-        logger.error("Matrix webhook nudge not started: %s is not a port number", MATRIX_NUDGE_PORT_ENV)
+        logger.error("%s webhook nudge not started: %s is not a port number", label, port_env)
         return None
     try:
         telegram_port = int((env.get("CCC_WEBHOOK_NUDGE_PORT") or "").strip() or DEFAULT_PORT)
     except ValueError:
         telegram_port = DEFAULT_PORT  # the Telegram listener falls back the same way
     if not 0 < port < 65536:
-        logger.error("Matrix webhook nudge not started: %s is out of range", MATRIX_NUDGE_PORT_ENV)
+        logger.error("%s webhook nudge not started: %s is out of range", label, port_env)
         return None
     if port == telegram_port:
         logger.error(
-            "Matrix webhook nudge not started: %s equals the Telegram listener port %d "
+            "%s webhook nudge not started: %s equals the Telegram listener port %d "
             "(the two frontends would race for the socket)",
-            MATRIX_NUDGE_PORT_ENV,
+            label,
+            port_env,
             telegram_port,
         )
         return None
@@ -578,9 +607,11 @@ __all__ = [
     "CrashDecision",
     "CrashRecovery",
     "MATRIX_NUDGE_PORT_ENV",
+    "ROOM_NUDGE_PORT_ENV",
     "build_turn_stall_probe",
     "build_webhook_nudge_server",
     "crash_loop_alert",
+    "crash_loop_alert_codes",
     "crash_loop_recovered_alert",
     "reconcile_task_ledger",
 ]

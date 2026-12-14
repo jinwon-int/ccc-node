@@ -59,7 +59,11 @@ class HandeBot(HandeWaitStatusMixin, RoomFrontendBot):
     of the Matrix message that is edited, moved and redacted.
     """
 
+    # #3138 PR 6: the banner, the lifecycle log lines and the crash-loop alerts
+    # (``hande_crash_loop`` / ``hande_crash_loop_recovered``) name 「한데」.
     channel_name = "hande"
+    channel_label = "hande"
+    banner_label = "한데"
     # Re-declared for mypy: RoomFrontendBot sets it in __init__, which mypy cannot
     # see through from a subclass method (has-type).
     _config: Mapping[str, Any] | None

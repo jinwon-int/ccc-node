@@ -27,6 +27,12 @@ hooks have neutral defaults here. This module and everything it imports never
 import ``core.matrix`` (pinned by a test and the architecture contract), so the
 「한데」 frontend runs without it.
 
+#3138 PR 6: what operators see names the frontend that runs the core — the
+startup banner, the start/stop and crash-budget log lines and the crash-loop
+alerts (``channel_name`` / ``channel_label`` / ``banner_label``) — the
+shared switches have ``CCC_ROOM_*`` names (:mod:`.switches`; the
+``CCC_MATRIX_*`` names still work), and the logger has this module's name.
+
 Transport contract shapes (``TurnSink``/``TurnRunner``/``TurnResult``) come
 from the channel-neutral ``telegram_bot.contracts.transport``.
 """
@@ -95,6 +101,7 @@ from telegram_bot.core.lifecycle_loops import (
     run_skill_candidate_collector,
 )
 from telegram_bot.core.frontend import lifecycle as frontend_lifecycle
+from telegram_bot.core.frontend import switches
 from telegram_bot.core.frontend.wait_status import RoomWaitStatusMixin
 from telegram_bot.core.matrix_ids import MatrixIdMap
 from telegram_bot.core.claude_audience_sidecar import record_claude_turn_audience
@@ -114,9 +121,7 @@ from telegram_bot.utils.orphan_reaper import (
     sweep_orphaned_claude_processes,
 )
 
-# Preserve the logger name from before this pure move: the bridge log format
-# prints %(name)s, so the bot core's log lines stay byte-identical.
-logger = logging.getLogger("telegram_bot.core.matrix.bot")
+logger = logging.getLogger(__name__)
 
 # serve()'s task-group legs: zero-argument coroutine factories (#1825).
 _LegFactory = Callable[[], Coroutine[Any, Any, Any]]
@@ -362,6 +367,14 @@ class _NoticeBotPort:
 
 class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatusMixin):
     """Room frontend bot core (Hande, Matrix): ``TurnRunner`` over ``ProjectChatHandler``."""
+
+    # How this frontend names itself to operators (#3138 PR 6); each frontend
+    # sets its own. ``channel_name`` makes the crash-loop alert codes
+    # (``<channel_name>_crash_loop``), ``channel_label`` starts the lifecycle
+    # log lines and alert texts, ``banner_label`` goes into the startup banner.
+    channel_name = "room"
+    channel_label = "room"
+    banner_label = "room"
 
     # True only while serve() owns the bound health reporter (#1820): per-turn
     # agent marks must never touch the default Telegram health.json in tests.
@@ -865,7 +878,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
 
         provider = str(getattr(self._settings, "agent_provider", "") or "")
         model, effort = self._configured_model_and_effort(provider)
-        parts = [f"🟢 {platform.node()} ccc-node Matrix 프론트엔드 기동"]
+        parts = [f"🟢 {platform.node()} ccc-node {self.banner_label} 프론트엔드 기동"]
         for value in (provider, model, effort, self._bridge_revision()):
             if value:
                 parts.append(value)
@@ -903,7 +916,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         return rev if out.returncode == 0 and rev else None
 
     def _post_startup_banner(self, config: Mapping[str, Any], transport: Any) -> None:
-        if not getattr(self._settings, "matrix_startup_banner", True):
+        if not switches.startup_banner_enabled(self._settings):
             return
         family = set(config.get("family_rooms") or ())
         direct_rooms = [room for room in (config.get("rooms") or ()) if room not in family]
@@ -980,7 +993,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
                         stable_watch.cancel()
                         await asyncio.gather(stable_watch, return_exceptions=True)
             except asyncio.CancelledError:
-                logger.info("Matrix frontend stopped")
+                logger.info("%s frontend stopped", self.channel_label)
             except BaseException as error:
                 if budget is not None:
                     budget.record_error(error)
@@ -995,7 +1008,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         try:
             return frontend_lifecycle.CrashBudget(self._data_dir() / frontend_lifecycle.CRASH_BUDGET_FILENAME)
         except Exception as error:
-            logger.warning("Matrix crash budget unavailable: %s", type(error).__name__)
+            logger.warning("%s crash budget unavailable: %s", self.channel_label, type(error).__name__)
             return None
 
     async def _crash_backoff(self, decision: "frontend_lifecycle.CrashDecision | None") -> None:
@@ -1014,16 +1027,23 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         if decision is None:
             return
         if decision.recovered is not None:
-            self._spool_crash_alert(frontend_lifecycle.crash_loop_recovered_alert(decision.recovered))
+            self._spool_crash_alert(
+                frontend_lifecycle.crash_loop_recovered_alert(
+                    decision.recovered, channel=self.channel_name, label=self.channel_label
+                )
+            )
         if decision.streak:
             logger.warning(
-                "Matrix frontend: %d rapid unclean exit(s) in a row (last: %s); delaying start %ds",
+                "%s frontend: %d rapid unclean exit(s) in a row (last: %s); delaying start %ds",
+                self.channel_label,
                 decision.streak,
                 decision.last_error or "unknown",
                 int(decision.delay_seconds),
             )
         if decision.alert:
-            self._spool_crash_alert(frontend_lifecycle.crash_loop_alert(decision))
+            self._spool_crash_alert(
+                frontend_lifecycle.crash_loop_alert(decision, channel=self.channel_name, label=self.channel_label)
+            )
         if decision.delay_seconds > 0:
             await asyncio.sleep(decision.delay_seconds)
 
@@ -1039,9 +1059,13 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         try:
             recovery = budget.mark_stable()
             if recovery is not None:
-                self._spool_crash_alert(frontend_lifecycle.crash_loop_recovered_alert(recovery))
+                self._spool_crash_alert(
+                    frontend_lifecycle.crash_loop_recovered_alert(
+                        recovery, channel=self.channel_name, label=self.channel_label
+                    )
+                )
         except Exception as error:  # accounting must never take the frontend down
-            logger.warning("Matrix crash-loop recovery check failed: %s", type(error).__name__)
+            logger.warning("%s crash-loop recovery check failed: %s", self.channel_label, type(error).__name__)
 
     def _spool_crash_alert(self, alert: Any) -> None:
         """Log a crash-budget alert and queue it on the push spool when push is on."""
@@ -1581,9 +1605,9 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
 
     @staticmethod
     def _orphan_reaper_enabled() -> bool:
-        """``CCC_MATRIX_ORPHAN_REAPER`` (default on) — a per-unit kill switch."""
+        """``CCC_ROOM_ORPHAN_REAPER`` / ``CCC_MATRIX_ORPHAN_REAPER`` (default on) — a per-unit kill switch."""
 
-        return ExternalWaitMonitor.env_flag("CCC_MATRIX_ORPHAN_REAPER", default=True)
+        return ExternalWaitMonitor.env_flag(switches.name_in_effect(switches.ORPHAN_REAPER), default=True)
 
     async def _startup_lifecycle_sweeps(self) -> None:
         """One-shot startup cleanups of what a previous process left behind.
@@ -1634,9 +1658,9 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         """External-wait nudge listener on this frontend's own port; ``None`` when off."""
 
         try:
-            return frontend_lifecycle.build_webhook_nudge_server(self._data_dir())
+            return frontend_lifecycle.build_webhook_nudge_server(self._data_dir(), label=self.channel_label)
         except Exception as error:
-            logger.warning("Matrix webhook nudge not started: %s", type(error).__name__)
+            logger.warning("%s webhook nudge not started: %s", self.channel_label, type(error).__name__)
             return None
 
     def _notification_bot(self) -> _NotificationRoute:
@@ -1653,10 +1677,11 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
     def _progress_callbacks(self, sink: TurnSink, room_id: str) -> dict[str, Any]:
         """Status, interim and (opt-in) live-preview callbacks for one ``process_message``.
 
-        With ``CCC_MATRIX_STREAMING`` on (#1796, default off like Telegram's
-        ``CCC_TELEGRAM_STREAMING``), the answer grows in the turn's progress
-        bubble; heartbeat texts are held back while the preview shows, and
-        completed intermediate messages go out through the same interim path.
+        With ``CCC_ROOM_STREAMING`` on (formerly ``CCC_MATRIX_STREAMING``, still
+        read; #1796, default off like Telegram's ``CCC_TELEGRAM_STREAMING``),
+        the answer grows in the turn's progress bubble; heartbeat texts are
+        held back while the preview shows, and completed intermediate messages
+        go out through the same interim path.
         """
 
         interim = self._make_interim_callback(sink)
@@ -1664,15 +1689,14 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         # bubble, and every repost (redact + new message) notifies the family.
         family = self._family_room_ids()
         direct = bool(room_id) and "*" not in family and room_id not in family
-        if not direct or not ExternalWaitMonitor.env_flag("CCC_MATRIX_STREAMING", default=False):
+        streaming = ExternalWaitMonitor.env_flag(switches.name_in_effect(switches.STREAMING), default=False)
+        if not direct or not streaming:
             return {"status_callback": self._make_status_callback(sink), "interim_message_callback": interim}
         from telegram_bot.core.frontend.streaming import MatrixAnswerPreview, interval_from
 
-        preview = MatrixAnswerPreview(
-            sink,
-            interim,
-            interval_s=interval_from(os.environ.get("CCC_MATRIX_DRAFT_EDIT_INTERVAL_S", "")),
-        )
+        # The edit interval is read from the process environment only, as before.
+        interval_name = switches.name_in_effect(switches.DRAFT_EDIT_INTERVAL_S, os.environ)
+        preview = MatrixAnswerPreview(sink, interim, interval_s=interval_from(os.environ.get(interval_name, "")))
         return {
             "status_callback": self._make_status_callback(sink, preview=preview),
             "interim_message_callback": interim,

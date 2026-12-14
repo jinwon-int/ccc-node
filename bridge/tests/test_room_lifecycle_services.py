@@ -73,6 +73,13 @@ class Clock:
         return self.now
 
 
+# The Matrix frontend's alert naming (#3138 PR 6): the pure alert builders take
+# the channel and label from the caller; the codes below stay Matrix's.
+MATRIX = {"channel": "matrix", "label": "Matrix"}
+# What FakeRoomBot (the neutral core's defaults) spools.
+ROOM_ALERT_CODE, ROOM_RECOVERED_ALERT_CODE = ml.crash_loop_alert_codes(FakeRoomBot.channel_name)
+
+
 # --- rapid-crash budget -----------------------------------------------------------
 
 
@@ -189,7 +196,7 @@ def test_a_lasting_crash_loop_is_reannounced_in_stages(tmp_path: Path) -> None:
         streak=700, delay_seconds=30, alert=True, last_error="ExceptionGroup",
         stage=3, elapsed_seconds=25200.0, last_cause=("dns", "ClientConnectorDNSError"),
     )
-    alert = ml.crash_loop_alert(reminder)
+    alert = ml.crash_loop_alert(reminder, **MATRIX)
     assert alert.stage == 3 and alert.dedup_key().endswith(":stage3")
     assert "still crash-looping: 700 rapid unclean exits over 25200s" in alert.message
     assert "(reminder 3)" in alert.message
@@ -223,17 +230,19 @@ def test_a_corrupt_record_is_treated_as_a_first_start(tmp_path: Path) -> None:
 
 
 def test_crash_loop_alert_is_numbers_and_class_names_only() -> None:
-    alert = ml.crash_loop_alert(ml.CrashDecision(streak=5, delay_seconds=30, alert=True, last_error="SafetyStop"))
+    alert = ml.crash_loop_alert(ml.CrashDecision(streak=5, delay_seconds=30, alert=True, last_error="SafetyStop"), **MATRIX)
     assert alert.code == ml.CRASH_LOOP_ALERT_CODE
     assert "5 times" in alert.message and "SafetyStop" in alert.message and "30s" in alert.message
     assert "Cause:" not in alert.message, "no classification recorded, none shown"
     assert alert.dedup_key() == f"health-alert:{ml.CRASH_LOOP_ALERT_CODE}"
     other = ml.crash_loop_alert(
-        ml.CrashDecision(streak=5, delay_seconds=30, alert=True, last_error="SafetyStop", last_cause=("other", "SafetyStop"))
+        ml.CrashDecision(streak=5, delay_seconds=30, alert=True, last_error="SafetyStop", last_cause=("other", "SafetyStop")),
+        **MATRIX,
     )
     assert "Cause:" not in other.message, "'other' repeats the class name"
     dns = ml.crash_loop_alert(
-        ml.CrashDecision(streak=5, delay_seconds=30, alert=True, last_error="ExceptionGroup", last_cause=("dns", "ClientConnectorDNSError"))
+        ml.CrashDecision(streak=5, delay_seconds=30, alert=True, last_error="ExceptionGroup", last_cause=("dns", "ClientConnectorDNSError")),
+        **MATRIX,
     )
     assert "Cause: dns (ClientConnectorDNSError)." in dns.message
 
@@ -255,7 +264,7 @@ async def test_crash_backoff_sleeps_and_spools_one_alert(
     assert slept == [30.0]
     records = [json.loads(p.read_text(encoding="utf-8")) for p in spool.glob("*.json")]
     assert len(records) == 1
-    assert records[0]["dedup"] == f"health-alert:{ml.CRASH_LOOP_ALERT_CODE}"
+    assert records[0]["dedup"] == f"health-alert:{ROOM_ALERT_CODE}"
 
 
 @pytest.mark.anyio
@@ -433,7 +442,7 @@ def test_a_record_without_a_streak_start_reports_no_duration(tmp_path: Path) -> 
     )
     decision = _budget(tmp_path, Clock(5_000.0)).begin()
     assert decision.recovered == ml.CrashRecovery(streak=4, outage_seconds=None, last_error=None)
-    alert = ml.crash_loop_recovered_alert(decision.recovered)
+    alert = ml.crash_loop_recovered_alert(decision.recovered, **MATRIX)
     assert " over " not in alert.message and "last exit" not in alert.message
 
 
@@ -444,12 +453,12 @@ def test_crash_loop_recovered_alert_is_numbers_and_class_names_only(tmp_path: Pa
     clock.now += 600
     recovery = budget.mark_stable()
     assert recovery is not None
-    alert = ml.crash_loop_recovered_alert(recovery)
+    alert = ml.crash_loop_recovered_alert(recovery, **MATRIX)
     assert alert.code == ml.CRASH_LOOP_RECOVERED_ALERT_CODE == "matrix_crash_loop_recovered"
     assert alert.stage == 0
     assert alert.dedup_key() == f"health-alert:{ml.CRASH_LOOP_RECOVERED_ALERT_CODE}"
     assert alert.dedup_key() != ml.crash_loop_alert(
-        ml.CrashDecision(streak=3, delay_seconds=10, alert=True, last_error=None)
+        ml.CrashDecision(streak=3, delay_seconds=10, alert=True, last_error=None), **MATRIX
     ).dedup_key(), "a recovery never collapses into (or suppresses) a crash-loop alert"
     assert "3 rapid unclean exits" in alert.message and "RuntimeError" in alert.message
     assert f"over {int(recovery.outage_seconds or 0)}s" in alert.message
@@ -469,7 +478,7 @@ async def test_crash_backoff_spools_a_recovery_the_previous_run_earned(
         ml.CrashDecision(streak=0, delay_seconds=0.0, alert=False, last_error=None, recovered=recovery)
     )
     records = [json.loads(p.read_text(encoding="utf-8")) for p in spool.glob("*.json")]
-    assert [r["dedup"] for r in records] == [f"health-alert:{ml.CRASH_LOOP_RECOVERED_ALERT_CODE}"]
+    assert [r["dedup"] for r in records] == [f"health-alert:{ROOM_RECOVERED_ALERT_CODE}"]
     assert "5 rapid unclean exits over 120s (last exit: RuntimeError)" in records[0]["text"]
 
 
@@ -500,7 +509,7 @@ async def test_stable_watch_spools_the_recovery_once_and_only_with_push(
     await bot._crash_stable_watch(budget)
     assert slept == [60.0] * 3, "sleeps for the budget's own rapid window"
     records = [json.loads(p.read_text(encoding="utf-8")) for p in spool.glob("*.json")]
-    assert [r["dedup"] for r in records] == [f"health-alert:{ml.CRASH_LOOP_RECOVERED_ALERT_CODE}"]
+    assert [r["dedup"] for r in records] == [f"health-alert:{ROOM_RECOVERED_ALERT_CODE}"]
 
 
 def _fast_budget(data: Path, **kwargs: Any) -> ml.CrashBudget:
@@ -563,7 +572,7 @@ def test_run_cancels_the_stable_watch_when_serving_ends_early(
     record = json.loads((data / ml.CRASH_BUDGET_FILENAME).read_text(encoding="utf-8"))
     assert record["running"] is True and record["unrecovered"]["streak"] == 2
     assert not list(spool.glob("*.json")) or all(
-        json.loads(p.read_text(encoding="utf-8"))["dedup"] != f"health-alert:{ml.CRASH_LOOP_RECOVERED_ALERT_CODE}"
+        json.loads(p.read_text(encoding="utf-8"))["dedup"] != f"health-alert:{ROOM_RECOVERED_ALERT_CODE}"
         for p in spool.glob("*.json")
     )
 
@@ -850,7 +859,7 @@ async def test_orphan_reaper_is_off_under_tests_and_runs_when_enabled(
     await _serve_briefly(bot)
     assert sweeps == [], "conftest keeps the host-signalling reaper off"
 
-    monkeypatch.setenv("CCC_MATRIX_ORPHAN_REAPER", "1")
+    monkeypatch.setenv("CCC_ROOM_ORPHAN_REAPER", "1")
     bot, _chat = _bot(tmp_path)
     await _serve_briefly(bot)  # must still finish: the periodic leg is cancelled on stop
     assert sweeps == ["startup", "periodic"]
@@ -883,7 +892,7 @@ async def test_a_failing_startup_sweep_never_blocks_serving(
 
     # #3138 PR 3: the bot core looks it up in core.frontend.lifecycle (ml re-exports it).
     monkeypatch.setattr(frontend_lifecycle, "reconcile_task_ledger", boom)
-    monkeypatch.setenv("CCC_MATRIX_ORPHAN_REAPER", "1")
+    monkeypatch.setenv("CCC_ROOM_ORPHAN_REAPER", "1")
 
     def sweep() -> list[int]:
         raise PermissionError("proc")

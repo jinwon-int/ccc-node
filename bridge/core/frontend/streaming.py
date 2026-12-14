@@ -25,9 +25,10 @@ was posted, so the preview clears its own bubble. While the preview shows,
 
 #3138 PR 3: moved unchanged from ``core/matrix/streaming.py``. The preview only
 talks to the turn sink (``status``) and the interim callback, and the room bot
-core offers it to both room frontends (``CCC_MATRIX_STREAMING``), so it lives
-with that core; ``core.matrix.streaming`` re-exports every name. The logger name
-stays ``telegram_bot.core.matrix.streaming`` so log lines are unchanged.
+core offers it to both room frontends (``CCC_ROOM_STREAMING``, formerly
+``CCC_MATRIX_STREAMING``), so it lives with that core;
+``core.matrix.streaming`` re-exports every name. The logger has this module's
+name since #3138 PR 6.
 """
 
 from __future__ import annotations
@@ -37,9 +38,7 @@ import re
 import time
 from typing import Any, Awaitable, Callable
 
-# Preserve the logger name from before the move: the bridge log format prints
-# %(name)s, so these log lines stay byte-identical.
-logger = logging.getLogger("telegram_bot.core.matrix.streaming")
+logger = logging.getLogger(__name__)
 
 DEFAULT_INTERVAL_S = 2.0
 MIN_INTERVAL_S = 1.0

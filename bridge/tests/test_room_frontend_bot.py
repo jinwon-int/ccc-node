@@ -846,7 +846,8 @@ async def test_startup_banner_is_posted_to_direct_rooms_only(
     notices = holder["transport"].notices
     assert [room for room, _ in notices] == [DM_ROOM], "family rooms never get the banner"
     text = notices[0][1]
-    assert text.startswith("🟢 ") and "ccc-node Matrix 프론트엔드 기동" in text
+    # The frontend names itself (#3138 PR 6): Matrix / 한데; the neutral fake says "room".
+    assert text.startswith("🟢 ") and "ccc-node room 프론트엔드 기동" in text
     assert " · codex · gpt-6-astra · high · abc1234" in text
     # Missing codex config just drops the model/effort parts.
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "nowhere"))

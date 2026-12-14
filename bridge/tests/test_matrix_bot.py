@@ -183,6 +183,36 @@ async def test_initialize_flag_opens_the_store_once_and_does_not_serve(
     assert transport.notices == []
 
 
+# --- channel naming (#3138 PR 6) -------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_matrix_keeps_its_banner_and_crash_loop_codes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import json
+
+    from telegram_bot.core.frontend import lifecycle
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "nowhere"))
+    monkeypatch.setattr(MatrixBot, "_bridge_revision", staticmethod(lambda: "abc1234"))
+    spool = tmp_path / "spool"
+    bot, _chat, _manager = _bot(tmp_path, push_enabled=True, push_spool_dir=spool)
+    assert bot.startup_banner().endswith(" ccc-node Matrix 프론트엔드 기동 · codex · abc1234")
+    recovered = lifecycle.CrashRecovery(streak=5, outage_seconds=120.0, last_error="RuntimeError")
+    caplog.set_level("INFO")
+    await bot._crash_backoff(
+        lifecycle.CrashDecision(streak=5, delay_seconds=0.0, alert=True, last_error=None, recovered=recovered)
+    )
+    records = [json.loads(p.read_text(encoding="utf-8")) for p in spool.glob("*.json")]
+    assert sorted(r["dedup"] for r in records) == [
+        f"health-alert:{lifecycle.CRASH_LOOP_ALERT_CODE}",
+        f"health-alert:{lifecycle.CRASH_LOOP_RECOVERED_ALERT_CODE}",
+    ] == ["health-alert:matrix_crash_loop", "health-alert:matrix_crash_loop_recovered"]
+    assert all(r["text"].startswith("Matrix frontend ") for r in records)
+    assert "Matrix frontend: 5 rapid unclean exit(s) in a row" in caplog.text
+
+
 # --- media input (#1795) -----------------------------------------------------
 
 
