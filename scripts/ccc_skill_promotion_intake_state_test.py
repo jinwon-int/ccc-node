@@ -414,5 +414,51 @@ class PromotedIntakeSweepTests(unittest.TestCase):
         self.assertEqual(len(closed), 2)
 
 
+
+class ClosureReconcileTests(SweepTests):
+    """#3155: lineages that left the approve path get one terminal record."""
+
+    def offline_skip(self, pr: str, days_ago: int) -> dict:
+        return {"kind": "a2a-revise-comment", "marker": "revise-verdict:revise_author_offline",
+                "pr": pr, "head_sha": "a" * 40, "ts": iso(days_ago=days_ago)}
+
+    def test_closed_lineage_gets_a_terminal_row(self) -> None:
+        rows = [self.offline_skip("77", 100), self.offline_skip("40", 110)]
+        out, written = self.sweep(rows, states={"77": "CLOSED", "40": "MERGED"})
+        self.assertEqual([(r["pr"], r["state"]) for r in written], [("40", "MERGED"), ("77", "CLOSED")])
+        self.assertTrue(all(r["kind"] == "a2a-intake-state" and r["reconciled"] is True for r in written))
+        self.assertTrue(all("approved_at" not in r for r in written))
+        self.assertEqual([r["outcome"] for r in out], ["intake-closure-recorded"] * 2)
+
+    def test_open_answer_writes_nothing(self) -> None:
+        out, written = self.sweep([self.offline_skip("77", 100)], states={"77": "OPEN"})
+        self.assertEqual((out, written), ([], []))
+
+    def test_already_ended_lineages_are_not_polled(self) -> None:
+        rows = [self.offline_skip(pr, 100) for pr in ("75", "78", "90")]
+        rows += [{"kind": "a2a-intake-superseded", "pr": "75", "ts": iso(days_ago=90)},
+                 {"kind": "a2a-intake-promoted", "pr": "78", "ts": iso(days_ago=90)},
+                 {"kind": "a2a-intake-state", "pr": "90", "state": "CLOSED", "ts": iso(days_ago=5)}]
+        polled: list[str] = []
+        out, written = self.sweep(rows, states={})
+        with patch.object(promotion, "_ledger_rows", return_value=rows), \
+             patch.object(promotion, "_append_ledger"), \
+             patch.object(promotion, "_pr_state", side_effect=lambda _c, pr: polled.append(pr) or "OPEN"):
+            promotion._sweep_intake_states(config(), dry_run=False)
+        self.assertEqual(polled, [])
+        self.assertEqual(written, [])
+
+    def test_open_state_row_and_deferred_revise_are_owed(self) -> None:
+        rows = [{"kind": "a2a-intake-state", "pr": "583", "state": "OPEN", "ts": iso(days_ago=60)},
+                {"kind": "a2a-revise-deferred", "pr": "253", "code": "revise_author_offline", "ts": iso(days_ago=70)}]
+        out, _written = self.sweep(rows, dry_run=True)
+        self.assertEqual([(r["outcome"], r["pr"]) for r in out],
+                         [("would-poll-closure", "253"), ("would-poll-closure", "583")])
+
+    def test_approve_lineages_keep_priority_in_the_window(self) -> None:
+        rows = approved("140", days_ago=10) + [self.offline_skip("77", 100)]
+        out, _written = self.sweep(rows, window=1, dry_run=True)
+        self.assertEqual([r["outcome"] for r in out], ["would-poll-intake-state"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=0)
