@@ -304,7 +304,6 @@ ccc_validate_self_update_roots "$CLAUDE_DIR" "$HERMES_ROOT" "$STATE_DIR" || exit
 mkdir -p "$STATE_DIR" 2>/dev/null
 INSTALL_SNAPSHOT_DIR=""
 CLAUDE_SNAPSHOT=""
-HERMES_SNAPSHOT=""
 CODEX_SNAPSHOT=""
 KEEP_INSTALL_SNAPSHOT=0
 
@@ -1034,7 +1033,6 @@ snapshot_installed_artifacts() {
   INSTALL_SNAPSHOT_DIR="$(mktemp -d "$STATE_DIR/self-update-install-rollback.XXXXXX")" || return 1
   chmod 700 "$INSTALL_SNAPSHOT_DIR" || return 1
   CLAUDE_SNAPSHOT="$INSTALL_SNAPSHOT_DIR/claude.tar.gz"
-  HERMES_SNAPSHOT="$INSTALL_SNAPSHOT_DIR/hermes.tar.gz"
   CODEX_SNAPSHOT="$INSTALL_SNAPSHOT_DIR/codex.tar.gz"
   for item in "${CCC_MANAGED_PATHS[@]}"; do
     { [ -e "$CLAUDE_DIR/$item" ] || [ -L "$CLAUDE_DIR/$item" ]; } && existing+=("$item")
@@ -1044,14 +1042,8 @@ snapshot_installed_artifacts() {
   else
     (umask 077; tar -czf "$CLAUDE_SNAPSHOT" --files-from /dev/null) || return 1
   fi
-  if [ -e "$HERMES_ROOT/honcho.json" ] || [ -L "$HERMES_ROOT/honcho.json" ]; then
-    (umask 077; tar -czf "$HERMES_SNAPSHOT" -C "$HERMES_ROOT" honcho.json) || return 1
-  else
-    (umask 077; tar -czf "$HERMES_SNAPSHOT" --files-from /dev/null) || return 1
-  fi
-  chmod 600 "$CLAUDE_SNAPSHOT" "$HERMES_SNAPSHOT" || return 1
+  chmod 600 "$CLAUDE_SNAPSHOT" || return 1
   tar -tzf "$CLAUDE_SNAPSHOT" >/dev/null || return 1
-  tar -tzf "$HERMES_SNAPSHOT" >/dev/null || return 1
   # The Codex GitHub policy state lives outside $CLAUDE_DIR and setup.sh
   # replaces config.toml with no backup of its own (#1131); capture it so a
   # rollback does not strand the new policy while claiming a full restore.
@@ -1061,15 +1053,14 @@ snapshot_installed_artifacts() {
   # output-styles trees archived above. Restoring the trees without them made
   # the next run keep the old skills as "node-modified" (#2742).
   ccc_snapshot_install_manifests "$CLAUDE_DIR" "$INSTALL_SNAPSHOT_DIR" || return 1
-  python3 - "$CLAUDE_SNAPSHOT" "$HERMES_SNAPSHOT" "$CODEX_SNAPSHOT" "${CCC_MANAGED_PATHS[*]}" <<'PY' || return 1
+  python3 - "$CLAUDE_SNAPSHOT" "$CODEX_SNAPSHOT" "${CCC_MANAGED_PATHS[*]}" <<'PY' || return 1
 import pathlib
 import sys
 import tarfile
 
-claude_archive, hermes_archive, codex_archive, allowed_text = sys.argv[1:]
+claude_archive, codex_archive, allowed_text = sys.argv[1:]
 for archive, allowed in (
     (claude_archive, set(allowed_text.split())),
-    (hermes_archive, {"honcho.json"}),
     (codex_archive, {"config.toml"}),
 ):
     with tarfile.open(archive, "r:gz") as tf:
@@ -1089,8 +1080,6 @@ restore_installed_artifacts() {
   done
   mkdir -p "$CLAUDE_DIR" "$HERMES_ROOT" || failed=1
   tar -xzf "$CLAUDE_SNAPSHOT" -C "$CLAUDE_DIR" || failed=1
-  rm -f -- "$HERMES_ROOT/honcho.json" || failed=1
-  tar -xzf "$HERMES_SNAPSHOT" -C "$HERMES_ROOT" || failed=1
   ccc_restore_codex_policy_state "$CODEX_DIR" "$INSTALL_SNAPSHOT_DIR" || failed=1
   ccc_restore_install_manifests "$CLAUDE_DIR" "$INSTALL_SNAPSHOT_DIR" || failed=1
   [ "$failed" = 0 ]
@@ -2392,8 +2381,8 @@ if ! (cd "$REPO" && bash setup.sh >>"$LOG" 2>&1); then
   restore_installed_artifacts || ARTIFACT_ROLLBACK_OK=false
   if [ "$REPO_ROLLBACK_OK" = true ] && [ "$ARTIFACT_ROLLBACK_OK" = true ]; then
     audit "setup-failed-rolled-back" "$OLD_SHA" "$NEW_SHA" "$CHANGED" false '[]'
-    notify "self-update 실패: setup.sh 오류 — repo와 설치본(Claude 하네스·honcho.json·Codex GitHub 정책 설정)을 ${OLD_SHA:0:7} 상태로 롤백했습니다. 로그: ~/.claude/state/self-update.log" "fail-$NEW_SHA"
-    say "self-update: setup.sh failed; rolled back repo and installed artifacts (Claude harness, honcho.json, Codex GitHub policy config) to ${OLD_SHA:0:7}" >&2
+    notify "self-update 실패: setup.sh 오류 — repo와 설치본(Claude 하네스·Codex GitHub 정책 설정)을 ${OLD_SHA:0:7} 상태로 롤백했습니다. 로그: ~/.claude/state/self-update.log" "fail-$NEW_SHA"
+    say "self-update: setup.sh failed; rolled back repo and installed artifacts (Claude harness, Codex GitHub policy config) to ${OLD_SHA:0:7}" >&2
     exit 6
   fi
   audit "setup-failed-rollback-degraded" "$OLD_SHA" "$NEW_SHA" "$CHANGED" false '[]'
@@ -2411,7 +2400,7 @@ if ! bridge_restart_preflight; then
   restore_installed_artifacts || ARTIFACT_ROLLBACK_OK=false
   if [ "$REPO_ROLLBACK_OK" = true ] && [ "$ARTIFACT_ROLLBACK_OK" = true ]; then
     audit "bridge-config-preflight-failed-rolled-back" "$OLD_SHA" "$NEW_SHA" "$CHANGED" false '[]'
-    notify "self-update 실패: bridge runtime config preflight 오류${BRIDGE_SETTINGS_DETAIL:+(브리지가 시작을 거부할 설정 — $BRIDGE_SETTINGS_DETAIL)} — repo와 설치본(Claude 하네스·honcho.json·Codex GitHub 정책 설정)을 ${OLD_SHA:0:7} 상태로 롤백했습니다. 로그: ~/.claude/state/self-update.log" "bridge-config-fail-$NEW_SHA"
+    notify "self-update 실패: bridge runtime config preflight 오류${BRIDGE_SETTINGS_DETAIL:+(브리지가 시작을 거부할 설정 — $BRIDGE_SETTINGS_DETAIL)} — repo와 설치본(Claude 하네스·Codex GitHub 정책 설정)을 ${OLD_SHA:0:7} 상태로 롤백했습니다. 로그: ~/.claude/state/self-update.log" "bridge-config-fail-$NEW_SHA"
     say "self-update: bridge runtime config preflight failed; rolled back before service restart" >&2
     exit 6
   fi

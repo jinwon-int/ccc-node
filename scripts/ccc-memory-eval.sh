@@ -34,7 +34,6 @@ if [ "${1:-}" = "--scenario" ] || [ "${CCC_MEMORY_EVAL_MODE:-}" = "scenario" ]; 
   printf 'ccc-node SessionStart must stay no-network and fail-open. Durable operating policy uses PR-first evidence and human-gated Wiki triage. historical editor Vim was used before the current editor changed.\n' > "$MEMORY_DIR/MEMORY.md"
   printf 'Seo Jin On prefers Korean practical evidence-based reports with risks and next steps.\n' > "$MEMORY_DIR/USER.md"
   printf 'Family Wiki cache: ccc-node memory roadmap includes scenario eval and explainable retrieval.\n' > "$CACHE/wiki.txt"
-  printf 'Honcho cache: current task concerns local-first memory hardening and benchmark adapter experiments.\n' > "$CACHE/honcho.txt"
   cat > "$FACTS" <<'JSONL'
 {"id":"new-editor","kind":"preference","text":"Current editor preference for ccc-node memory fixtures is Helix.","entities":["ccc-node","Helix"],"tags":["temporal","preference"],"observed_at":"2026-06-27T00:00:00Z","valid_from":"2026-06-27T00:00:00Z","valid_until":null,"confidence":0.95,"durability":"durable","privacy":"private","review":"auto-local","source":{"type":"scenario-fixture","path":"memory-facts.jsonl"}}
 {"id":"old-editor","kind":"preference","text":"Historical editor preference for ccc-node memory fixtures was Vim before Helix.","entities":["ccc-node","Vim"],"tags":["historical","preference"],"observed_at":"2026-01-01T00:00:00Z","valid_from":"2026-01-01T00:00:00Z","valid_until":"2026-06-27T00:00:00Z","confidence":0.8,"durability":"durable","privacy":"private","review":"auto-local","source":{"type":"scenario-fixture","path":"memory-facts.jsonl"}}
@@ -153,8 +152,6 @@ ccc-node SessionStart must stay no-network and fail-open.
 ' > "$MEMORY_DIR/USER.md"
   printf 'Family Wiki candidate: ccc-node memory cache TTL, stale warning, and human-gated Wiki candidate triage.
 ' > "$CACHE/wiki.txt"
-  printf 'Honcho summary: retain Honcho as relational memory; use conservative cadence and task supplement.
-' > "$CACHE/honcho.txt"
   printf 'golden-node
 ' > "$STATE_DIR/node.txt"
   CCC_STATE_DIR="$STATE_DIR" CCC_MEMORY_CACHE_DIR="$CACHE" CCC_MEMORY_DIR="$MEMORY_DIR" CCC_MEMORY_INDEX_DB="$STATE_DIR/memory-index.sqlite" "$INDEX_TOOL" rebuild >/dev/null
@@ -166,7 +163,6 @@ cases = [
   {"id":"startup-boundary", "query":"SessionStart no-network fail-open", "expected":["MEMORY.md"]},
   {"id":"korean-report", "query":"Korean practical evidence reports", "expected":["USER.md"]},
   {"id":"cache-stale", "query":"memory cache TTL stale warning", "expected":["wiki.txt"]},
-  {"id":"honcho-relational", "query":"Honcho relational task supplement", "expected":["honcho.txt"]},
 ]
 ks=[1,3,5]
 start=time.time()
@@ -251,7 +247,6 @@ mkdir -p "$CACHE" "$MEMORY_DIR" "$STATE_DIR"
 printf 'User prefers concise evidence-based reports.\n' > "$MEMORY_DIR/USER.md"
 printf 'Live-check mutable node facts.\n' > "$MEMORY_DIR/MEMORY.md"
 printf 'Family Wiki candidate: ccc-node memory cache TTL and Honcho hybrid profile.\n' > "$CACHE/wiki.txt"
-printf 'Honcho summary: user prefers Korean practical reports and PR-first workflows.\n' > "$CACHE/honcho.txt"
 printf 'eval-node\n' > "$STATE_DIR/node.txt"
 printf '%s\n' "$QUERY" > "$STATE_DIR/current-task.txt"
 

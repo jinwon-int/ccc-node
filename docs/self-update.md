@@ -50,11 +50,8 @@ rather than composing the steps ad hoc.
    and the three install manifests that describe them
    (`state/repo-{skills,commands,output-styles}.manifest`, #2742 — without
    them a rollback restored the old skills but kept the new release's
-   manifest, and the next run kept the old skills as "node-modified")
-   (plus the legacy Hermes `honcho.json` where one still exists — Honcho is
-   retired, #1436; the file is only carried through the rollback snapshot
-   until its owner-approved disposal, TM-2029 phase 5), then let `./setup.sh`
-   redeploy the harness; a setup failure verifies rollback of both the
+   manifest, and the next run kept the old skills as "node-modified"), then
+   let `./setup.sh` redeploy the harness; a setup failure verifies rollback of both the
    repository SHA and installed artifacts before reporting success
 5. if any `~/.claude/state/install-*.json` record's generation stamp drifted
    against the current checkout: snapshot crontab, replay the recorded argv
@@ -613,7 +610,7 @@ case; see "Commit provenance gate" below. Kept distinct from 14 so a held
 update is never read as an activation problem.
 On exit 9, the validated private recovery snapshot is retained under
 `~/.claude/state/self-update-install-rollback.*/` (`0700` directory containing
-`0600` Claude and Hermes archives and a `manifests/` directory with the
+`0600` Claude and Codex policy archives and a `manifests/` directory with the
 install manifests, #2742) for local operator
 recovery only; do not share it because it may contain settings and memory
 files. Exit 10 likewise reports and retains the path rather than recording a
@@ -621,7 +618,7 @@ false success. Normal success and successful rollback remove it automatically.
 
 `setup.sh` independently exits `70` when its own local artifact rollback is
 degraded and prints the retained private transaction directory. The outer
-self-update layer must still verify its own repository + Claude + Hermes
+self-update layer must still verify its own repository + Claude + Codex policy
 rollback rather than treating that exit as a complete restore.
 
 ### Tip signature verification (#1591)

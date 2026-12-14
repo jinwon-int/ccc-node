@@ -55,6 +55,14 @@ if [ -r "$LIB" ]; then
   printf x > "$TMP/hard-target"; ln "$TMP/hard-target" "$claude/settings.json"
   ok "managed artifact hardlink is rejected" \
     '! ccc_validate_managed_artifacts "self-update:" "$claude" "$hermes" "${CCC_MANAGED_PATHS[@]}" >/dev/null 2>&1'
+  # Nothing under the Hermes root is managed since the honcho.json leg retired
+  # (#1436, #3137): a leftover legacy file, even a symlink, must not block
+  # setup or self-update.
+  rm -f "$claude/settings.json"
+  ln -s "$TMP/missing" "$hermes/honcho.json"
+  ok "legacy Hermes honcho.json no longer blocks the managed-artifact check (#3137)" \
+    'ccc_validate_managed_artifacts "self-update:" "$claude" "$hermes" "${CCC_MANAGED_PATHS[@]}" >/dev/null 2>&1'
+  rm -f "$hermes/honcho.json"
 
   # Install manifests roll back with the trees they describe (#2742). They live
   # under state/, which is not a managed path, so they have their own helper.

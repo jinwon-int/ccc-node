@@ -67,7 +67,7 @@ def embed_text(text):
 # distilled task-progress) describe ephemeral working state; once older than
 # this TTL they are dropped from the index so they stop polluting recall weeks
 # later. Durable facts (preferences/decisions) never decay. Only memory-facts
-# entries are affected — MEMORY.md/USER.md/wiki/honcho docs are always indexed.
+# entries are affected — MEMORY.md/USER.md/wiki docs are always indexed.
 # Set CCC_MEMORY_VOLATILE_TTL_DAYS=0 to disable decay entirely.
 try:
     VOLATILE_TTL_DAYS = float(os.environ.get("CCC_MEMORY_VOLATILE_TTL_DAYS", "14") or 14)
@@ -263,7 +263,9 @@ def docs():
         candidates.append(("memory", mem / name))
     if wiki_enabled:
         candidates.append(("cache", cache / "wiki.txt"))
-    candidates.append(("cache", cache / "honcho.txt"))
+    # cache/honcho.txt is no longer a source: Honcho was retired on 2026-09-01
+    # (#1436) and nothing writes that cache. A row an older index kept for it
+    # is pruned by the next update like any other source that disappeared.
 
     for row in structured_fact_docs(facts_file):
         candidates.append(row)

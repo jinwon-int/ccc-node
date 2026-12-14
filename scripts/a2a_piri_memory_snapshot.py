@@ -50,10 +50,6 @@ class _SharedSettings:
     def __init__(self, *, audience_root: Path, claude_settings_path: Path) -> None:
         self.bridge_memory_audience_root = str(audience_root)
         self.claude_settings_path = str(claude_settings_path)
-        self.honcho_memory_enabled = os.environ.get("CCC_HONCHO_MEMORY_ENABLED", "1") == "1"
-        self.honcho_config_path = Path(
-            os.environ.get("CCC_HONCHO_CFG", str(Path.home() / ".hermes" / "honcho.json"))
-        )
 
     def hook_policy_environment(self) -> dict[str, str]:
         return {}
