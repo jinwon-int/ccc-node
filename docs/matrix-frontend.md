@@ -676,8 +676,9 @@ claim a production Whisper request, macOS voice synthesis or room delivery.
 
 With `CCC_AGENT_PROVIDER=danso` and `CCC_DANSO_LONG_TASK_ENABLED=true` the
 Matrix frontend reuses the Telegram recovery discipline
-(`bot_danso_recovery.DansoRecoveryMixin`: one-shot claim, binding guard,
-evidence-first continue) through a few channel ports:
+(`danso_recovery_flow.DansoRecoveryFlowMixin`, the channel-neutral half of
+`bot_danso_recovery`: one-shot claim, binding guard, evidence-first continue)
+through a few channel ports:
 
 - `/task_pause` asks the exact active native task to pause at a settled
   boundary; `/task_resume` re-issues the explicit no-prompt resume for the

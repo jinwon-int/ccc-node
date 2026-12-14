@@ -573,13 +573,18 @@ def test_collector_loop_filters_provider_and_bounds_attempts_per_sweep(
             self.calls.append(job_id)
 
     worker = _Worker()
+    config = SimpleNamespace(
+        distill_extraction_poll_interval=0.001,
+        codex_skill_collector_max_jobs_per_sweep=2,
+    )
+    # #3138 PR 4: the shared journal sweep reads ``_settings``, which
+    # ``TelegramBot`` exposes as its ``_config`` (``BotLifecycleMixin._settings``);
+    # this duck-typed lifecycle carries the same object under both names.
     lifecycle = SimpleNamespace(
         _skill_candidate_collector_worker=worker,
         _distill_journal=_Journal(),
-        _config=SimpleNamespace(
-            distill_extraction_poll_interval=0.001,
-            codex_skill_collector_max_jobs_per_sweep=2,
-        ),
+        _config=config,
+        _settings=config,
     )
     # The loop scans through the mixin's shared journal sweep; bind the real
     # helper so this duck-typed lifecycle exercises the production path.

@@ -28,13 +28,11 @@ class _DistillCheckpointProgress:
     pending_discriminator: str | None = None
 
 
-
-def _memory_settings(frontend: Any) -> Any:
-    # Matrix's _config contains transport JSON, not bridge Settings.
-    return frontend._settings if hasattr(frontend, "_settings") else frontend._config
-
-
 class MemoryDistillMixin:
+    # The bridge ``Settings`` on every frontend (#3138 PR 4): the room bots keep
+    # them in ``_settings`` (their ``_config`` is the transport JSON) and
+    # ``TelegramBot`` exposes its ``_config`` under this name (``BotLifecycleMixin``).
+    _settings: Any
     _active_provider: Callable[[], str]
     _project_chat: ProjectChatPort
     _session_manager: SessionManagerPort
@@ -58,7 +56,7 @@ class MemoryDistillMixin:
         chat_id: int | None = None,
         discriminator: str | None = None,
     ) -> DistillJob | None:
-        if getattr(_memory_settings(self), "memory_distill_provider", "auto") == "off":
+        if getattr(self._settings, "memory_distill_provider", "auto") == "off":
             return None
         from telegram_bot.memory.distill_guard import global_distill_disabled
 
@@ -71,7 +69,7 @@ class MemoryDistillMixin:
             return None
         provider = str(session.get("provider", "claude")).strip().lower()
         if self._active_provider() == "danso" and (
-            provider != "danso" or getattr(_memory_settings(self), "bridge_memory_mode", "off") != "audience-scoped"
+            provider != "danso" or getattr(self._settings, "bridge_memory_mode", "off") != "audience-scoped"
         ):
             return None
         thread_id = session.get("session_id")
@@ -86,7 +84,7 @@ class MemoryDistillMixin:
             from telegram_bot.core.memory_audience import resolve_memory_audience
 
             audience = resolve_memory_audience(
-                _memory_settings(self),
+                self._settings,
                 user_id=user_id,
                 chat_id=chat_id,
                 route=getattr(self._project_chat, "_memory_route", "telegram"),
@@ -120,7 +118,7 @@ class MemoryDistillMixin:
                 "distill local sink unroutable: bridge_memory_mode=%r resolves no memory "
                 "audience, so resume.md and local memory facts will not be written "
                 "(wiki sink unaffected)",
-                getattr(_memory_settings(self), "bridge_memory_mode", None),
+                getattr(self._settings, "bridge_memory_mode", None),
             )
         enqueue_kwargs = {
             "provider": provider,
@@ -138,16 +136,16 @@ class MemoryDistillMixin:
 
     def _distill_checkpoint_gates(self) -> tuple[int, int, int]:
         generic = (
-            int(getattr(_memory_settings(self), "memory_distill_checkpoint_turns", 0) or 0),
-            int(getattr(_memory_settings(self), "memory_distill_checkpoint_bytes", 0) or 0),
-            int(getattr(_memory_settings(self), "memory_distill_checkpoint_age_seconds", 0) or 0),
+            int(getattr(self._settings, "memory_distill_checkpoint_turns", 0) or 0),
+            int(getattr(self._settings, "memory_distill_checkpoint_bytes", 0) or 0),
+            int(getattr(self._settings, "memory_distill_checkpoint_age_seconds", 0) or 0),
         )
         if any(generic):
             return generic
         return (
-            int(getattr(_memory_settings(self), "codex_distill_checkpoint_turns", 0) or 0),
-            int(getattr(_memory_settings(self), "codex_distill_checkpoint_bytes", 0) or 0),
-            int(getattr(_memory_settings(self), "codex_distill_checkpoint_age_seconds", 0) or 0),
+            int(getattr(self._settings, "codex_distill_checkpoint_turns", 0) or 0),
+            int(getattr(self._settings, "codex_distill_checkpoint_bytes", 0) or 0),
+            int(getattr(self._settings, "codex_distill_checkpoint_age_seconds", 0) or 0),
         )
 
     @staticmethod
@@ -386,7 +384,7 @@ class MemoryDistillMixin:
             prune = getattr(journal, "prune_terminal_jobs", None)
             retention = float(
                 getattr(
-                    _memory_settings(self),
+                    self._settings,
                     "distill_job_retention_seconds",
                     14 * 24 * 3600.0,
                 )
@@ -447,13 +445,13 @@ class MemoryDistillMixin:
 
         worker = self._distill_extraction_worker
         interval = float(
-            getattr(_memory_settings(self), "distill_extraction_poll_interval", 300.0) or 300.0
+            getattr(self._settings, "distill_extraction_poll_interval", 300.0) or 300.0
         )
         max_jobs_per_sweep = max(
             1,
             int(
                 getattr(
-                    _memory_settings(self),
+                    self._settings,
                     "memory_distill_max_jobs_per_sweep",
                     1,
                 )
@@ -504,7 +502,7 @@ class MemoryDistillMixin:
 
         worker = self._distill_snapshot_worker
         interval = float(
-            getattr(_memory_settings(self), "distill_extraction_poll_interval", 300.0) or 300.0
+            getattr(self._settings, "distill_extraction_poll_interval", 300.0) or 300.0
         )
         while not stop_event.is_set():
             try:
@@ -539,7 +537,7 @@ class MemoryDistillMixin:
 
         worker = self._distill_local_sink_worker
         interval = float(
-            getattr(_memory_settings(self), "distill_extraction_poll_interval", 300.0) or 300.0
+            getattr(self._settings, "distill_extraction_poll_interval", 300.0) or 300.0
         )
         eligible = {
             DistillLocalSinkStatus.PENDING,
@@ -584,7 +582,7 @@ class MemoryDistillMixin:
 
         worker = self._distill_wiki_sink_worker
         interval = float(
-            getattr(_memory_settings(self), "distill_extraction_poll_interval", 300.0) or 300.0
+            getattr(self._settings, "distill_extraction_poll_interval", 300.0) or 300.0
         )
         while not stop_event.is_set():
             try:

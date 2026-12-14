@@ -88,7 +88,7 @@ executable definition of conformant behavior.
   `telegram`-free half of that mechanically, because an accidental import here
   would re-couple every adapter to the Telegram runtime.
 
-## Why `bot_ports` stays Telegram-internal
+## Why `bot_ports` stays bot-internal
 
 `core/bot_ports.py` is also a file of nothing but `Protocol` declarations, so
 it looks like it belongs here. It does not, and the distinction is the point of
@@ -96,26 +96,28 @@ this package.
 
 `bot_ports` describes the collaborators `TelegramBot.__init__` injects into its
 own mixins — `settings`, `session_manager`, `project_chat`, `clock` — plus
-bound-method ports like `ReplySmartFn` that one mixin provides to another. Its
-signatures are derived from concrete Telegram bot internals, and it imports
-`telegram` directly (`Message`, `Update`) because those types appear in the
-signatures it describes. It exists to stop the *same* mixin family from
-re-declaring the same member with drifting shapes (#1484, #1509) — a cohesion
-problem inside one class.
+bound-method ports like `EnqueueUserTaskFn` that one mixin provides to another.
+Its signatures are derived from concrete bot internals. It exists to stop the
+*same* mixin family from re-declaring the same member with drifting shapes
+(#1484, #1509) — a cohesion problem inside one class. Since #3138 PR 4 the
+channel-neutral mixins the room frontends share with `TelegramBot` (the memory
+writeback in `core/memory_distill.py`, the Danso recovery flow in
+`core/danso_recovery_flow.py`) type their collaborators with it too, so it no
+longer imports `telegram`: the two ports whose signatures carry Telegram types
+(`ReplySmartFn`, `ProcessUserMessageTextFn`) live in `core/bot_telegram_ports.py`.
 
 That makes it the opposite kind of Protocol from the ones here:
 
 | | `contracts/agent_runtime.py` | `core/bot_ports.py` |
 | --- | --- | --- |
-| Describes | What a provider must implement | What `TelegramBot` injects into its own mixins |
-| Implementors | Out-of-tree-capable provider adapters | One concrete class family, in-tree |
-| Imports `telegram` | Never | Yes, by necessity |
-| Changing it | Breaks adapters; needs a conformance update | Refactor internal to the bot |
+| Describes | What a provider must implement | What the bots inject into their own mixins |
+| Implementors | Out-of-tree-capable provider adapters | The in-tree bot classes |
+| Imports `telegram` | Never | No (the Telegram-typed ports are in `core/bot_telegram_ports.py`) |
+| Changing it | Breaks adapters; needs a conformance update | Refactor internal to the bots |
 
-Hoisting `bot_ports` into `contracts` would drag a hard `telegram` dependency
-into the one package that must not have one, and would advertise the bot's
-internal wiring as a stable external surface it was never meant to be. It
-stays in `core` next to the mixins it serves.
+Hoisting `bot_ports` into `contracts` would advertise the bots' internal
+wiring as a stable external surface it was never meant to be. It stays in
+`core` next to the mixins it serves.
 
 ## `contracts/transport.py` — the channel-neutral turn transport seam (#2380 PR-1)
 

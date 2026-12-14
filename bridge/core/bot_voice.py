@@ -23,12 +23,11 @@ from telegram_bot.core import media
 from telegram_bot.core.bot_shared import build_reply_context_prefix
 from telegram_bot.core.bot_ports import (
     EnqueueUserTaskFn,
-    ProcessUserMessageTextFn,
-    ReplySmartFn,
     RuntimeDataConfigPort,
     StreamingConfigPort,
     VoiceMediaConfigPort,
 )
+from telegram_bot.core.bot_telegram_ports import ProcessUserMessageTextFn, ReplySmartFn
 from telegram_bot.utils.audio_processor import AudioProcessor
 from telegram_bot.utils.chat_logger import log_debug
 from telegram_bot.utils.transcription import (

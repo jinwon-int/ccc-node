@@ -64,10 +64,10 @@ from telegram_bot.core.approval_contract import (
     opaque_ref,
 )
 from telegram_bot.core.answer_menu import ANSWER_NEEDED_ONE, MAX_CARD_ITEMS, menu_reply_number
-from telegram_bot.core.bot_danso_recovery import (
+from telegram_bot.core.danso_recovery_flow import (
     OFFER,
     RECOVERY_TEXT_ACTIONS,
-    DansoRecoveryMixin,
+    DansoRecoveryFlowMixin,
 )
 from telegram_bot.core.continuation import STATE_RUNNING, ContinuationQueue
 from telegram_bot.core.continuation import default_queue_path as continuation_queue_path
@@ -339,7 +339,8 @@ class _NullSink:
 
 
 class _NoticeBotPort:
-    """``application.bot.send_message`` shape the recovery mixin expects, over the outbox."""
+    """Outbox notices: the ``send_message`` bot shape dead-session recovery expects,
+    and the Danso recovery notifier (``DansoRecoveryNotifier``)."""
 
     def __init__(self, bot: "RoomFrontendBot") -> None:
         self._bot = bot
@@ -349,13 +350,15 @@ class _NoticeBotPort:
         if not self._bot._deliver_notice(int(chat_id), str(text)):
             raise RuntimeError("no Matrix room is known for this chat")
 
+    async def send(self, chat_id: int, text: str) -> None:
+        await self.send_message(chat_id=chat_id, text=text)
 
-class _NoticeApp:
-    def __init__(self, bot: "RoomFrontendBot") -> None:
-        self.bot = _NoticeBotPort(bot)
+    async def send_choices(self, chat_id: int, text: str, keyboard_token: str | None) -> None:
+        del keyboard_token  # room offers are numbered text menus, never keyboards
+        await self.send_message(chat_id=chat_id, text=text)
 
 
-class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, RoomWaitStatusMixin):
+class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatusMixin):
     """Room frontend bot core (Hande, Matrix): ``TurnRunner`` over ``ProjectChatHandler``."""
 
     # True only while serve() owns the bound health reporter (#1820): per-turn
@@ -2535,35 +2538,22 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, RoomWaitStatusMixi
 
     # -- Danso long-task commands and recovery (#1895 PR-A) ------------------
     #
-    # ``DansoRecoveryMixin`` is the Telegram implementation of the recovery
-    # offer/choice discipline (one-shot claim, binding guard, evidence-first
-    # continue). Matrix reuses it verbatim and supplies the few channel ports
-    # it needs. Differences that are deliberate:
-    # * offers are always the numbered text menu (Matrix has no inline
+    # ``DansoRecoveryFlowMixin`` (``core.danso_recovery_flow``) is the
+    # channel-neutral recovery offer/choice discipline (one-shot claim, binding
+    # guard, evidence-first continue) that Telegram uses too; this core supplies
+    # its channel ports (the outbox notifier, the turn dispatch). Differences
+    # that are deliberate:
+    # * offers are always the numbered text menu (rooms have no inline
     #   keyboards) and only the owner may see or answer them;
-    # * ``self._config`` is the Matrix JSON here, so every mixin method that
-    #   reads bridge settings through it is overridden to use ``self._settings``;
     # * the restart scan never dispatches by itself: an eligible automatic
     #   resume becomes a transport *self-job* (PR-A2) that runs as a normal
     #   turn, with this room's sink, under the single-turn discipline.
 
-    def _danso_recovery_enabled(self) -> bool:
-        return self._active_provider() == "danso" and bool(
-            getattr(self._settings, "danso_long_task_enabled", False)
-        )
-
     def _danso_recovery_text_mode(self) -> bool:
         return True
 
-    def _danso_recovery_auto_resume(self) -> bool:
-        return bool(getattr(self._settings, "danso_recovery_auto_resume", False))
-
-    def _danso_recovery_auto_resume_retry_delay(self) -> int:
-        try:
-            delay = int(getattr(self._settings, "danso_recovery_auto_resume_retry_delay_seconds", 10))
-        except (TypeError, ValueError):
-            return 0
-        return min(max(delay, 0), 60)
+    def _danso_recovery_notifier(self) -> _NoticeBotPort:
+        return _NoticeBotPort(self)
 
     async def _auto_resume_danso_recovery(
         self, key: Any, user_id: int, chat_id: int, token: str, epoch: int, route: Any, snapshot: Any, offer: Any
@@ -2698,9 +2688,6 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, RoomWaitStatusMixi
         del user_id, on_overflow
         await run_task()
         return True
-
-    def _require_application(self) -> Any:
-        return _NoticeApp(self)
 
     async def _send_smart(self, chat_id: int, text: str) -> None:
         text = str(text or "")
@@ -3239,9 +3226,9 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryMixin, RoomWaitStatusMixi
             "unsupported": "❌ Explicit Danso long-task pause is unavailable.",
         }.get(status, "❌ Explicit Danso long-task pause is unavailable.")
 
-    # Matrix dispatches commands by (user_id, chat_id) and replies with the returned
-    # text; this deliberately replaces DansoRecoveryMixin's Telegram handler shape.
-    async def _cmd_task_recover(self, *, user_id: int, chat_id: int) -> str:  # type: ignore[override]
+    # Room frontends dispatch commands by (user_id, chat_id) and reply with the
+    # returned text (Telegram's ``Update`` handler lives in its own adapter).
+    async def _cmd_task_recover(self, *, user_id: int, chat_id: int) -> str:
         if not self._danso_recovery_enabled():
             return "❌ Danso long-task mode is disabled."
         shown = await self._offer_danso_recovery(self._conversation_key(user_id, chat_id), user_id, chat_id, force=True)
