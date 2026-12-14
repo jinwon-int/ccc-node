@@ -25,6 +25,7 @@ class JudgeSettings(BaseModel):
     openai_api_key: str | None = Field(default=None, alias="OPENAI_API_KEY", repr=False)
     danso_glm_base_url: str | None = Field(default=None, alias="DANSO_GLM_BASE_URL")
     danso_glm_endpoint: Literal["general", "coding"] | None = Field(default=None, alias="DANSO_GLM_ENDPOINT")
+    danso_glm_thinking: Literal["enabled", "disabled", "omit"] | None = Field(default=None, alias="DANSO_GLM_THINKING")
     danso_chatgpt_auth_file: str | None = Field(default=None, alias="DANSO_CHATGPT_AUTH_FILE")
     danso_chatgpt_base_url: str | None = Field(default=None, alias="DANSO_CHATGPT_BASE_URL")
     danso_base_url: str | None = Field(default=None, alias="DANSO_OPENAI_BASE_URL")

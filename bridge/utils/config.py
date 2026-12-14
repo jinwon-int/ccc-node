@@ -394,6 +394,11 @@ class Config(
     danso_glm_endpoint: Optional[Literal["general", "coding"]] = Field(
         default=None, alias="DANSO_GLM_ENDPOINT",
         description="GLM endpoint preset: general | coding (default general)")
+    danso_glm_thinking: Optional[Literal["enabled", "disabled", "omit"]] = Field(
+        default=None, alias="DANSO_GLM_THINKING",
+        description="GLM thinking body field: enabled | disabled | omit (danso default enabled). "
+                    "omit sends no field, for OpenAI-compatible GLM hosts such as Venice "
+                    "that reject Z.AI's vendor extension; needs a danso build with omit")
     danso_chatgpt_auth_file: Optional[str] = Field(default=None, alias="DANSO_CHATGPT_AUTH_FILE")
     danso_chatgpt_base_url: Optional[str] = Field(default=None, alias="DANSO_CHATGPT_BASE_URL")
     danso_state_dir: Optional[str] = Field(default=None, alias="CCC_DANSO_STATE_DIR")

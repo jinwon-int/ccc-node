@@ -6,6 +6,7 @@ import time
 from dataclasses import replace
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -183,6 +184,18 @@ def _danso_workspace(settings: Settings) -> Path:
     return Path(settings.danso_workspace)
 
 
+# Z.AI names its models `glm-…`. An OpenAI-compatible host that serves GLM
+# under an explicit DANSO_GLM_BASE_URL may prefix the vendor
+# (`zai-org-glm-5-2`, `z-ai/glm-4.6`); the lane stays GLM-only either way.
+_HOSTED_GLM_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*[-/]glm-[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _is_glm_model(model: str, *, explicit_base: bool) -> bool:
+    if model.startswith("glm-"):
+        return True
+    return explicit_base and _HOSTED_GLM_MODEL.fullmatch(model) is not None
+
+
 def _configuration(settings: Settings) -> tuple[str, Path]:  # noqa: C901 -- provider prerequisites plus opt-in long-task profile
     """Validate locally, without creating state or contacting any provider."""
     _validate_memory(settings)
@@ -194,7 +207,7 @@ def _configuration(settings: Settings) -> tuple[str, Path]:  # noqa: C901 -- pro
         # Issue #70: the zai default model follows the auth mode.
         settings.danso_model = "glm-5.3-flash"
     if settings.danso_auth_mode == "zai":
-        if not settings.danso_model.startswith("glm-"):
+        if not _is_glm_model(settings.danso_model, explicit_base=bool(settings.danso_glm_base_url)):
             raise ValueError("Danso zai mode supports GLM models")
     elif settings.danso_model != "gpt-6-astra":
         raise ValueError("Danso Telegram currently supports gpt-6-astra")
@@ -498,6 +511,8 @@ def build_danso_runtime(settings: Settings) -> DansoRuntime:
             environment["DANSO_GLM_BASE_URL"] = settings.danso_glm_base_url
         if settings.danso_glm_endpoint:
             environment["DANSO_GLM_ENDPOINT"] = settings.danso_glm_endpoint
+        if settings.danso_glm_thinking:
+            environment["DANSO_GLM_THINKING"] = settings.danso_glm_thinking
         provider, journals = "glm", "glm-journals"
     else:
         environment["OPENAI_API_KEY"] = settings.openai_api_key

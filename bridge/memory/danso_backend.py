@@ -89,6 +89,8 @@ class DansoDistillBackend:
                 environment["DANSO_GLM_BASE_URL"] = settings.danso_glm_base_url
             if settings.danso_glm_endpoint:
                 environment["DANSO_GLM_ENDPOINT"] = settings.danso_glm_endpoint
+            if getattr(settings, "danso_glm_thinking", None):
+                environment["DANSO_GLM_THINKING"] = settings.danso_glm_thinking
         else:
             provider = "openai"
             environment["OPENAI_API_KEY"] = settings.openai_api_key
@@ -314,6 +316,8 @@ class DansoSkillCandidateBackend:
                 environment["DANSO_GLM_BASE_URL"] = settings.danso_glm_base_url
             if settings.danso_glm_endpoint:
                 environment["DANSO_GLM_ENDPOINT"] = settings.danso_glm_endpoint
+            if getattr(settings, "danso_glm_thinking", None):
+                environment["DANSO_GLM_THINKING"] = settings.danso_glm_thinking
         else:
             environment["OPENAI_API_KEY"] = settings.openai_api_key
             if settings.danso_base_url:

@@ -20,7 +20,7 @@ def test_settings_use_ordered_owned_references_not_copied_credentials(tmp_path, 
     auth.write_text("ZAI_API_KEY=synthetic-fixture-only\nCCC_DANSO_AUTH_MODE=zai\nTELEGRAM_BOT_TOKEN=excluded\n")
     auth.chmod(0o600)
     pin = tmp_path / "pin.env"
-    pin.write_text("CCC_DANSO_CLI_PATH=/fixture/pinned-danso\nDANSO_GLM_ENDPOINT=coding\n")
+    pin.write_text("CCC_DANSO_CLI_PATH=/fixture/pinned-danso\nDANSO_GLM_ENDPOINT=coding\nDANSO_GLM_THINKING=omit\n")
     pin.chmod(0o600)
     manifest = directory / "nunchi-judge.json"
     manifest.write_text(json.dumps(dict(environment_files=[str(auth), str(pin)])))
@@ -31,6 +31,7 @@ def test_settings_use_ordered_owned_references_not_copied_credentials(tmp_path, 
     assert settings.zai_api_key == "synthetic-fixture-only"
     assert settings.danso_cli_path == "/fixture/pinned-danso"
     assert settings.danso_glm_endpoint == "coding"
+    assert settings.danso_glm_thinking == "omit"
     assert not hasattr(settings, "telegram_bot_token")
     assert "synthetic-fixture-only" not in repr(settings)
     assert "synthetic" not in manifest.read_text()

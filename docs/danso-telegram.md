@@ -145,6 +145,25 @@ The endpoint is the fixed Codex service or an explicitly selected literal-loopba
 HTTP fixture. Never run fake fixtures with production tokens. Shell fallback
 merging preserves process-selected auth mode/file/base settings.
 
+For the GLM lane, `CCC_DANSO_AUTH_MODE=zai` passes `ZAI_API_KEY` and, when
+set, `DANSO_GLM_BASE_URL`, `DANSO_GLM_ENDPOINT` and `DANSO_GLM_THINKING` to
+the native child. An OpenAI-compatible host that serves GLM models (Venice, for
+example) usually rejects Z.AI's vendor `thinking` body field with HTTP 400;
+select `DANSO_GLM_THINKING=omit` there (needs a danso build that accepts
+`omit`). Such hosts often prefix the vendor in the model name; with an explicit
+`DANSO_GLM_BASE_URL` the bridge accepts `…-glm-…` and `…/glm-…` names as well as
+`glm-…`, and the lane stays GLM-only. The key is the host's API key, kept in the
+same private environment file as any other provider credential:
+
+```dotenv
+CCC_DANSO_AUTH_MODE=zai
+ZAI_API_KEY=...                       # the GLM host's API key
+DANSO_GLM_BASE_URL=https://api.venice.ai/api/v1
+DANSO_GLM_THINKING=omit
+CCC_DANSO_MODEL=zai-org-glm-5-2
+CCC_DANSO_EFFORT=high                 # use an effort the host accepts
+```
+
 API-key journals stay in `journals/`; subscription journals use
 `chatgpt-journals/`. Switching authentication mode does not migrate or replay
 history. Inspect previous work and start a new conversation with `/new` when
