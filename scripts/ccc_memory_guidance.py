@@ -23,6 +23,16 @@ module is the single home of that knowledge:
   left alone. It is independent of the Memory Stack block, so a node whose
   memory span is refused still receives it (the run then still reports the
   refusal and exits 1).
+* wiki-record block (owner rule 2026-12-14) — the marker-delimited "Wiki
+  recording" paragraph (record durable facts in the Family Wiki without asking)
+  rides the same machinery: replaced when marked; when missing, inserted right
+  after the web-reading block (else before ``## Standing Orders``, else
+  ``## Interaction``, else at the end) unless a hand-written paragraph headed
+  "Wiki recording" is already there. Managed blocks keep their template order
+  (a missing web-reading block goes right before a present wiki-record block).
+  Each is independent of the Memory Stack block and of the other: unbalanced
+  markers leave only that block untouched (reported ``refused (left
+  untouched)``).
 
 The report names files, line numbers and pattern labels only — never file text.
 """
@@ -91,7 +101,42 @@ _MARKERS = frozenset({MARKER_BEGIN, MARKER_END})
 WEB_MARKER_BEGIN = "<!-- ccc:web-reading:begin -->"
 WEB_MARKER_END = "<!-- ccc:web-reading:end -->"
 WEB_HAND_WRITTEN = "`web-reader` sub-agent"
-WEB_INSERT_BEFORE = ("## Standing Orders", "## Interaction")
+# Headings a missing managed block goes before when no sibling block is present.
+INSERT_BEFORE_HEADINGS = ("## Standing Orders", "## Interaction")
+
+# Wiki-record block (owner rule 2026-12-14): durable facts go to the Family Wiki
+# in the same task without asking. A hand-written paragraph counts as present
+# only when a line *starts* with the "Wiki recording" label (after list, quote,
+# heading or emphasis markers) — narrow on purpose, so a passing mention of the
+# wiki-record skill never suppresses the insert.
+WIKI_MARKER_BEGIN = "<!-- ccc:wiki-record:begin -->"
+WIKI_MARKER_END = "<!-- ccc:wiki-record:end -->"
+WIKI_HAND_WRITTEN = re.compile(r"^[\s>*_#-]*Wiki recording\b")
+
+
+@dataclass(frozen=True)
+class ManagedBlock:
+    """One marker-delimited CLAUDE.md paragraph that ``--refresh-guidance`` keeps current.
+
+    ``label`` names it in reports and errors. A line matching ``hand_written``
+    marks the node's own pre-marker paragraph, which is left alone.
+    """
+
+    label: str
+    begin: str
+    end: str
+    hand_written: re.Pattern[str]
+
+
+WEB_BLOCK = ManagedBlock(
+    "web-reading", WEB_MARKER_BEGIN, WEB_MARKER_END, re.compile(re.escape(WEB_HAND_WRITTEN))
+)
+WIKI_BLOCK = ManagedBlock("wiki-record", WIKI_MARKER_BEGIN, WIKI_MARKER_END, WIKI_HAND_WRITTEN)
+# In template order (the tests pin it): a missing block is inserted right after
+# the nearest earlier managed block present in the file, else right before the
+# nearest later one, else before the first INSERT_BEFORE_HEADINGS, else at the end.
+# Refreshed in this order, so blocks inserted in one run keep the template order.
+MANAGED_BLOCKS: tuple[ManagedBlock, ...] = (WEB_BLOCK, WIKI_BLOCK)
 
 
 def stale_memory_guidance_hits(text: str) -> list[tuple[int, list[str]]]:
@@ -252,16 +297,36 @@ def template_block(template_text: str) -> list[str]:
     return block
 
 
-def template_web_block(template_text: str) -> list[str]:
-    """The marker-delimited web-reading block of the CLAUDE.md template, markers included."""
+def _marker_lines(lines: list[str], spec: ManagedBlock) -> tuple[list[int], list[int]]:
+    """Indexes of the begin and end marker lines of ``spec``."""
+    begins = [i for i, line in enumerate(lines) if line.strip() == spec.begin]
+    ends = [i for i, line in enumerate(lines) if line.strip() == spec.end]
+    return begins, ends
+
+
+def _balanced(begins: list[int], ends: list[int]) -> bool:
+    return len(begins) == 1 and len(ends) == 1 and begins[0] < ends[0]
+
+
+def template_managed_block(template_text: str, spec: ManagedBlock) -> list[str]:
+    """The marker-delimited ``spec`` block of the CLAUDE.md template, markers included."""
     lines = template_text.splitlines()
-    begins = [i for i, line in enumerate(lines) if line.strip() == WEB_MARKER_BEGIN]
-    ends = [i for i, line in enumerate(lines) if line.strip() == WEB_MARKER_END]
-    if len(begins) != 1 or len(ends) != 1 or begins[0] >= ends[0]:
+    begins, ends = _marker_lines(lines, spec)
+    if not _balanced(begins, ends):
         raise TemplateError(
-            "claude/CLAUDE.md.template must hold exactly one web-reading marker pair"
+            f"claude/CLAUDE.md.template must hold exactly one {spec.label} marker pair"
         )
     return [line.rstrip() for line in lines[begins[0] : ends[0] + 1]]
+
+
+def template_web_block(template_text: str) -> list[str]:
+    """The marker-delimited web-reading block of the CLAUDE.md template, markers included."""
+    return template_managed_block(template_text, WEB_BLOCK)
+
+
+def template_wiki_block(template_text: str) -> list[str]:
+    """The marker-delimited wiki-record block of the CLAUDE.md template, markers included."""
+    return template_managed_block(template_text, WIKI_BLOCK)
 
 
 def _template_line(template_text: str, prefix: str) -> str:
@@ -346,32 +411,47 @@ def _refresh_memory_block(lines: list[str], block: list[str]) -> tuple[list[str]
     )
 
 
-def _refresh_web_block(lines: list[str], block: list[str]) -> tuple[list[str], str, str]:
-    """``(new lines, change note, refusal)`` for the web-reading block of CLAUDE.md."""
-    begins = [i for i, line in enumerate(lines) if line.strip() == WEB_MARKER_BEGIN]
-    ends = [i for i, line in enumerate(lines) if line.strip() == WEB_MARKER_END]
+def _insert_index(lines: list[str], spec: ManagedBlock) -> int:
+    """Where a missing ``spec`` block goes so the managed blocks keep their template order."""
+    k = MANAGED_BLOCKS.index(spec)
+    for anchor in reversed(MANAGED_BLOCKS[:k]):
+        begins, ends = _marker_lines(lines, anchor)
+        if _balanced(begins, ends):
+            return ends[0] + 1
+    for anchor in MANAGED_BLOCKS[k + 1 :]:
+        begins, ends = _marker_lines(lines, anchor)
+        if _balanced(begins, ends):
+            return begins[0]
+    return next(
+        (i for heading in INSERT_BEFORE_HEADINGS for i, line in enumerate(lines) if line.rstrip() == heading),
+        len(lines),
+    )
+
+
+def _refresh_managed_block(
+    lines: list[str], block: list[str], spec: ManagedBlock
+) -> tuple[list[str], str, str]:
+    """``(new lines, change note, refusal)`` for one managed block of CLAUDE.md."""
+    begins, ends = _marker_lines(lines, spec)
     if begins or ends:
-        if len(begins) != 1 or len(ends) != 1 or begins[0] >= ends[0]:
-            return lines, "", "web-reading markers are unbalanced or out of order; fix them by hand"
+        if not _balanced(begins, ends):
+            return lines, "", f"{spec.label} markers are unbalanced or out of order; fix them by hand"
         b, e = begins[0], ends[0]
         if [line.rstrip() for line in lines[b : e + 1]] == block:
             return lines, "", ""
         return (
             lines[:b] + block + lines[e + 1 :],
-            f"L{b + 1}-L{e + 1} web-reading block -> current template block",
+            f"L{b + 1}-L{e + 1} {spec.label} block -> current template block",
             "",
         )
-    if any(WEB_HAND_WRITTEN in line for line in lines):
-        return lines, "", ""  # hand-written web-reader paragraph: the node's own, keep it
-    at = next(
-        (i for heading in WEB_INSERT_BEFORE for i, line in enumerate(lines) if line.rstrip() == heading),
-        len(lines),
-    )
+    if any(spec.hand_written.search(line) for line in lines):
+        return lines, "", ""  # hand-written paragraph: the node's own, keep it
+    at = _insert_index(lines, spec)
     before = [""] if at > 0 and lines[at - 1].strip() else []
-    after = [""] if at < len(lines) else []
+    after = [""] if at < len(lines) and lines[at].strip() else []
     return (
         lines[:at] + before + block + after + lines[at:],
-        f"L{at + 1} web-reading block inserted (template block)",
+        f"L{at + len(before) + 1} {spec.label} block inserted (template block)",
         "",
     )
 
@@ -384,23 +464,35 @@ def _join(lines: list[str], original: str) -> str:
 
 
 def refresh_claude_md(text: str, template_text: str) -> Outcome:
-    """Refresh the Memory Stack block and known stale lines of a node CLAUDE.md."""
+    """Refresh the managed blocks and known stale lines of a node CLAUDE.md.
+
+    The web-reading and wiki-record blocks are refreshed first, each on its
+    own: a refusal in one of them (or in the Memory Stack block) never drops
+    another's change — it is reported as ``partial`` instead.
+    """
     block = [line.rstrip() for line in template_block(template_text)]
-    web_block = template_web_block(template_text)
     lines = text.splitlines()
-    lines, web_note, web_refused = _refresh_web_block(lines, web_block)
-    changes = [web_note] if web_note else []
+    changes: list[str] = []
+    block_refusals: list[str] = []
+    for spec in MANAGED_BLOCKS:
+        lines, block_note, block_refused = _refresh_managed_block(
+            lines, template_managed_block(template_text, spec), spec
+        )
+        if block_note:
+            changes.append(block_note)
+        if block_refused:
+            block_refusals.append(block_refused)
     lines, note, refused = _refresh_memory_block(lines, block)
     if refused:
+        reason = "; ".join([refused, *block_refusals])
         if not changes:
-            reason = "; ".join(r for r in (refused, web_refused) if r)
             return Outcome(text, refused=reason, remaining=stale_memory_guidance_hits(text))
         new_text = _join(lines, text)
         return Outcome(
             new_text,
             changes=changes,
             remaining=stale_memory_guidance_hits(new_text),
-            partial=refused,
+            partial=reason,
         )
     if note:
         changes.append(note)
@@ -410,7 +502,7 @@ def refresh_claude_md(text: str, template_text: str) -> Outcome:
         new_text,
         changes=changes,
         remaining=stale_memory_guidance_hits(new_text),
-        partial=web_refused,
+        partial="; ".join(block_refusals),
     )
 
 
@@ -521,7 +613,8 @@ def run_refresh(
             encoding="utf-8"
         )
         template_block(claude_template)
-        template_web_block(claude_template)
+        for spec in MANAGED_BLOCKS:
+            template_managed_block(claude_template, spec)
     except (OSError, TemplateError) as exc:
         print(f"refresh-guidance: ERROR: {exc}", file=sys.stderr)
         return 2

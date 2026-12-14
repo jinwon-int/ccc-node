@@ -310,10 +310,16 @@ writes a `<file>.bak-refresh-guidance-<UTC timestamp>` backup first, then:
 | CLAUDE.md without web-reading markers and no hand-written `` `web-reader` sub-agent `` paragraph | insert the template block before `## Standing Orders` (else `## Interaction`, else at the end) |
 | CLAUDE.md without markers but with a hand-written `web-reader` paragraph | no-op (the node's own text) |
 | Unbalanced web-reading markers | that block is left untouched and reported `refused (left untouched)` |
+| CLAUDE.md with `<!-- ccc:wiki-record:begin -->` … `<!-- ccc:wiki-record:end -->` (owner rule 2026-12-14) | replace that block with the template's block |
+| CLAUDE.md without wiki-record markers and no hand-written paragraph headed `Wiki recording` | insert the template block right after the web-reading block (else before `## Standing Orders`, else `## Interaction`, else at the end) |
+| CLAUDE.md without markers but with a line starting `Wiki recording` (after list/emphasis markers) | no-op (the node's own text; a passing mention of the `wiki-record` skill does not count) |
+| Unbalanced, duplicated or reversed wiki-record markers | that block is left untouched and reported `refused (left untouched)` |
 
-The web-reading block is handled independently of the Memory Stack block: a
-node whose memory span is refused as node-customized still gets the block
-inserted, and the run still exits 1 so the memory refusal is not lost.
+The web-reading and wiki-record blocks are handled independently of the Memory
+Stack block and of each other: a node whose memory span is refused as
+node-customized (or whose other block's markers are refused) still gets the
+missing block inserted, and the run still exits 1 so the refusal is not lost.
+Inserted blocks keep the template order (web-reading, then wiki-record).
 
 Comparison ignores trailing spaces and blank-line runs only. Everything outside
 the managed block / known lines — every node-specific section — is preserved,
