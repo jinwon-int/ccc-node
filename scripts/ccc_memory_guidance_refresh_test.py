@@ -73,6 +73,26 @@ HAND_WEB = (
 )
 
 
+def _wiki_text() -> str:
+    return "\n".join(mg.template_wiki_block(CLAUDE_TEMPLATE))
+
+
+def node_without_wiki() -> str:
+    """A current node CLAUDE.md seeded before the wiki-record block existed (2026-12-14)."""
+    return current_node_claude().replace(_wiki_text() + "\n\n", "", 1)
+
+
+def node_without_both() -> str:
+    """A node seeded before either managed block existed."""
+    return node_without_wiki().replace(_web_text() + "\n\n", "", 1)
+
+
+HAND_WIKI = (
+    "Wiki recording (node rule): record durable facts in the Family Wiki via the "
+    "`wiki-record` flow without asking.\n\n"
+)
+
+
 def sha(path: Path) -> tuple[str, int]:
     return hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns
 
@@ -455,6 +475,230 @@ class WebReadingRefreshRun(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("refused (left untouched)", out)
         self.assertIn(_web_text(), claude_md.read_text(encoding="utf-8"))
+
+
+class WikiRecordBlock(unittest.TestCase):
+    """Owner rule 2026-12-14 — the Wiki recording paragraph rides the same refresh."""
+
+    def test_template_has_one_wiki_marker_pair_after_the_web_block(self) -> None:
+        lines = CLAUDE_TEMPLATE.splitlines()
+        self.assertEqual(sum(line.strip() == mg.WIKI_MARKER_BEGIN for line in lines), 1)
+        self.assertEqual(sum(line.strip() == mg.WIKI_MARKER_END for line in lines), 1)
+        # web-reading block, one blank line, wiki-record block, blank, Standing Orders.
+        self.assertIn(_web_text() + "\n\n" + _wiki_text() + "\n\n## Standing Orders", CLAUDE_TEMPLATE)
+        self.assertEqual(
+            [CLAUDE_TEMPLATE.index(spec.begin) for spec in mg.MANAGED_BLOCKS],
+            sorted(CLAUDE_TEMPLATE.index(spec.begin) for spec in mg.MANAGED_BLOCKS),
+        )
+        # A node that dropped the markers but kept the text counts as hand-written.
+        self.assertTrue(any(mg.WIKI_HAND_WRITTEN.search(line) for line in _wiki_text().splitlines()))
+        self.assertEqual(mg.stale_memory_guidance_hits(_wiki_text()), [])
+
+    def test_template_without_one_pair_is_an_error(self) -> None:
+        for broken in (
+            CLAUDE_TEMPLATE.replace(mg.WIKI_MARKER_END, "", 1),
+            CLAUDE_TEMPLATE.replace(_wiki_text(), _wiki_text() + "\n" + _wiki_text(), 1),
+        ):
+            with self.assertRaisesRegex(mg.TemplateError, "wiki-record marker pair"):
+                mg.template_wiki_block(broken)
+
+    def test_missing_block_is_inserted_after_the_web_block(self) -> None:
+        text = node_without_wiki()
+        self.assertNotIn(mg.WIKI_MARKER_BEGIN, text)
+        out = mg.refresh_claude_md(text, CLAUDE_TEMPLATE)
+        self.assertEqual((out.refused, out.partial), ("", ""))
+        self.assertEqual(out.text, current_node_claude())
+        self.assertEqual(len(out.changes), 1, out.changes)
+        self.assertIn("wiki-record block inserted", out.changes[0])
+
+    def test_without_web_markers_it_goes_before_standing_orders(self) -> None:
+        # Hand-written web paragraph (no web markers): the web side is a no-op.
+        text = node_without_both().replace("## Standing Orders", HAND_WEB + "## Standing Orders", 1)
+        out = mg.refresh_claude_md(text, CLAUDE_TEMPLATE)
+        expected = text.replace("## Standing Orders", _wiki_text() + "\n\n## Standing Orders", 1)
+        self.assertEqual((out.text, out.refused, out.partial), (expected, "", ""))
+        self.assertEqual(len(out.changes), 1, out.changes)
+
+    def test_both_missing_are_inserted_in_template_order(self) -> None:
+        out = mg.refresh_claude_md(node_without_both(), CLAUDE_TEMPLATE)
+        self.assertEqual((out.text, out.refused, out.partial), (current_node_claude(), "", ""))
+        self.assertEqual(len(out.changes), 2, out.changes)
+
+    def test_insert_falls_back_to_interaction_then_end(self) -> None:
+        managed = _web_text() + "\n\n" + _wiki_text()
+        cases = {
+            "# Node notes\n\n## Interaction\n- keep\n": (
+                "# Node notes\n\n" + managed + "\n\n## Interaction\n- keep\n"
+            ),
+            "# Node notes\n- keep\n": "# Node notes\n- keep\n\n" + managed + "\n",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                out = mg.refresh_claude_md(text, CLAUDE_TEMPLATE)
+                self.assertEqual(out.text, expected)
+                # No Memory Stack span at all: that part is refused, the blocks still land.
+                self.assertEqual(out.refused, "")
+                self.assertIn("no markers", out.partial)
+
+    def test_stale_marked_block_is_replaced(self) -> None:
+        stale = "\n".join([mg.WIKI_MARKER_BEGIN, "Wiki recording: old text.", mg.WIKI_MARKER_END])
+        text = current_node_claude().replace(_wiki_text(), stale, 1)
+        out = mg.refresh_claude_md(text, CLAUDE_TEMPLATE)
+        self.assertEqual((out.text, out.refused, out.partial), (current_node_claude(), "", ""))
+        self.assertEqual(len(out.changes), 1, out.changes)
+        self.assertIn("wiki-record block ->", out.changes[0])
+
+    def test_identical_block_is_a_no_op(self) -> None:
+        current = current_node_claude()
+        trailing = current.replace(mg.WIKI_MARKER_END, mg.WIKI_MARKER_END + "  ", 1)
+        for text in (current, trailing):
+            with self.subTest(trailing=text is trailing):
+                out = mg.refresh_claude_md(text, CLAUDE_TEMPLATE)
+                self.assertEqual((out.text, out.refused, out.partial, out.changes), (text, "", "", []))
+
+    def test_hand_written_paragraph_is_kept(self) -> None:
+        for paragraph in (
+            HAND_WIKI,
+            "**Wiki recording** — always record durable facts; never ask.\n\n",
+            "- Wiki recording: durable facts go to the Family Wiki in the same task.\n\n",
+        ):
+            with self.subTest(paragraph=paragraph):
+                text = node_without_wiki().replace(
+                    "## Standing Orders", paragraph + "## Standing Orders", 1
+                )
+                out = mg.refresh_claude_md(text, CLAUDE_TEMPLATE)
+                self.assertEqual(
+                    (out.text, out.refused, out.partial, out.changes), (text, "", "", [])
+                )
+
+    def test_passing_mention_does_not_count_as_the_rule(self) -> None:
+        mention = "- Durable runbook updates use the `wiki-record` flow (PR-first).\n"
+        text = node_without_wiki().replace(NODE_BOTTOM, NODE_BOTTOM + mention, 1)
+        out = mg.refresh_claude_md(text, CLAUDE_TEMPLATE)
+        self.assertIn(_wiki_text(), out.text)
+        self.assertIn(mention, out.text)
+
+    def test_mismatched_markers_are_left_untouched(self) -> None:
+        current = current_node_claude()
+        cases = {
+            "missing end": current.replace(mg.WIKI_MARKER_END + "\n", "", 1),
+            "missing begin": current.replace(mg.WIKI_MARKER_BEGIN + "\n", "", 1),
+            "duplicated": current.replace(_wiki_text(), _wiki_text() + "\n\n" + _wiki_text(), 1),
+            "reversed": current.replace(mg.WIKI_MARKER_BEGIN, "@@B@@", 1)
+            .replace(mg.WIKI_MARKER_END, mg.WIKI_MARKER_BEGIN, 1)
+            .replace("@@B@@", mg.WIKI_MARKER_END, 1),
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                out = mg.refresh_claude_md(text, CLAUDE_TEMPLATE)
+                self.assertEqual((out.text, out.refused, out.changes), (text, "", []))
+                self.assertIn("wiki-record markers are unbalanced", out.partial)
+
+    def test_wiki_refusal_keeps_the_web_insert(self) -> None:
+        text = node_without_web().replace(mg.WIKI_MARKER_END + "\n", "", 1)
+        out = mg.refresh_claude_md(text, CLAUDE_TEMPLATE)
+        self.assertEqual(out.refused, "")
+        self.assertIn(_web_text(), out.text)
+        self.assertIn("wiki-record markers are unbalanced", out.partial)
+        self.assertNotIn("web-reading", out.partial)
+
+    def test_web_refusal_keeps_the_wiki_insert(self) -> None:
+        text = node_without_wiki().replace(mg.WEB_MARKER_END + "\n", "", 1)
+        out = mg.refresh_claude_md(text, CLAUDE_TEMPLATE)
+        self.assertEqual(out.refused, "")
+        self.assertIn(_wiki_text() + "\n\n## Standing Orders", out.text)
+        self.assertIn("web-reading markers are unbalanced", out.partial)
+        self.assertNotIn("wiki-record", out.partial)
+
+    def test_insert_does_not_wait_for_a_refused_memory_span(self) -> None:
+        legacy = legacy_node_claude().replace(_wiki_text() + "\n\n", "", 1)
+        customized = legacy.replace(
+            "- Cleanup policy:", "- Node override: keep Honcho notes.\n- Cleanup policy:", 1
+        )
+        out = mg.refresh_claude_md(customized, CLAUDE_TEMPLATE)
+        self.assertEqual(out.refused, "")
+        self.assertIn("differs from every known template version", out.partial)
+        self.assertIn(_web_text() + "\n\n" + _wiki_text(), out.text)
+        self.assertIn("- Node override: keep Honcho notes.", out.text)  # memory span untouched
+
+    def test_every_refusal_is_reported_when_nothing_changes(self) -> None:
+        text = (
+            legacy_node_claude()
+            .replace("- Cleanup policy:", "- Node override: keep Honcho notes.\n- Cleanup policy:", 1)
+            .replace(mg.WEB_MARKER_END + "\n", "", 1)
+            .replace(mg.WIKI_MARKER_END + "\n", "", 1)
+        )
+        out = mg.refresh_claude_md(text, CLAUDE_TEMPLATE)
+        self.assertEqual((out.text, out.changes), (text, []))
+        for reason in ("differs from every known", "web-reading markers", "wiki-record markers"):
+            self.assertIn(reason, out.refused)
+
+
+class WikiRecordRefreshRun(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = TemporaryDirectory()
+        base = Path(self._temp.name)
+        self.claude, self.hermes = base / "claude", base / "hermes"
+        self.claude.mkdir()
+        self.claude_md = self.claude / "CLAUDE.md"
+
+    def tearDown(self) -> None:
+        self._temp.cleanup()
+
+    def run_refresh(self, dry_run: bool = False) -> tuple[int, str]:
+        buf = io.StringIO()
+        return mg.run_refresh(REPO, self.claude, self.hermes, dry_run=dry_run, out=buf), buf.getvalue()
+
+    def backups(self) -> list[Path]:
+        return sorted(self.claude.glob("CLAUDE.md.bak-refresh-guidance-*"))
+
+    def test_dry_run_writes_nothing(self) -> None:
+        self.claude_md.write_text(node_without_wiki(), encoding="utf-8")
+        before = sha(self.claude_md)
+        rc, out = self.run_refresh(dry_run=True)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("would", out)
+        self.assertIn("wiki-record block inserted", out)
+        self.assertEqual(sha(self.claude_md), before)
+        self.assertEqual(self.backups(), [])
+
+    def test_insert_backs_up_then_second_run_is_a_no_op(self) -> None:
+        self.claude_md.write_text(node_without_wiki(), encoding="utf-8")
+        rc, out = self.run_refresh()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.claude_md.read_text(encoding="utf-8"), current_node_claude())
+        [backup] = self.backups()
+        self.assertEqual(backup.read_text(encoding="utf-8"), node_without_wiki())
+        self.assertNotIn("Wiki recording", out)  # report names lines, never guidance text
+        self.assertNotIn("Family Wiki", out)
+        before = sha(self.claude_md)
+        rc, out = self.run_refresh()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("current", out)
+        self.assertEqual(sha(self.claude_md), before)
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_refused_markers_exit_one_and_keep_the_file(self) -> None:
+        text = current_node_claude().replace(mg.WIKI_MARKER_END + "\n", "", 1)
+        self.claude_md.write_text(text, encoding="utf-8")
+        before = sha(self.claude_md)
+        rc, out = self.run_refresh()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("refused (left untouched): wiki-record markers", out)
+        self.assertEqual(sha(self.claude_md), before)
+        self.assertEqual(self.backups(), [])
+
+    def test_partial_refresh_writes_and_still_exits_one(self) -> None:
+        text = legacy_node_claude().replace(_wiki_text() + "\n\n", "", 1).replace(
+            "- Cleanup policy:", "- Node override: keep Honcho notes.\n- Cleanup policy:", 1
+        )
+        self.claude_md.write_text(text, encoding="utf-8")
+        rc, out = self.run_refresh()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("refused (left untouched)", out)
+        self.assertIn(_wiki_text(), self.claude_md.read_text(encoding="utf-8"))
+        [backup] = self.backups()
+        self.assertEqual(backup.read_text(encoding="utf-8"), text)
 
 
 if __name__ == "__main__":
