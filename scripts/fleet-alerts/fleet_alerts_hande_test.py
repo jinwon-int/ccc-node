@@ -757,6 +757,22 @@ class ReplyTurnTest(_Base):
         self.assertEqual(len(rows), 2)
         self.assertIn(f"✅ #{aid} ok 접수", rows[1][1])
 
+    def test_quoted_card_answer_turn_records_reply(self) -> None:
+        # #3173: the bot hands a card answer over as ``[답장 대상 #seq · …]`` + the whole alert + the body
+        txn, _ = outbox.enqueue(self.queue, "look", tier="action")
+        aid = outbox.alert_id_of(self.queue, txn)
+        prompt = f"[답장 대상 #3221 · fleet]\n[node-a] #{aid} 🔔 look\n\n{outbox.reply_choices(aid)}\n\n1. ok {aid}"
+        hande.answer(self._turn(prompt), self.queue)
+        info = outbox.lookup(self.queue, aid)
+        self.assertEqual([r["ref"] for r in info["receipts"] if r["channel"] == "reply"], ["ok:hande:owner-web-87576b"])
+
+    def test_quoted_turn_without_an_answer_records_nothing(self) -> None:
+        txn, _ = outbox.enqueue(self.queue, "look", tier="action")
+        aid = outbox.alert_id_of(self.queue, txn)
+        prompt = f"[답장 대상 #3221 · fleet]\n[node-a] #{aid} 🔔 look\n\n{outbox.reply_choices(aid)}\n\n답변 안 함"
+        hande.answer(self._turn(prompt), self.queue)
+        self.assertEqual([r for r in outbox.lookup(self.queue, aid)["receipts"] if r["channel"] == "reply"], [])
+
     def test_peer_turn_other_actor_and_plain_text_are_ignored(self) -> None:
         txn, _ = outbox.enqueue(self.queue, "look", tier="action")
         aid = outbox.alert_id_of(self.queue, txn)
