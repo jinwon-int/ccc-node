@@ -371,8 +371,10 @@ def test_render_buckets_and_escaping(tmp_path):
         mt = re.search(rf"^## {title} \((\d+)건\)$", page, re.M)
         return int(mt.group(1)) if mt else None
     assert board.classify(items[6], today) == "outside"  # its own "marker" is not a fleet comment
-    assert (count("오너 차례"), count("날짜 대기"), count("외부 대기"), count("기한 지남"),
-            count("표식 오류"), count("외부 작성"), count("분류 안 됨"), count("열린 PR")) == (1, 1, 1, 1, 1, 1, 2, 1)
+    # #3 (due 11-20, nothing after it) is 「결과 없음」 on the page, which classifies with the
+    # generation time; without a clock (above) it is still plain 기한 지남.
+    assert (count("오너 차례"), count("날짜 대기"), count("외부 대기"), count("결과 없음"), count("기한 지남"),
+            count("표식 오류"), count("외부 작성"), count("분류 안 됨"), count("열린 PR")) == (1, 1, 1, 1, 0, 1, 1, 2, 1)
     assert "merge ok?" in page and "(외부 작성)" in page and "| 리뷰 대기 | #7 |" in page
     assert "| 14일 이상 활동 없음 | 1 |" in page
 
@@ -444,9 +446,9 @@ def test_result_after_due_needs_a_fleet_comment_after_the_due_time(tmp_path):
     issues = {"alpha-repo": [
         # due 09:00 KST, the scheduled job posts its result at 09:00:31 KST -> refresh
         _dated(1, "2026-11-27T03:43:20Z", "2026-11-28T09:00", [("2026-11-28T00:00:31Z", "seoseo-ai", "## result 12/12")]),
-        # a fleet comment after the marker but before due -> still a dated wait
+        # a fleet comment after the marker but before due, nothing since -> 결과 없음 (#3136)
         _dated(2, "2026-11-27T03:43:20Z", "2026-11-28T09:00", [("2026-11-27T05:00:00Z", "jinon86", "note")]),
-        # only an outside comment after due -> not a result
+        # only an outside comment after due -> not a result -> 결과 없음
         _dated(3, "2026-11-27T03:43:20Z", "2026-11-28T09:00", [("2026-11-28T01:00:00Z", "stranger", "me too")]),
         # due not reached yet at generation time (2026-11-28 20:30 UTC = 11-29 05:30 KST)
         _dated(4, "2026-11-27T03:43:20Z", "2026-11-30T11:30", [("2026-11-28T02:00:00Z", "jinon86", "x")]),
@@ -455,15 +457,18 @@ def test_result_after_due_needs_a_fleet_comment_after_the_due_time(tmp_path):
                m(waiting="owner", next_text="close?") + "\n## result")]),
         # bare-date due counts from the start of that KST day; long past -> refresh beats overdue
         _dated(6, "2026-11-20T00:00:00Z", "2026-11-25", [("2026-11-25T01:00:00Z", "jinon86", "done")]),
-        # bare-date due, comment the evening before (KST) -> plain overdue
+        # bare-date due, comment the evening before (KST), nothing since -> 결과 없음 beats 기한 지남
         _dated(7, "2026-11-20T00:00:00Z", "2026-11-25", [("2026-11-24T12:00:00Z", "jinon86", "eve")]),
+        # a due on a non-date wait is never 결과 없음; long past -> plain overdue
+        issue(8, comments=[("2026-11-20T00:00:00Z", "jinon86", m(waiting="owner", due="2026-11-25", next_text="ask"))]),
     ]}
     from datetime import datetime, timezone
     snap = board.collect(ORG, str(fake_gh(tmp_path, issues, {})), now=datetime(2026, 11, 28, 20, 30, tzinfo=timezone.utc))
     items = {i["number"]: i for i in snap["items"]}
     gen = board._kst(snap["generated_at"])
     got = {n: board.classify(items[n], gen.date(), gen) for n in items}
-    assert got == {1: "refresh", 2: "date", 3: "date", 4: "date", 5: "owner", 6: "refresh", 7: "overdue"}
+    assert got == {1: "refresh", 2: "noresult", 3: "noresult", 4: "date", 5: "owner", 6: "refresh", 7: "noresult",
+                   8: "overdue"}
     assert board.classify(items[1], gen.date()) == "date"  # no clock given -> old behaviour
     page = board.render(snap, "DOC-77")
     section = page.split("## 표식 갱신 필요 (2건)", 1)[1].split("\n## ", 1)[0]
@@ -476,7 +481,7 @@ def test_result_after_due_needs_a_fleet_comment_after_the_due_time(tmp_path):
 def test_result_line_counts_like_the_page_summary(tmp_path):
     # #3025: the result line (result file, journal, notice) once classified without the
     # generation time, so refresh items were counted as 날짜 대기/기한 지남 and the line
-    # disagreed with the page. Same fixture as above: 2 refresh, 3 date, 1 overdue, 1 owner.
+    # disagreed with the page. Same fixture as above: 2 refresh, 3 결과 없음 (#3136), 1 date, 1 owner.
     issues = {"alpha-repo": [
         _dated(1, "2026-11-27T03:43:20Z", "2026-11-28T09:00", [("2026-11-28T00:00:31Z", "seoseo-ai", "## result 12/12")]),
         _dated(2, "2026-11-27T03:43:20Z", "2026-11-28T09:00", [("2026-11-27T05:00:00Z", "jinon86", "note")]),
@@ -498,9 +503,10 @@ def test_result_line_counts_like_the_page_summary(tmp_path):
 
     line = board._summary(snap, {"changed": True})
     assert line == (f"현황판 갱신: 열린 이슈 7 · 오너 차례 {page_count('오너 차례')} · 날짜 대기 {page_count('날짜 대기')} · "
-                    f"표식 갱신 필요 {page_count('표식 갱신 필요')} · 기한 지남 {page_count('기한 지남')} · "
-                    f"분류 안 됨 {page_count('분류 안 됨')}"), line
-    assert (page_count("날짜 대기"), page_count("표식 갱신 필요"), page_count("기한 지남")) == (3, 2, 1)
+                    f"표식 갱신 필요 {page_count('표식 갱신 필요')} · 결과 없음 {page_count('결과 없음')} · "
+                    f"기한 지남 {page_count('기한 지남')} · 분류 안 됨 {page_count('분류 안 됨')}"), line
+    assert (page_count("날짜 대기"), page_count("표식 갱신 필요"), page_count("결과 없음"),
+            page_count("기한 지남")) == (1, 2, 3, 0)
     assert board._summary(snap, {"changed": False}).startswith("현황판 변경 없음: ")
 
 
@@ -609,10 +615,10 @@ def test_run_cli_writes_result_line_and_holds_lock(tmp_path):
     assert out.returncode == 0, out.stdout + out.stderr
     line = result.read_text(encoding="utf-8")
     # `run` reads the real clock, so issue 2 (due 2026-11-29T20:00) moves from 날짜 대기
-    # to 기한 지남 (or 표식 갱신 필요) as days pass; their sum and the other counts do not.
+    # to 결과 없음 (or 표식 갱신 필요 / 기한 지남) as days pass; their sum and the other counts do not.
     m = re.match(r"현황판 갱신: 열린 이슈 8 · 오너 차례 1 · 날짜 대기 (\d+) · 표식 갱신 필요 (\d+) · "
-                 r"기한 지남 (\d+) · 분류 안 됨 2\n", line)
-    assert m and int(m[1]) + int(m[2]) + int(m[3]) == 2 and int(m[2]) + int(m[3]) >= 1, line
+                 r"결과 없음 (\d+) · 기한 지남 (\d+) · 분류 안 됨 2\n", line)
+    assert m and sum(int(m[k]) for k in (1, 2, 3, 4)) == 2 and sum(int(m[k]) for k in (2, 3, 4)) >= 1, line
     assert BODY not in out.stdout + line
     import fcntl
     with open(tmp_path / "state" / "work-board.lock", "w") as fh:
@@ -708,14 +714,15 @@ def test_briefs_match_the_board_and_carry_no_bodies(tmp_path):
     # the same per-node counts the board's node table shows, for the buckets a brief lists
     want: dict = {}
     for item in board._classified_issues(snap, gen.date(), gen):
-        if item["_bucket"] in ("node", "refresh", "overdue", "owner"):
+        if item["_bucket"] in ("node", "refresh", "noresult", "overdue", "owner"):
             want.setdefault(board.owner_node(item), {}).setdefault(item["_bucket"], 0)
             want[board.owner_node(item)][item["_bucket"]] += 1
-    got = {n: {k: len(v) for k, v in s.items() if k in ("node", "refresh", "overdue", "owner")} for n, s in briefs.items()}
+    got = {n: {k: len(v) for k, v in s.items() if k in ("node", "refresh", "noresult", "overdue", "owner")}
+           for n, s in briefs.items()}
     assert {n: c for n, c in got.items() if c} == want
     assert briefs["alpha"]["owner"][0]["number"] == 1
     assert "due" not in briefs.get("beta", {})  # #2 is due 11-29; the snapshot is 11-27
-    assert len(briefs[""]["overdue"]) == 1  # #3 has no node: in no brief, reported as unassigned
+    assert len(briefs[""]["noresult"]) == 1  # #3 has no node: in no brief, reported as unassigned
     assert [i["name"] for i in briefs["alpha"]["schedule_trouble"]] == ["check-1", "check-fail", "check-old"]
     assert [(i["name"], k) for i, k in briefs["alpha"]["schedule_closed"]] == [("old-shot.timer", ("beta-repo", 21))]
     page = board.render_brief("alpha", briefs["alpha"], gen)
@@ -794,3 +801,121 @@ def test_my_brief_prints_only_the_nodes_section_and_the_rules(tmp_path, capsys):
     agent = _exe(tmp_path / "wa", f"#!/usr/bin/env bash\n[ \"$1\" = load ] || exit 9\necho '===== '\"$2\"' ====='\ncat {str(f)!r}\n")
     assert board.main(["my-brief", "--node", "beta", "--wiki-agent-bin", str(agent)]) == 0
     assert capsys.readouterr().out.startswith("## beta\n")
+
+
+# ---------------------------------------------------------------- 결과 없음 (#3136)
+
+def _kst_at(text):
+    from datetime import datetime
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M").replace(tzinfo=board.KST)
+
+
+def _noresult_items(tmp_path, numbers_and_comments):
+    from datetime import datetime, timezone
+    issues = {"alpha-repo": [issue(n, title="Private title", comments=c) for n, c in numbers_and_comments]}
+    snap = board.collect(ORG, str(fake_gh(tmp_path, issues, {})), now=datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc))
+    return {i["number"]: i for i in snap["items"] if i["kind"] == "issue"}
+
+
+def test_no_result_needs_three_hours_and_no_fleet_comment_since_due(tmp_path):
+    marker = ("2026-12-14T00:00:00Z", "seoseo-ai", m(waiting="date", node="beta", due="2026-12-15T09:00",
+                                                     next_text="post the 09:00 check"))
+    items = _noresult_items(tmp_path, [
+        (1, [marker]),                                                            # nothing after due
+        (2, [marker, ("2026-12-15T00:30:00Z", "stranger", "any news?")]),         # outside comment only
+        (3, [marker, ("2026-12-15T00:00:00Z", "jinon86", "## result")]),          # fleet result exactly at due
+        (4, [("2026-12-14T00:00:00Z", "jinon86",
+              m(waiting="node", node="beta", due="2026-12-15T09:00", next_text="work"))]),  # not a dated wait
+    ])
+    due = _kst_at("2026-12-15T09:00")
+    from datetime import timedelta
+    at_grace, past_grace = due + timedelta(hours=3), due + timedelta(hours=3, minutes=1)
+    assert [board.no_result_after_due(items[n], at_grace) for n in (1, 2, 3, 4)] == [False] * 4
+    assert [board.no_result_after_due(items[n], past_grace) for n in (1, 2, 3, 4)] == [True, True, False, False]
+    assert [board.classify(items[n], past_grace.date(), past_grace) for n in (1, 2, 3, 4)] == [
+        "noresult", "noresult", "refresh", "node"]
+    assert board.classify(items[1], past_grace.date()) == "date"  # no clock given -> old behaviour
+    legacy = {k: v for k, v in items[1].items() if k != "last_fleet_comment_at"}
+    assert board.classify(legacy, past_grace.date(), past_grace) == "date"  # snapshot from before the field
+
+
+def test_watch_noresult_alerts_once_per_due_and_retries(tmp_path):
+    from datetime import timedelta
+
+    def marker(due):
+        return ("2026-12-14T00:00:00Z", "seoseo-ai", m(waiting="date", node="beta", due=due, next_text="post | the <check>"))
+    items = _noresult_items(tmp_path, [(1, [marker("2026-12-15T09:00")]), (2, [marker("2026-12-15T10:00")]),
+                                       (3, [marker("2026-12-16T09:00")])])
+    state, spool = tmp_path / "state.json", tmp_path / "spool"
+    now = _kst_at("2026-12-15T13:30")  # #1 is 4.5 h past due, #2 3.5 h, #3 not yet due
+    r = board.watch_noresult(list(items.values()), now, state, spool, "hub")
+    assert (r["ok"], r["noresult"], r["new"], r["notified"]) == (True, 2, 2, True)
+    files = sorted(spool.glob("*.json"))
+    assert len(files) == 1 and oct(files[0].stat().st_mode & 0o777) == "0o600"
+    rec = json.loads(files[0].read_text(encoding="utf-8"))
+    assert rec["event"] == "WorkBoardNoResult" and rec["tier"] == "notice" and rec["node"] == "hub"
+    assert rec["dedup"].startswith("WorkBoardNoResult:")
+    assert "alpha-repo#1 · 담당 beta · 기한 2026-12-15T09:00" in rec["text"] and "alpha-repo#2" in rec["text"]
+    assert "alpha-repo#3" not in rec["text"] and "Private title" not in rec["text"] and BODY not in rec["text"]
+    assert "다음: post | the <check>" in rec["text"]  # chat text, not a table cell: no escaping
+    assert json.loads(state.read_text(encoding="utf-8")) == {
+        "alerted": {"alpha-repo#1": "2026-12-15T09:00", "alpha-repo#2": "2026-12-15T10:00"}}
+
+    again = board.watch_noresult(list(items.values()), now + timedelta(minutes=30), state, spool, "hub")
+    assert (again["new"], again["notified"]) == (0, False) and len(list(spool.glob("*.json"))) == 1
+
+    # #1 gets a new marker with a later due (moves out), #3 passes its due: only #3 is new
+    items2 = _noresult_items(tmp_path, [(1, [marker("2026-12-17T09:00")]), (2, [marker("2026-12-15T10:00")]),
+                                        (3, [marker("2026-12-16T09:00")])])
+    later = _kst_at("2026-12-16T12:30")
+    blocked = tmp_path / "not-a-dir"
+    blocked.write_text("x", encoding="utf-8")
+    failed = board.watch_noresult(list(items2.values()), later, state, blocked, "hub")
+    assert failed["ok"] is False and failed["new_items"] == ["alpha-repo#3"]
+    assert "alpha-repo#3" not in json.loads(state.read_text(encoding="utf-8"))["alerted"]  # not advanced
+    retry = board.watch_noresult(list(items2.values()), later, state, spool, "hub")
+    assert (retry["ok"], retry["new"], retry["notified"]) == (True, 1, True)
+    assert json.loads(state.read_text(encoding="utf-8")) == {
+        "alerted": {"alpha-repo#2": "2026-12-15T10:00", "alpha-repo#3": "2026-12-16T09:00"}}  # #1 forgotten
+
+    state.write_text("not json", encoding="utf-8")  # a damaged state file alerts again rather than crash
+    assert board.watch_noresult(list(items2.values()), later, state, spool, "hub")["new"] == 2
+
+
+def test_watch_noresult_lists_at_most_ten(tmp_path):
+    marker = ("2026-12-14T00:00:00Z", "seoseo-ai", m(waiting="date", node="beta", due="2026-12-15T09:00"))
+    items = _noresult_items(tmp_path, [(n, [marker]) for n in range(1, 14)])
+    board.watch_noresult(list(items.values()), _kst_at("2026-12-15T13:00"), tmp_path / "s.json", tmp_path / "sp", "hub")
+    text = json.loads(next((tmp_path / "sp").glob("*.json")).read_text(encoding="utf-8"))["text"]
+    assert text.startswith("⏰ 예약 결과 없음 13건") and text.count("\n- alpha-repo#") == 10 and "- 외 3건" in text
+
+
+def test_watch_noresult_cli_dry_run_queues_nothing(tmp_path):
+    marker = ("2026-11-01T00:00:00Z", "jinon86", m(waiting="date", node="beta", due="2026-11-02T09:00"))
+    gh = fake_gh(tmp_path, {"alpha-repo": [issue(1, comments=[marker])], "beta-repo": [issue(2)]}, {})
+    state = tmp_path / "state"
+    cmd = [sys.executable, str(HERE / "ccc-work-board.py"), "watch-noresult", "--org", ORG, "--gh-bin", str(gh),
+           "--state-dir", str(state), "--dry-run"]
+    out = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    assert out.returncode == 0, out.stdout + out.stderr
+    got = json.loads(out.stdout)
+    assert (got["noresult"], got["new"], got["notified"], got["new_items"]) == (1, 1, False, ["alpha-repo#1"])
+    assert not (state / board.NORESULT_STATE).exists() and not (state / "telegram-spool").exists()
+    cmd[-1] = "--spool"
+    out = subprocess.run(cmd + [str(tmp_path / "spool")], capture_output=True, text=True,
+                         env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "CCC_NODE": "hub"})
+    assert out.returncode == 0 and json.loads(out.stdout)["notified"] is True
+    assert json.loads(next((tmp_path / "spool").glob("*.json")).read_text(encoding="utf-8"))["node"] == "hub"
+
+
+def test_brief_and_page_explain_no_result(tmp_path):
+    from datetime import datetime, timezone
+    marker = ("2026-11-20T00:00:00Z", "jinon86", m(waiting="date", node="beta", due="2026-11-25T09:00"))
+    snap = board.collect(ORG, str(fake_gh(tmp_path, {"alpha-repo": [issue(1, comments=[marker])]}, {})),
+                         now=datetime(2026, 11, 28, 20, 30, tzinfo=timezone.utc))
+    briefs = board.build_briefs(snap)
+    assert [i["number"] for i in briefs["beta"]["noresult"]] == [1] and "due" not in briefs["beta"]
+    page = board.render_brief("beta", briefs["beta"], board._kst(snap["generated_at"]))
+    assert "결과 없음 (1건)" in page and "예약이 돌았는지" in page
+    board_page = board.render(snap, "DOC-77")
+    assert "## 결과 없음 (1건)" in board_page and "| 결과 없음 | 1 |" in board_page and "30분 감시" in board_page

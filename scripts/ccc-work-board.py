@@ -9,6 +9,12 @@ through the normal PR-first path (``wiki-agent write-path`` -> page -> ``wiki-ag
   ccc-work-board.py render  --snapshot SNAPSHOT.json [--doc-id DOC-N] [--out PAGE.md]
   ccc-work-board.py publish --snapshot SNAPSHOT.json [--page pages/current/work-board.md] [--dry-run]
   ccc-work-board.py run     --org ORG [--page …] [--dry-run] [--result-file P]
+  ccc-work-board.py watch-noresult --org ORG [--state-dir D] [--tier notice] [--dry-run]
+
+``watch-noresult`` (#3136) is the frequent companion of the daily page: it reads
+open issues only, finds dated waits that turned 「결과 없음」 (due passed more
+than 3 hours ago, no fleet comment since) and queues one owner notice per new
+batch through the push spool. It writes no Wiki page and no GitHub comment.
 
 What goes onto the page: repository name, number, title, labels, dates, the
 fields of the latest ``status:v1`` marker and of the latest ``issue-claim:v1``
@@ -25,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import html
 import importlib.util
 import json
@@ -52,15 +59,21 @@ DEFAULT_BRIEFS_PAGE = "pages/current/work-briefs.md"
 DEFAULT_FLEET_AUTHORS = ("jinon86", "seoseo-ai")
 STALE_DAYS = 14
 COMMENTS_PER_ITEM = 40
-BUCKETS = ("owner", "date", "node", "external", "refresh", "overdue", "invalid", "standing", "outside",
-           "unclassified")
+BUCKETS = ("owner", "date", "node", "external", "refresh", "noresult", "overdue", "invalid", "standing",
+           "outside", "unclassified")
 BUCKET_TITLE = {
     "owner": "오너 차례", "date": "날짜 대기", "node": "노드 작업", "external": "외부 대기",
-    "refresh": "표식 갱신 필요", "overdue": "기한 지남", "invalid": "표식 오류",
+    "refresh": "표식 갱신 필요", "noresult": "결과 없음", "overdue": "기한 지남", "invalid": "표식 오류",
     "standing": "상시 추적", "outside": "외부 작성", "unclassified": "분류 안 됨",
 }
 # Buckets that come from a status marker (the per-repository "표식 있음" count).
-MARKED_BUCKETS = ("owner", "date", "node", "external", "refresh", "overdue")
+MARKED_BUCKETS = ("owner", "date", "node", "external", "refresh", "noresult", "overdue")
+# #3136: a dated wait whose due passed this long ago with no fleet comment since is
+# 「결과 없음」 — the scheduled step most likely never ran or never reported.
+NORESULT_GRACE = timedelta(hours=3)
+NORESULT_EVENT = "WorkBoardNoResult"
+NORESULT_STATE = "work-board-noresult.json"
+NORESULT_LIST_MAX = 10
 # A standing tracker (an auto-updated report or to-do issue that is never "done")
 # carries this label; without a marker it is listed apart instead of as unclassified.
 STANDING_LABEL = "board:standing"
@@ -282,6 +295,22 @@ def collect(org: str, gh_bin: str = "gh", fleet: Sequence[str] = DEFAULT_FLEET_A
     }
 
 
+def collect_issues(org: str, gh_bin: str = "gh", fleet: Sequence[str] = DEFAULT_FLEET_AUTHORS) -> list:
+    """Open issues only, the same items as ``collect`` (#3136 watch).
+
+    No pull requests, closed issues or counts: the no-result watch runs every
+    30 minutes and needs nothing else (48 repositories took about 40 s on
+    2026-12-15, against about 70 s for a full collect)."""
+    items: list = []
+    for repo in _paged(gh_bin, _REPOS_Q, {"org": org}, ("organization", "repositories")):
+        name = repo.get("name") or ""
+        if not re.match(r"^[A-Za-z0-9._-]+$", name):
+            continue
+        for node in _paged(gh_bin, _ISSUES_Q, {"owner": org, "name": name}, ("repository", "issues")):
+            items.append(_item_from_issue(name, node, fleet))
+    return items
+
+
 # ---------------------------------------------------------------------------- node schedules (stage 3)
 
 SCHEDULES_SCHEMA = "ccc.work-board.schedules.v1"
@@ -384,6 +413,21 @@ def result_after_due(item: dict, now: datetime) -> bool:
     return later >= due_at and (marked is None or later > marked)
 
 
+def no_result_after_due(item: dict, now: datetime) -> bool:
+    """A dated wait whose due passed more than ``NORESULT_GRACE`` ago and whose
+    issue has had no fleet comment at or after ``due`` (#3136). Outside comments
+    do not count: they are not a result. A snapshot without the comment time
+    field (older than #3025) never qualifies."""
+    status = item.get("status") or {}
+    if status.get("waiting") != "date" or "last_fleet_comment_at" not in item:
+        return False
+    due_at = _due_at(status.get("due") or "")
+    if due_at is None or now - due_at <= NORESULT_GRACE:
+        return False
+    later = _kst(item.get("last_fleet_comment_at") or "")
+    return later is None or later < due_at
+
+
 def classify(item: dict, today: date, now: Optional[datetime] = None) -> str:
     status = item.get("status")
     if item.get("invalid") and (not status or (item.get("invalid_at") or "") > (item.get("status_at") or "")):
@@ -396,6 +440,8 @@ def classify(item: dict, today: date, now: Optional[datetime] = None) -> str:
         return "unclassified"
     if now is not None and result_after_due(item, now):
         return "refresh"
+    if now is not None and no_result_after_due(item, now):
+        return "noresult"
     due = _due_date(status.get("due") or "")
     if due is not None and due < today - timedelta(days=1):
         return "overdue"
@@ -468,6 +514,7 @@ _SECTIONS = (
     ("node", _STATUS_HEADER, _by_marker, _status_row),
     ("external", _STATUS_HEADER, _by_marker, _status_row),
     ("refresh", "| 저장소 | 이슈 | 표식의 다음 행동 | 노드 | 기한 | 기한 뒤 코멘트 |", _by_due, _refresh_row),
+    ("noresult", _STATUS_HEADER, _by_due, _status_row),
     ("overdue", _STATUS_HEADER, _by_due, _status_row),
     ("invalid", "| 저장소 | 이슈 | 오류 | 표식 |", lambda i: (i["repo"], i["number"]), _invalid_row),
     ("standing", "| 저장소 | 이슈 | 마지막 활동 | 생성 |", lambda i: (i["repo"], i["number"]), _plain_row),
@@ -483,7 +530,7 @@ def _render_head(out: list, doc_id: str, org: str, gen: datetime) -> None:
         "",
         f"{GENERATED_LINE}{gen.strftime('%Y-%m-%d %H:%M')} KST (매일)",
         f"> - 이 페이지: `{org}` 조직의 보관되지 않은 저장소 전체의 열린 이슈·PR과 최근 7일 닫힌 이슈를 매일 다시 모은 현황판이다. **손으로 고치지 말 것** — 다음 실행 때 덮어쓴다.",
-        "> - 분류: 이슈 코멘트의 가장 최근 `status:v1` 표식으로 오너 차례 · 날짜 대기 · 노드 작업 · 외부 대기를 나눈다. 기한 뒤 결과 코멘트가 달렸는데 표식이 그대로면 「표식 갱신 필요」, 기한이 하루 넘게 지났으면 「기한 지남」이다. 표식이 없으면 `board:standing` 라벨은 「상시 추적」, 외부 작성자의 이슈는 「외부 작성」, 나머지는 「분류 안 됨」이다.",
+        "> - 분류: 이슈 코멘트의 가장 최근 `status:v1` 표식으로 오너 차례 · 날짜 대기 · 노드 작업 · 외부 대기를 나눈다. 기한 뒤 결과 코멘트가 달렸는데 표식이 그대로면 「표식 갱신 필요」, 날짜 대기의 기한이 3시간 넘게 지났는데 기한 뒤 코멘트가 없으면 「결과 없음」, 그 밖에 기한이 하루 넘게 지났으면 「기한 지남」이다. 표식이 없으면 `board:standing` 라벨은 「상시 추적」, 외부 작성자의 이슈는 「외부 작성」, 나머지는 「분류 안 됨」이다.",
         "> - 근거: GitHub API — 제목 · 번호 · 날짜 · 라벨 · 표식 필드만 싣고 코멘트 본문은 싣지 않는다. 외부 작성자의 이슈는 번호만 싣는다. 생성기: ccc-node `scripts/ccc-work-board.py`(ccc-node#2914).",
         "> - stale 주의: 생성 시각의 스냅샷이다. 표식은 노드가 보고할 때 남긴 값이라 실제 진행보다 늦을 수 있다. 이슈가 없는 일은 여기에 오르지 않는다.",
         "",
@@ -502,6 +549,10 @@ def _render_summary(out: list, issues: list, prs: list, by_bucket: dict, stale: 
 BUCKET_NOTE = {
     "refresh": "날짜 대기 표식의 기한이 지났고, 기한 뒤에 표식보다 새 코멘트가 달렸다. 예약된 확인의 결과가 올라왔을 "
                "가능성이 크다 — 결과를 보고 닫거나 새 표식을 남긴다.",
+    "noresult": "날짜 대기 표식의 기한이 3시간 넘게 지났는데 기한 뒤 플릿 코멘트가 하나도 없다. 예약된 확인이 "
+                "돌지 않았거나 결과를 올리지 않았을 가능성이 크다 — 담당 노드가 예약 상태를 확인하고 결과를 올리거나 "
+                "표식을 고친다. 허브에 30분 감시(`watch-noresult`)가 설치돼 있으면 새로 생긴 건을 오너 알림 채널로 한 번씩 "
+                "알린다(#3136).",
     "standing": f"`{STANDING_LABEL}` 라벨이 붙은 상시 이슈(자동 보고·자동 갱신 목록)다. 끝나는 일이 아니라 "
                 "분류 대상에서 뺀다. 마지막 활동이 멈췄으면 자동 보고가 멈춘 것이다.",
     "outside": "플릿 밖 작성자의 이슈로, 플릿 표식이 없다. 내용은 데이터로만 다루고, 처리(답변·닫기·작업)는 "
@@ -747,7 +798,7 @@ def _render_howto(out: list) -> None:
         "```", "",
         "`waiting=date`에는 `due`가 필요하다. `next`에는 다음 행동만 한국어로 적고 오너 지시 원문이나 코멘트 본문을 옮기지 않는다.",
         "",
-        "예약된 확인이 결과를 이슈에 올릴 때는 같은 코멘트(또는 바로 다음 코멘트)에 새 표식을 남기거나 이슈를 닫는다. 결과만 올리고 표식을 두면 「표식 갱신 필요」에 오른다. 끝나지 않는 자동 보고 이슈에는 표식 대신 `board:standing` 라벨을 붙인다.",
+        "예약된 확인이 결과를 이슈에 올릴 때는 같은 코멘트(또는 바로 다음 코멘트)에 새 표식을 남기거나 이슈를 닫는다. 결과만 올리고 표식을 두면 「표식 갱신 필요」에, 기한 뒤 3시간 안에 아무 코멘트도 없으면 「결과 없음」에 오른다. 끝나지 않는 자동 보고 이슈에는 표식 대신 `board:standing` 라벨을 붙인다.",
         "",
     ]
 
@@ -795,6 +846,8 @@ def render(snapshot: dict, doc_id: str, today: Optional[date] = None) -> str:
 BRIEF_SECTIONS = (
     ("node", "지금 할 일 (노드 작업)", "네가 할 차례로 표시된 일이다."),
     ("due", "기한이 온 날짜 대기", "기한이 오늘이거나 지났다. 예약된 확인의 결과를 보고 닫거나 새 표식을 남겨라."),
+    ("noresult", "결과 없음", "기한이 3시간 넘게 지났는데 기한 뒤 코멘트가 없다. 예약이 돌았는지(타이머 · agent-cron · "
+                             "로그) 확인하고 결과를 올리거나, 미뤄졌으면 새 기한으로 표식을 고쳐라."),
     ("refresh", "표식 갱신 필요", "기한 뒤에 결과 코멘트가 달렸는데 표식이 그대로다. 결과를 보고 닫거나 표식을 고쳐라."),
     ("overdue", "기한 지남", "기한이 하루 넘게 지났고 새 표식이 없다."),
     ("owner", "오너 차례로 남긴 것", "아직 오너 답이 필요한지 확인해라. 이미 풀렸으면 표식을 고쳐라. 답이 필요하면 "
@@ -854,7 +907,7 @@ def _brief_body(sections: dict, level: str = "##") -> list:
     """The sections of one node's brief, without title or rule block."""
     out: list = []
     for key, title, hint in BRIEF_SECTIONS:
-        rows = sorted(sections.get(key) or [], key=_by_due if key in ("due", "refresh", "overdue") else _by_marker)
+        rows = sorted(sections.get(key) or [], key=_by_due if key in ("due", "noresult", "refresh", "overdue") else _by_marker)
         if not rows:
             continue
         out += [f"{level} {title} ({len(rows)}건)", "", hint, "", _STATUS_HEADER, "|---|---|---|---|---|---|"]
@@ -1090,8 +1143,110 @@ def _summary(snapshot: dict, result: dict) -> str:
     overlay = overlay_prs(i for i in snapshot.get("items") or [] if i.get("kind") == "pr")
     order = f" · overlay 순서 질문 1(PR {len(overlay)}건)" if len(overlay) >= 2 else ""
     return (f"현황판 {state}: 열린 이슈 {len(issues)} · 오너 차례 {c.get('owner', 0)} · 날짜 대기 {c.get('date', 0)} · "
-            f"표식 갱신 필요 {c.get('refresh', 0)} · 기한 지남 {c.get('overdue', 0)} · 분류 안 됨 {c.get('unclassified', 0)}"
-            f"{order}")
+            f"표식 갱신 필요 {c.get('refresh', 0)} · 결과 없음 {c.get('noresult', 0)} · 기한 지남 {c.get('overdue', 0)} · "
+            f"분류 안 됨 {c.get('unclassified', 0)}{order}")
+
+
+# ---------------------------------------------------------------------------- no-result watch (#3136)
+
+def _noresult_key(item: dict) -> str:
+    return f"{item['repo']}#{item['number']}"
+
+
+def _one_line(text: str, limit: int) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _noresult_text(new: list, total: int) -> str:
+    """One owner notice for the items that became 「결과 없음」 since the last run.
+
+    Marker fields only (repository, number, node, due, next) — never a title or
+    a comment body. The responsible node is named so the owner can hand it on."""
+    lines = [f"⏰ 예약 결과 없음 {len(new)}건 — 날짜 대기 표식의 기한이 3시간 넘게 지났는데 기한 뒤 코멘트가 "
+             f"없습니다(현황판 「결과 없음」 전체 {total}건, ccc-node#3136)."]
+    for item in sorted(new, key=_by_due)[:NORESULT_LIST_MAX]:
+        status = item.get("status") or {}
+        lines.append(f"- {item['repo']}#{item['number']} · 담당 {owner_node(item) or '—'} · 기한 {status.get('due') or '—'}"
+                     f" · 다음: {_one_line(status.get('next') or '—', 80)}")
+    if len(new) > NORESULT_LIST_MAX:
+        lines.append(f"- 외 {len(new) - NORESULT_LIST_MAX}건")
+    lines.append("담당 노드가 예약이 돌았는지 확인하고 결과를 올리거나 표식을 고치면 이 목록에서 빠집니다.")
+    return "\n".join(lines)
+
+
+def _write_push_notice(spool: Path, node: str, text: str, dedup: str, tier: str) -> bool:
+    """Queue one push record (``ts/event/node/text/dedup/tier``, the shape of
+    ``detached_jobs.write_notice``) for the bridge notifier; False when unwritable."""
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    record = {"ts": ts, "event": NORESULT_EVENT, "node": node, "text": text, "dedup": dedup, "tier": tier}
+    final = spool / f"{ts.replace(':', '-')}-{NORESULT_EVENT}-{os.getpid()}.json"
+    tmp = final.with_name(final.name + ".tmp")
+    try:
+        spool.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+        os.replace(tmp, final)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
+    return True
+
+
+def watch_noresult(items: list, now: datetime, state_file: Path, spool: Path, node: str,
+                   tier: str = "notice", dry_run: bool = False) -> dict:
+    """Alert once per (issue, due) that turned 「결과 없음」 since the last run.
+
+    ``state_file`` keeps ``{"alerted": {"repo#n": due}}`` for the items that are
+    still in the bucket, so an item that leaves it (a result came, the marker
+    moved) is forgotten and a new due alerts again. When the notice cannot be
+    queued the state is not advanced, so the next run tries again."""
+    now = now.astimezone(KST)
+    current = {_noresult_key(i): i for i in items
+               if i.get("kind", "issue") == "issue" and classify(i, now.date(), now) == "noresult"}
+    try:
+        alerted = json.loads(state_file.read_text(encoding="utf-8")).get("alerted") or {}
+        if not isinstance(alerted, dict):
+            alerted = {}
+    except (OSError, ValueError, AttributeError):
+        alerted = {}
+    due = {k: (i.get("status") or {}).get("due") or "" for k, i in current.items()}
+    new = [i for k, i in current.items() if alerted.get(k) != due[k]]
+    result = {"ok": True, "noresult": len(current), "new": len(new), "notified": False, "dry_run": dry_run,
+              "new_items": [_noresult_key(i) for i in sorted(new, key=_by_due)]}
+    if dry_run:
+        return result
+    if new:
+        digest = hashlib.sha1("\n".join(sorted(f"{_noresult_key(i)}@{due[_noresult_key(i)]}" for i in new))
+                              .encode("utf-8")).hexdigest()[:12]
+        if not _write_push_notice(spool, node, _noresult_text(new, len(current)), f"{NORESULT_EVENT}:{digest}", tier):
+            return {**result, "ok": False, "error": "push spool unwritable"}
+        result["notified"] = True
+    keep = {k: due[k] for k in current}
+    tmp = state_file.with_name(state_file.name + ".tmp")
+    tmp.write_text(json.dumps({"alerted": keep}, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, state_file)
+    return result
+
+
+def _cmd_watch_noresult(args: argparse.Namespace) -> int:
+    state = Path(args.state_dir)
+    state.mkdir(parents=True, exist_ok=True)
+    lock = open(state / "work-board-noresult.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise BoardError("another no-result watch holds the lock") from None
+    items = collect_issues(args.org, args.gh_bin, args.fleet_authors)
+    spool = Path(args.spool or os.environ.get("CCC_PUSH_SPOOL", "").strip() or state / "telegram-spool")
+    node = os.environ.get("CCC_NODE", "").strip() or os.uname().nodename.split(".")[0]
+    result = watch_noresult(items, datetime.now(timezone.utc), state / NORESULT_STATE, spool, node,
+                            args.tier, args.dry_run)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["ok"] else 1
 
 
 def _cmd_schedules(args: argparse.Namespace) -> int:
@@ -1159,6 +1314,14 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--page", default=os.environ.get("CCC_WORK_BOARD_BRIEFS_PAGE", "") or DEFAULT_BRIEFS_PAGE)
     p.add_argument("--file", default="", help="read the page from this file instead of wiki-agent load")
     p.add_argument("--wiki-agent-bin", default="wiki-agent")
+    p = sub.add_parser("watch-noresult", help="alert once per dated wait that turned 결과 없음 (#3136)")
+    p.add_argument("--org", required=True)
+    p.add_argument("--gh-bin", default="gh")
+    p.add_argument("--fleet-authors", type=_fleet, default=_fleet(os.environ.get("CCC_WORK_BOARD_FLEET_AUTHORS", "")))
+    p.add_argument("--state-dir", default=os.environ.get("CCC_STATE_DIR", str(Path.home() / ".claude/state")))
+    p.add_argument("--spool", default="", help="push spool folder (default: CCC_PUSH_SPOOL or <state-dir>/telegram-spool)")
+    p.add_argument("--tier", default="notice", choices=("info", "notice", "action", "critical"))
+    p.add_argument("--dry-run", action="store_true", help="classify and print; queue nothing, keep the state file")
     p = sub.add_parser("render")
     p.add_argument("--snapshot", required=True)
     p.add_argument("--doc-id", default="DOC-0")
@@ -1197,12 +1360,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             Path(args.out).write_text(json.dumps(snap, ensure_ascii=False, indent=1), encoding="utf-8")
             print(json.dumps({"ok": True, "items": len(snap["items"]), "repos": len(snap["repos"])}))
             return 0
-        if args.cmd == "schedules":
-            return _cmd_schedules(args)
-        if args.cmd == "briefs":
-            return _cmd_briefs(args)
-        if args.cmd == "my-brief":
-            return _cmd_my_brief(args)
+        simple = {"schedules": _cmd_schedules, "briefs": _cmd_briefs, "my-brief": _cmd_my_brief,
+                  "watch-noresult": _cmd_watch_noresult}
+        if args.cmd in simple:
+            return simple[args.cmd](args)
         if args.cmd == "render":
             snap = json.loads(Path(args.snapshot).read_text(encoding="utf-8"))
             page = render(snap, args.doc_id if args.doc_id != "DOC-0" else "DOC-1")

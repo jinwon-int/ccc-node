@@ -9,6 +9,7 @@
 #       [--service-name NAME] [--state-dir DIR]
 #       [--schedule-nodes a,b,c --self-node NAME]   # stage 3: node schedules over ssh
 #       [--briefs-page pages/current/work-briefs.md] # #2955: also publish per-node briefs
+#       [--noresult-on-calendar SPEC]                # #3136: frequent 「결과 없음」 watch
 #
 # The unit runs scripts/ccc-work-board.py once a day (default 05:30
 # Asia/Seoul — after the 04:45 node self-update). It reads open issues and PRs
@@ -16,6 +17,11 @@
 # runs `wiki-agent pr`; nothing is submitted when only the timestamp changed.
 # The unit needs the account's HOME (gh login, wiki-agent worktree), so it is
 # not sandboxed with ProtectSystem=strict like the read-only span view.
+#
+# --noresult-on-calendar SPEC (#3136, off by default) adds a second pair,
+# <service>-noresult.service/.timer, running `ccc-work-board.py watch-noresult`
+# on SPEC (e.g. '*:00/30'): open issues only, one owner notice per batch of
+# dated waits that turned 「결과 없음」. It writes no Wiki page.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -35,6 +41,8 @@ SCHEDULE_NODES="${CCC_WORK_BOARD_SCHEDULE_NODES:-}"
 SELF_NODE="${CCC_WORK_BOARD_SELF_NODE:-}"
 # Per-node briefs page (#2955). Empty = off (default).
 BRIEFS_PAGE="${CCC_WORK_BOARD_BRIEFS_PAGE:-}"
+# 「결과 없음」 watch calendar (#3136). Empty = off (default).
+NORESULT_CALENDAR="${CCC_WORK_BOARD_NORESULT_ON_CALENDAR:-}"
 
 usage() {
   cat <<'EOF'
@@ -43,6 +51,7 @@ Usage: install-work-board-timer.sh --org ORG [--dry-run|--apply] [--uninstall]
        [--service-name NAME] [--state-dir DIR]
        [--schedule-nodes a,b,c --self-node NAME]
        [--briefs-page pages/current/work-briefs.md]
+       [--noresult-on-calendar SPEC]
 
 Installs (or with --uninstall removes) the systemd service + timer that
 rebuilds the fleet work board Wiki page once a day on the hub node. Defaults
@@ -64,6 +73,7 @@ while [ $# -gt 0 ]; do
     --schedule-nodes) need_val "$1" "${2:-}"; SCHEDULE_NODES="$2"; shift ;;
     --self-node) need_val "$1" "${2:-}"; SELF_NODE="$2"; shift ;;
     --briefs-page) need_val "$1" "${2:-}"; BRIEFS_PAGE="$2"; shift ;;
+    --noresult-on-calendar) need_val "$1" "${2:-}"; NORESULT_CALENDAR="$2"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -75,6 +85,8 @@ done
 plain_path() { [[ "$1" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ "$1" != *..* ]]; }
 [[ "$SERVICE_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$ ]] || { echo "bad --service-name" >&2; exit 2; }
 [[ "$ON_CALENDAR" =~ ^[A-Za-z0-9*:,/\ ._~-]{1,80}$ ]] || { echo "bad --on-calendar" >&2; exit 2; }
+[ -z "$NORESULT_CALENDAR" ] || [[ "$NORESULT_CALENDAR" =~ ^[A-Za-z0-9*:,/\ ._~-]{1,80}$ ]] \
+  || { echo "bad --noresult-on-calendar" >&2; exit 2; }
 [[ "$TIMEOUT_START" =~ ^[0-9]{1,5}$ ]] || { echo "bad CCC_WORK_BOARD_TIMEOUT_START" >&2; exit 2; }
 plain_path "$ROOT" || { echo "repository path has characters a unit file cannot carry safely" >&2; exit 2; }
 plain_path "$HOME" || { echo "HOME has characters a unit file cannot carry safely" >&2; exit 2; }
@@ -82,19 +94,33 @@ plain_path "$STATE_DIR" || { echo "bad --state-dir (want a plain absolute path)"
 
 SERVICE_FILE="$SYSTEMD_DIR/$SERVICE_NAME.service"
 TIMER_FILE="$SYSTEMD_DIR/$SERVICE_NAME.timer"
+NR_NAME="$SERVICE_NAME-noresult"
+NR_SERVICE_FILE="$SYSTEMD_DIR/$NR_NAME.service"
+NR_TIMER_FILE="$SYSTEMD_DIR/$NR_NAME.timer"
+NR_PRESENT=0
+[ ! -e "$NR_SERVICE_FILE" ] && [ ! -e "$NR_TIMER_FILE" ] || NR_PRESENT=1
 
 if [ "$UNINSTALL" = 1 ]; then
   if [ "$APPLY" != 1 ]; then
     echo "# dry-run: would run $SYSTEMCTL disable --now $SERVICE_NAME.timer"
     echo "# dry-run: would remove $SERVICE_FILE and $TIMER_FILE"
+    if [ "$NR_PRESENT" = 1 ]; then
+      echo "# dry-run: would run $SYSTEMCTL disable --now $NR_NAME.timer"
+      echo "# dry-run: would remove $NR_SERVICE_FILE and $NR_TIMER_FILE"
+    fi
     echo "# dry-run: would run $SYSTEMCTL daemon-reload"
     echo "# the Wiki page and the state files are left in place"
     exit 0
   fi
   "$SYSTEMCTL" disable --now "$SERVICE_NAME.timer" 2>/dev/null || true
   rm -f "$SERVICE_FILE" "$TIMER_FILE"
+  if [ "$NR_PRESENT" = 1 ]; then
+    "$SYSTEMCTL" disable --now "$NR_NAME.timer" 2>/dev/null || true
+    rm -f "$NR_SERVICE_FILE" "$NR_TIMER_FILE"
+  fi
   "$SYSTEMCTL" daemon-reload
   printf 'removed %s and %s (Wiki page and state left in place)\n' "$SERVICE_FILE" "$TIMER_FILE"
+  [ "$NR_PRESENT" != 1 ] || printf 'removed %s and %s\n' "$NR_SERVICE_FILE" "$NR_TIMER_FILE"
   exit 0
 fi
 
@@ -165,13 +191,57 @@ WantedBy=timers.target
 EOF
 )"
 
+NR_SERVICE_CONTENT="$(cat <<EOF
+[Unit]
+Description=ccc-node work board watch (dated waits with no result 3 h after due)
+Documentation=https://github.com/jinwon-int/ccc-node/issues/3136
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=$ROOT
+Environment=HOME=$HOME
+Environment=CCC_STATE_DIR=$STATE_DIR
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/env python3 $ROOT/scripts/ccc-work-board.py watch-noresult --org $ORG --state-dir $STATE_DIR
+TimeoutStartSec=600
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+EOF
+)"
+
+NR_TIMER_CONTENT="$(cat <<EOF
+[Unit]
+Description=Watch the ccc-node work board for dated waits with no result
+Documentation=https://github.com/jinwon-int/ccc-node/issues/3136
+
+[Timer]
+OnCalendar=$NORESULT_CALENDAR
+AccuracySec=1min
+Unit=$NR_NAME.service
+
+[Install]
+WantedBy=timers.target
+EOF
+)"
+
 if [ "$APPLY" != 1 ]; then
   echo "# dry-run: would write $SERVICE_FILE"
   printf '%s\n' "$SERVICE_CONTENT"
   echo "# dry-run: would write $TIMER_FILE"
   printf '%s\n' "$TIMER_CONTENT"
+  if [ -n "$NORESULT_CALENDAR" ]; then
+    echo "# dry-run: would write $NR_SERVICE_FILE"
+    printf '%s\n' "$NR_SERVICE_CONTENT"
+    echo "# dry-run: would write $NR_TIMER_FILE"
+    printf '%s\n' "$NR_TIMER_CONTENT"
+  fi
   echo "# dry-run: would run $SYSTEMCTL daemon-reload"
   echo "# dry-run: would run $SYSTEMCTL enable --now $SERVICE_NAME.timer"
+  [ -z "$NORESULT_CALENDAR" ] || echo "# dry-run: would run $SYSTEMCTL enable --now $NR_NAME.timer"
   exit 0
 fi
 
@@ -180,6 +250,17 @@ mkdir -p "$SYSTEMD_DIR"
 printf '%s\n' "$SERVICE_CONTENT" > "$SERVICE_FILE"
 printf '%s\n' "$TIMER_CONTENT" > "$TIMER_FILE"
 chmod 0644 "$SERVICE_FILE" "$TIMER_FILE"
+if [ -n "$NORESULT_CALENDAR" ]; then
+  printf '%s\n' "$NR_SERVICE_CONTENT" > "$NR_SERVICE_FILE"
+  printf '%s\n' "$NR_TIMER_CONTENT" > "$NR_TIMER_FILE"
+  chmod 0644 "$NR_SERVICE_FILE" "$NR_TIMER_FILE"
+fi
 "$SYSTEMCTL" daemon-reload
 "$SYSTEMCTL" enable --now "$SERVICE_NAME.timer"
 printf 'installed %s and %s\n' "$SERVICE_FILE" "$TIMER_FILE"
+if [ -n "$NORESULT_CALENDAR" ]; then
+  "$SYSTEMCTL" enable --now "$NR_NAME.timer"
+  printf 'installed %s and %s\n' "$NR_SERVICE_FILE" "$NR_TIMER_FILE"
+elif [ "$NR_PRESENT" = 1 ]; then
+  printf 'note: %s is installed but --noresult-on-calendar was not given; left as it is\n' "$NR_NAME.timer"
+fi
