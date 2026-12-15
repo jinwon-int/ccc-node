@@ -11,8 +11,9 @@ recorded.
 
 The check is deliberately narrow and deterministic:
 
-* Code, URLs, paths and identifier-like tokens are removed first, so a block
-  that is mostly ``bridge/core/x.py`` or ``feat/3109-…`` is not judged at all.
+* Code spans, URLs, paths and identifier-like tokens are removed first, so a
+  block that is mostly ``bridge/core/x.py`` or ``feat/3109-…`` is not judged
+  at all. This is a linear token pass, not a regular expression.
 * Fewer than :data:`MIN_FOREIGN_LETTERS` letters left -> not judged (kept).
 * Korean is expected: the block is foreign only when Hangul carries less than
   :data:`MIN_EXPECTED_SHARE` of the remaining letters, with Hangul and other
@@ -23,7 +24,6 @@ The check is deliberately narrow and deterministic:
 
 from __future__ import annotations
 
-import re
 from typing import Final
 
 #: Values of ``CCC_CLAUDE_PROGRESS_LANGUAGE``. ``off`` keeps today's behaviour.
@@ -36,23 +36,11 @@ MIN_EXPECTED_SHARE: Final = 0.15
 #: letters; weighting keeps the share comparable with Latin text.
 DENSE_SCRIPT_WEIGHT: Final = 3
 
-_FENCED = re.compile(r"```.*?```", re.DOTALL)
-_INLINE_CODE = re.compile(r"`[^`\n]*`")
-_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
-# Tokens that are paths, identifiers, versions, refs or flags rather than prose:
-# anything with a slash, or an underscore, dot, colon, hash, at-sign or equals
-# *between* word characters (so a sentence-final period is not one), a leading
-# flag/ref sigil, a digit, an inner hyphen, or camelCase.
-_IDENTIFIER = re.compile(
-    r"(?<![\w])(?:"
-    r"\S*[/\\]\S*"
-    r"|[\w-]*\w(?:[_.:#@=][\w/-]+)+"
-    r"|[#@-]{1,2}[\w-]+"
-    r"|\w*\d\w*"
-    r"|\w+(?:-\w+)+"
-    r"|[a-z]+[A-Z]\w*"
-    r")(?![\w])"
-)
+#: Characters that make a whitespace-separated token a path, identifier,
+#: version, ref, flag or assignment rather than a prose word.
+_IDENTIFIER_CHARS: Final = frozenset("/\\_=@#<>{}[]|$%^*~+")
+#: Punctuation that may wrap a prose word ("(see", "works.", "'done',").
+_WRAPPING_PUNCTUATION: Final = "\"'`()[]{}<>.,;:!?…“”‘’「」『』《》"
 
 
 def _is_hangul(char: str) -> bool:
@@ -66,10 +54,38 @@ def _is_hangul(char: str) -> bool:
     )
 
 
+def _without_code(text: str, fence: str) -> str:
+    """Drop every ``fence``-delimited span; an unclosed fence drops the rest."""
+
+    return " ".join(text.split(fence)[0::2])
+
+
+def _is_identifier(token: str) -> bool:
+    if any(char in _IDENTIFIER_CHARS or char.isdigit() for char in token):
+        return True
+    # A dot, colon or hyphen *inside* the word (a.b.c, foo:bar, re-run,
+    # --flag); wrapping punctuation such as a sentence-final period is
+    # already stripped.
+    if any(char in ".:-" for char in token):
+        return True
+    # camelCase / PascalCase-with-inner-capital.
+    return any(a.islower() and b.isupper() for a, b in zip(token, token[1:]))
+
+
 def _prose(text: str) -> str:
-    for pattern in (_FENCED, _INLINE_CODE, _URL, _IDENTIFIER):
-        text = pattern.sub(" ", text)
-    return text
+    """``text`` without code spans, URLs, paths and identifier-like tokens.
+
+    Linear in the input: plain string splits and per-token character checks,
+    no backtracking regular expressions (CodeQL py/redos).
+    """
+
+    text = _without_code(_without_code(text, "```"), "`")
+    words: list[str] = []
+    for raw in text.split():
+        token = raw.strip(_WRAPPING_PUNCTUATION)
+        if token and not _is_identifier(token):
+            words.append(token)
+    return " ".join(words)
 
 
 def normalized_language(value: object) -> str:

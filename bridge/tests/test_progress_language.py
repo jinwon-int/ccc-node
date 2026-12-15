@@ -77,3 +77,22 @@ def test_setting_is_case_insensitive() -> None:
 def test_non_string_text_is_kept() -> None:
     assert is_other_language(None, "ko") is False  # type: ignore[arg-type]
     assert is_other_language(123, "ko") is False  # type: ignore[arg-type]
+
+
+def test_adversarial_input_is_judged_in_linear_time() -> None:
+    # CodeQL py/redos on the first draft: '0#' followed by many '-_' made a
+    # nested-quantifier regex backtrack exponentially. The token pass has no
+    # backtracking, so even very long hostile notes return immediately.
+    import time
+
+    hostile = [
+        "0#" + "-_" * 50_000,
+        "a." * 100_000,
+        "```" * 50_000,
+        "`" + "x" * 200_000,
+        ("word " * 40_000) + "0#" + "-_" * 10_000,
+    ]
+    started = time.monotonic()
+    for text in hostile:
+        is_other_language(text, "ko")
+    assert time.monotonic() - started < 2.0
