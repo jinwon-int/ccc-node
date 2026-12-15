@@ -2207,7 +2207,14 @@ async def test_turn_consumer_receives_danso_terminal_stall_floor(
 
 # ─── managed fleet rules (<HOME>/.pi/agent/AGENTS.md) ────────────────────────
 
-from telegram_bot.core.danso_runtime import FLEET_RULES_MARKER, install_danso_fleet_rules  # noqa: E402
+from telegram_bot.core.danso_runtime import (  # noqa: E402
+    FLEET_RULES_MARKER,
+    FLEET_RULES_TEMPLATE,
+    OPERATOR_RULES_FILE_MAX_BYTES,
+    OPERATOR_RULES_SOURCE,
+    OPERATOR_RULES_TOTAL_MAX_BYTES,
+    install_danso_fleet_rules,
+)
 
 
 def _rules_path(home: Path) -> Path:
@@ -2257,6 +2264,111 @@ def test_fleet_rules_never_overwrite_operator_file_or_symlink(tmp_path):
     _rules_path(home).symlink_to(other)
     assert install_danso_fleet_rules(home) == "operator-file"
     assert other.read_text(encoding="utf-8") == "x"
+
+
+def _operator_file(path: Path, text: str, mode: int = 0o600) -> Path:
+    path.write_text(text, encoding="utf-8")
+    path.chmod(mode)
+    return path
+
+
+def test_operator_rules_are_appended_after_the_managed_fleet_rules(tmp_path):
+    # #3167: node rules and the report style ride on the managed copy instead
+    # of replacing it, so the fleet rules keep following the repo.
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    node = _operator_file(tmp_path / "node-rules.md", "# Node rules\nuse wiki-agent first\n")
+    style = _operator_file(tmp_path / "ccc-report.md",
+                           "---\nname: ccc-report\ndescription: style\n---\n\n# Report style\n한국어로 보고\n",
+                           0o644)
+    template = FLEET_RULES_TEMPLATE.read_text(encoding="utf-8")
+    assert install_danso_fleet_rules(home, operator_files=(node, style)) == "installed"
+    body = _rules_path(home).read_text(encoding="utf-8")
+    assert body.startswith(template) and body.startswith(FLEET_RULES_MARKER)
+    assert body.index("# Node rules") < body.index("# Report style")
+    assert f"{OPERATOR_RULES_SOURCE}{node} -->" in body
+    assert f"{OPERATOR_RULES_SOURCE}{style} -->" in body
+    assert "name: ccc-report" not in body and "한국어로 보고" in body
+    assert stat.S_IMODE(_rules_path(home).stat().st_mode) == 0o600
+    assert install_danso_fleet_rules(home, operator_files=(node, style)) == "unchanged"
+    # An edited source is picked up on the next start; dropping the setting
+    # restores the plain managed copy byte for byte.
+    node.write_text("# Node rules v2\n", encoding="utf-8")
+    assert install_danso_fleet_rules(home, operator_files=(node, style)) == "installed"
+    assert "# Node rules v2" in _rules_path(home).read_text(encoding="utf-8")
+    assert install_danso_fleet_rules(home) == "installed"
+    assert _rules_path(home).read_text(encoding="utf-8") == template
+
+
+def test_operator_rules_skip_unsafe_missing_empty_and_over_budget_files(tmp_path, caplog):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    good = _operator_file(tmp_path / "good.md", "# good rules\n")
+    group_writable = _operator_file(tmp_path / "group-writable.md", "# writable rules\n", 0o664)
+    link = tmp_path / "link.md"
+    link.symlink_to(good)
+    missing = tmp_path / "missing.md"
+    front_matter_only = _operator_file(tmp_path / "front-matter-only.md", "---\nname: x\n---\n\n")
+    too_big = _operator_file(tmp_path / "too-big.md", "b" * (OPERATOR_RULES_FILE_MAX_BYTES + 1))
+    half = OPERATOR_RULES_TOTAL_MAX_BYTES // 2
+    first_half = _operator_file(tmp_path / "first-half.md", "f" * half)
+    second_half = _operator_file(tmp_path / "second-half.md", "s" * half)
+    files = (good, group_writable, link, missing, front_matter_only, too_big, first_half, second_half)
+    with caplog.at_level("WARNING"):
+        assert install_danso_fleet_rules(home, operator_files=files) == "installed"
+    body = _rules_path(home).read_text(encoding="utf-8")
+    assert body.startswith(FLEET_RULES_MARKER)
+    assert "# good rules" in body and "f" * half in body
+    for skipped in (group_writable, link, missing, front_matter_only, too_big, second_half):
+        assert f"{OPERATOR_RULES_SOURCE}{skipped} -->" not in body
+        assert any(str(skipped) in record.getMessage() for record in caplog.records), skipped
+    assert "# writable rules" not in body and "s" * half not in body
+    assert len(body.encode("utf-8")) <= OPERATOR_RULES_TOTAL_MAX_BYTES
+
+
+def test_operator_rules_never_touch_an_operator_written_agents_file(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    _private_agent_dir(home)
+    _rules_path(home).write_text("# operator instructions\n", encoding="utf-8")
+    node = _operator_file(tmp_path / "node-rules.md", "# Node rules\n")
+    assert install_danso_fleet_rules(home, operator_files=(node,)) == "operator-file"
+    assert _rules_path(home).read_text(encoding="utf-8") == "# operator instructions\n"
+
+
+def test_build_danso_runtime_appends_configured_operator_rules(configured, tmp_path):
+    node = _operator_file(tmp_path / "node-rules.md", "# Node rules from settings\n")
+    selected = configured.model_copy(update={
+        "danso_operator_rules_files": f" {node} {os.pathsep}{os.pathsep}{tmp_path / 'absent.md'}"})
+    assert probe_danso_readiness(selected) == (True, "")
+    build_danso_runtime(selected)
+    body = _rules_path(tmp_path / "private" / "home").read_text(encoding="utf-8")
+    assert body.startswith(FLEET_RULES_MARKER) and "# Node rules from settings" in body
+    assert f"{OPERATOR_RULES_SOURCE}{tmp_path / 'absent.md'} -->" not in body
+
+
+def test_operator_rules_files_load_from_the_environment(configured, tmp_path):
+    settings = Settings.load(
+        project_root=configured.project_root,
+        bot_env_file=tmp_path / "absent-operator-rules",
+        environ={
+            "TELEGRAM_BOT_TOKEN": "123456:synthetic",
+            "ALLOWED_USER_IDS": "[7]",
+            "CCC_AGENT_PROVIDER": "danso",
+            "CCC_DANSO_CLI_PATH": configured.danso_cli_path,
+            "CCC_DANSO_WORKSPACE": configured.danso_workspace,
+            "CCC_DANSO_STATE_DIR": str(tmp_path / "private-operator-rules"),
+            "OPENAI_API_KEY": "fixture-openai-key",
+            "CCC_DANSO_OPERATOR_RULES_FILES": f"/etc/node-rules.md{os.pathsep}/etc/style.md",
+        },
+    )
+    assert settings.danso_operator_rules_files == f"/etc/node-rules.md{os.pathsep}/etc/style.md"
+
+
+def test_operator_rules_relative_path_is_a_configuration_error(configured):
+    relative = configured.model_copy(update={"danso_operator_rules_files": "rules/node.md"})
+    ready, reason = probe_danso_readiness(relative)
+    assert not ready and "CCC_DANSO_OPERATOR_RULES_FILES" in reason
 
 
 def test_fleet_rules_can_be_disabled_and_fail_soft(tmp_path, monkeypatch):

@@ -20,7 +20,12 @@ from telegram_bot.core.memory_audience import audience_from_danso_environment, s
 from telegram_bot.core.skill_usage import SkillUsageSink
 from telegram_bot.core.turn_stall import register_turn_liveness
 from telegram_bot.utils.config import Settings
-from telegram_bot.utils.secure_fs import atomic_write_text, ensure_private_directory
+from telegram_bot.utils.secure_fs import (
+    SecureFsError,
+    atomic_write_text,
+    ensure_private_directory,
+    read_owner_only_bytes,
+)
 
 if TYPE_CHECKING:
     from telegram_bot.memory.distill_types import CodexTranscriptSnapshot, TranscriptBounds
@@ -199,6 +204,7 @@ def _is_glm_model(model: str, *, explicit_base: bool) -> bool:
 def _configuration(settings: Settings) -> tuple[str, Path]:  # noqa: C901 -- provider prerequisites plus opt-in long-task profile
     """Validate locally, without creating state or contacting any provider."""
     _validate_memory(settings)
+    danso_operator_rules_files(settings)
     if settings.memory_distill_provider == "danso" and settings.bridge_memory_mode != "audience-scoped":
         raise ValueError("Danso extraction requires audience-scoped memory")
     if settings.memory_distill_provider not in {"auto", "off", "danso"}:
@@ -453,8 +459,46 @@ FLEET_RULES_MARKER = "<!-- ccc-fleet-rules:"
 FLEET_RULES_TEMPLATE = Path(__file__).with_name("danso_fleet_rules.md")
 
 
+# Operator rules files (#3167). Danso puts AGENTS.md and the skill listing into
+# one 64 KiB context budget (danso src/context.rs CONTEXT_LIMIT), so the
+# composed file keeps room for the listing: each operator file is capped and
+# the whole AGENTS.md may not grow past OPERATOR_RULES_TOTAL_MAX_BYTES.
+OPERATOR_RULES_FILE_MAX_BYTES = 32 * 1024
+OPERATOR_RULES_TOTAL_MAX_BYTES = 40 * 1024
+OPERATOR_RULES_SOURCE = "<!-- ccc-operator-rules source="
+
+
+def danso_operator_rules_files(settings: Settings) -> tuple[Path, ...]:
+    """CCC_DANSO_OPERATOR_RULES_FILES as absolute paths; a relative one is a configuration error."""
+    raw = getattr(settings, "danso_operator_rules_files", None) or ""
+    paths: list[Path] = []
+    for item in raw.split(os.pathsep):
+        item = item.strip()
+        if not item:
+            continue
+        if "\x00" in item or not Path(item).is_absolute():
+            raise ValueError("CCC_DANSO_OPERATOR_RULES_FILES must list absolute paths")
+        paths.append(Path(item))
+    return tuple(paths)
+
+
+def _operator_rules_section(path: Path) -> str:
+    """One operator file as an AGENTS.md section; raises when it is unsafe or empty."""
+    data, _ = read_owner_only_bytes(path, max_bytes=OPERATOR_RULES_FILE_MAX_BYTES, require_nonempty=True)
+    text = data.decode("utf-8").replace("\r\n", "\n")
+    if text.startswith("---\n"):
+        _, closed, rest = text[4:].partition("\n---\n")
+        if closed:
+            text = rest
+    text = text.strip()
+    if not text:
+        raise ValueError("empty after front matter")
+    return f"\n\n{OPERATOR_RULES_SOURCE}{path} -->\n{text}\n"
+
+
 def install_danso_fleet_rules(private_home: Path, *, enabled: bool = True,
-                              template: Path = FLEET_RULES_TEMPLATE) -> str:
+                              template: Path = FLEET_RULES_TEMPLATE,
+                              operator_files: tuple[Path, ...] = ()) -> str:
     """Keep ``<HOME>/.pi/agent/AGENTS.md`` equal to the managed fleet rules.
 
     Danso reads ``$HOME/.pi/agent/AGENTS.md`` at every session start without
@@ -462,6 +506,9 @@ def install_danso_fleet_rules(private_home: Path, *, enabled: bool = True,
     materializer and native memory modes, so this is the one injection point
     every Danso session sees. Only a missing file or a file that starts with
     the managed marker is (re)written; an operator-written file is left alone.
+    ``operator_files`` (#3167) are appended after the fleet rules, in order;
+    an unsafe, missing or over-budget one is skipped with a warning and never
+    blocks the fleet rules.
     Never raises: a failure is logged and the runtime starts without it.
     Returns ``disabled``, ``installed``, ``unchanged``, ``operator-file`` or
     ``error``.
@@ -473,6 +520,7 @@ def install_danso_fleet_rules(private_home: Path, *, enabled: bool = True,
         body = template.read_text(encoding="utf-8")
         if not body.startswith(FLEET_RULES_MARKER):
             raise ValueError("fleet rules template lacks the managed marker")
+        body = _with_operator_rules(body, operator_files)
         ensure_private_directory(private_home / ".pi")
         ensure_private_directory(private_home / ".pi" / "agent")
         if target.is_symlink():
@@ -492,13 +540,29 @@ def install_danso_fleet_rules(private_home: Path, *, enabled: bool = True,
         return "error"
 
 
+def _with_operator_rules(body: str, operator_files: tuple[Path, ...]) -> str:
+    for path in operator_files:
+        try:
+            section = _operator_rules_section(path)
+        except (OSError, UnicodeError, ValueError, SecureFsError) as error:
+            logger.warning("danso operator rules: %s skipped (%s)", path, type(error).__name__)
+            continue
+        if len((body + section).encode("utf-8")) > OPERATOR_RULES_TOTAL_MAX_BYTES:
+            logger.warning("danso operator rules: %s skipped (AGENTS.md would exceed %d bytes)",
+                           path, OPERATOR_RULES_TOTAL_MAX_BYTES)
+            continue
+        body += section
+    return body
+
+
 def build_danso_runtime(settings: Settings) -> DansoRuntime:
     binary, root = _configuration(settings)
     tool_home = _validate_tool_home(settings)
     ensure_private_directory(root)
     private_home = root / "home"
     ensure_private_directory(private_home)
-    install_danso_fleet_rules(private_home, enabled=getattr(settings, "danso_fleet_rules", True))
+    install_danso_fleet_rules(private_home, enabled=getattr(settings, "danso_fleet_rules", True),
+                              operator_files=danso_operator_rules_files(settings))
     environment: dict[str, str | None] = {"PATH": os.defpath, "HOME": str(private_home)}
     if settings.danso_auth_mode == "chatgpt":
         environment["DANSO_CHATGPT_AUTH_FILE"] = settings.danso_chatgpt_auth_file
