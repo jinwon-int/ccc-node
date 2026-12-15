@@ -424,6 +424,14 @@ class Config(
                     "start (PR merge policy: self-serve cross-account approval, bounded "
                     "waiting). An operator-written AGENTS.md without the managed marker is "
                     "never overwritten.")
+    danso_operator_rules_files: Optional[str] = Field(
+        default=None, alias="CCC_DANSO_OPERATOR_RULES_FILES",
+        description="Absolute paths (os.pathsep-separated) of operator instruction files the "
+                    "bridge appends after the managed fleet rules in <danso HOME>/.pi/agent/"
+                    "AGENTS.md at every start (#3167), e.g. node rules converted from CLAUDE.md "
+                    "and output-styles/ccc-report.md. Read owner-only; a leading YAML front "
+                    "matter is dropped; unsafe, missing or over-budget files are skipped with "
+                    "a warning. Requires CCC_DANSO_FLEET_RULES (the default).")
     danso_provider_stream: bool = Field(
         default=False, alias="CCC_DANSO_PROVIDER_STREAM",
         description="Forward DANSO_PROVIDER_STREAM=1 so the native provider adapters use SSE "

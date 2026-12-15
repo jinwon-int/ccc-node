@@ -95,6 +95,30 @@ starts with the `<!-- ccc-fleet-rules:` marker is rewritten; an operator-written
 `AGENTS.md`, a symlink, or a group-writable `.pi` directory is left alone and
 logged. `CCC_DANSO_FLEET_RULES=false` turns the install off.
 
+**Operator rules files (#3167).** Danso reads no `CLAUDE.md`, no SessionStart
+context and no Claude output style, so a node's own instructions have to reach
+it through the same `AGENTS.md`. Instead of replacing the managed copy (which
+stops the fleet rules from following the repo), list the files in
+`CCC_DANSO_OPERATOR_RULES_FILES` — absolute paths separated by `:` — and the
+bridge appends their bodies, in order, after the fleet rules at every start:
+
+```dotenv
+CCC_DANSO_OPERATOR_RULES_FILES=/root/.config/ccc-danso/node-rules.md:/root/.claude/output-styles/ccc-report.md
+```
+
+Each section is preceded by a `<!-- ccc-operator-rules source=<path> -->`
+comment, and a leading YAML front matter is dropped, so an output-style file can
+be listed as is. Files are read like other owner-only inputs: a symlink, a file
+owned by another user, a group- or world-writable file, an empty one, or one
+over 32 KiB is skipped with a warning. Danso puts `AGENTS.md` and the skill
+listing into one 64 KiB context budget, so a file that would make the composed
+`AGENTS.md` larger than 40 KiB is skipped too. None of this blocks the fleet
+rules. A relative path is a configuration error (readiness fails). Edits are
+picked up at the next bridge start; the file keeps the managed marker, so
+dropping the setting restores the plain fleet rules. The operator files ride on
+the managed install: with `CCC_DANSO_FLEET_RULES=false`, or with an
+operator-written `AGENTS.md` in place, they are not installed.
+
 `CCC_DANSO_PROVIDER_STREAM=true` forwards `DANSO_PROVIDER_STREAM=1` to the
 native child so provider responses stream (danso #109 opt-in; default off).
 Without it a long generation sends no bytes until it finishes, which the
