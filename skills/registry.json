@@ -257,13 +257,13 @@
     {
       "audience": "shared",
       "classification": "claude-only",
-      "description": "Use when handing off unfinished multi-node work — mid-pilot, at session end with items outstanding, or moving a task to another node. Classify each item's approval gate, record where it may NOT run, verify each cited metric's counting method, and name prior errors so they aren't rediscovered.",
+      "description": "Use when handing off unfinished multi-node work (mid-pilot, at session end, to another node) or resuming it from a handoff, checkpoint or compaction summary. Classify each item's gate, record where it may NOT run, verify metric counting, name prior errors; on resume, re-measure git state first.",
       "files": 1,
       "managed": false,
       "name": "fleet-task-handoff-with-constraints",
       "source": "skills/fleet-task-handoff-with-constraints",
       "status": "active",
-      "tree_sha256": "9e89045b8d8f6433722f7bd27299a0486fba5177583287b70002d7050071e5f5"
+      "tree_sha256": "c2918d6972ecc424db0c5d5094b55b488bab20c69d5fec942476ba4573d86aba"
     },
     {
       "audience": "shared",
