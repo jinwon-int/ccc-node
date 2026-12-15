@@ -60,6 +60,12 @@ installers / the approval machinery are L3, a rename counts its old path, an
 all-L1 PR has a size limit) with every v0 rule still applied. It is never
 lower than v0 for the same PR, nothing reads it to decide, and ``summary``
 reports where the two part. ``tier`` prints both for a PR without recording.
+
+From ``v1c2`` another repository can declare its own categories in
+``.github/approval-candidate-rules.json`` on its BASE branch (never read from the
+PR head). The CI, approval-machinery and security categories always apply on
+top; without a readable, valid file the repository stays L3 as before.
+``rules-check`` validates such a file and shows the tier of sample paths.
 """
 from __future__ import annotations
 
@@ -73,6 +79,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -196,7 +203,8 @@ def classify(
 # The candidate is recorded beside the v0 tier so the two can be compared over a
 # window; nothing reads it to decide. It is never lower than v0 for the same PR.
 
-CANDIDATE_VERSION = "v1c1"
+# v1c2 (#2974 phase 2): repositories other than ccc-node may declare their own categories.
+CANDIDATE_VERSION = "v1c2"
 TIERS = ("L1", "L2", "L3")
 CANDIDATE_APPLIES_TO = ("jinwon-int/ccc-node",)
 CANDIDATE_FLEET_AUTHORS = ("jinon86", "seoseo-ai")
@@ -254,9 +262,12 @@ def glob_to_regex(pattern: str) -> "re.Pattern[str]":
     return re.compile("^" + out + "$")
 
 
-_CANDIDATE_COMPILED = tuple(
-    (name, tier, tuple(glob_to_regex(p) for p in pats), tuple(glob_to_regex(p) for p in excl))
-    for name, tier, pats, excl in CANDIDATE_CATEGORIES)
+def _compile(categories: tuple) -> tuple:
+    return tuple((name, tier, tuple(glob_to_regex(p) for p in pats), tuple(glob_to_regex(p) for p in excl))
+                 for name, tier, pats, excl in categories)
+
+
+_CANDIDATE_COMPILED = _compile(CANDIDATE_CATEGORIES)
 # Changes whenever a rule changes, so rows written under different rules can be told apart.
 CANDIDATE_RULES_DIGEST = hashlib.sha256(json.dumps(
     [CANDIDATE_VERSION, CANDIDATE_APPLIES_TO, CANDIDATE_FLEET_AUTHORS, CANDIDATE_LIMITS, CANDIDATE_CATEGORIES,
@@ -264,13 +275,91 @@ CANDIDATE_RULES_DIGEST = hashlib.sha256(json.dumps(
     sort_keys=True).encode("utf-8")).hexdigest()[:12]
 
 
+_BUILTIN_RULES = {"source": "builtin", "compiled": _CANDIDATE_COMPILED, "digest": CANDIDATE_RULES_DIGEST}
+
+# ---- repository-declared categories (#2974 phase 2) --------------------------
+#
+# The built-in categories describe ccc-node only. Another repository declares its
+# own in a file on its default branch, read from the PR's BASE ref — a PR cannot
+# lower its own tier by editing the file, and the file lives under ``.github/`` so
+# changing it is L3 (a person) like any CI change. These built-in categories apply
+# to every repository on top of what it declares; a declared category can only add.
+REPO_RULES_PATH = ".github/approval-candidate-rules.json"
+REPO_RULES_SCHEMA = "ccc.approval-candidate-rules.v1"
+ALWAYS_CATEGORIES = ("ci", "approval-machinery", "security")
+REPO_RULES_MAX_BYTES = 32 * 1024
+REPO_RULES_MAX_CATEGORIES = 40
+REPO_RULES_MAX_PATTERNS = 80
+_RULE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+_RULE_GLOB_RE = re.compile(r"^[A-Za-z0-9._@+*?/-]{1,200}$")
+_ALWAYS = tuple(c for c in CANDIDATE_CATEGORIES if c[0] in ALWAYS_CATEGORIES)
+
+
+def _rule_globs(value: object, *, required: bool) -> tuple:
+    if not isinstance(value, list) or len(value) > REPO_RULES_MAX_PATTERNS or (required and not value):
+        raise ValueError("paths")
+    for pat in value:
+        if (not isinstance(pat, str) or not _RULE_GLOB_RE.match(pat) or pat.startswith("/")
+                or ".." in pat.split("/")):
+            raise ValueError("pattern")
+    return tuple(value)
+
+
+def parse_repo_rules(text: str) -> tuple:
+    """The declared categories as ``(name, tier, paths, except)`` tuples. Anything unexpected
+    raises ``ValueError``: an unknown key, tier or schema, a pattern outside the plain glob
+    alphabet, an absolute or ``..`` pattern, an oversized file."""
+    if len(text.encode("utf-8")) > REPO_RULES_MAX_BYTES:
+        raise ValueError("too large")
+    doc = json.loads(text)
+    if not isinstance(doc, dict) or doc.get("schema") != REPO_RULES_SCHEMA or set(doc) - {"schema", "categories", "note"}:
+        raise ValueError("schema")
+    cats = doc.get("categories")
+    if not isinstance(cats, list) or not cats or len(cats) > REPO_RULES_MAX_CATEGORIES:
+        raise ValueError("categories")
+    out = []
+    for cat in cats:
+        if not isinstance(cat, dict) or set(cat) - {"name", "tier", "paths", "except", "note"}:
+            raise ValueError("category")
+        name, tier = cat.get("name"), cat.get("tier")
+        if not isinstance(name, str) or not _RULE_NAME_RE.match(name) or tier not in TIERS:
+            raise ValueError("name or tier")
+        out.append((name, tier, _rule_globs(cat.get("paths"), required=True),
+                    _rule_globs(cat.get("except", []), required=False)))
+    return tuple(out)
+
+
+def repo_rule_set(categories: tuple) -> dict:
+    """Declared categories plus the always-on ones, with a digest naming exactly this set."""
+    digest = hashlib.sha256(json.dumps([CANDIDATE_RULES_DIGEST, categories], sort_keys=True)
+                            .encode("utf-8")).hexdigest()[:12]
+    return {"source": "repo", "compiled": _compile(_ALWAYS + categories), "digest": digest}
+
+
+def resolve_rules(repo: str, meta: dict) -> tuple[Optional[dict], str]:
+    """``(rule set, gate)``: the built-in set for ccc-node, the declared set for a repository
+    whose base branch has a valid file, otherwise no set and the L3 rule that says why."""
+    if repo in CANDIDATE_APPLIES_TO:
+        return _BUILTIN_RULES, ""
+    declared = meta.get("candidate_rules")
+    state = declared.get("state") if isinstance(declared, dict) else "absent"
+    if state == "absent":
+        return None, "repo-not-covered"
+    if state != "ok":
+        return None, "repo-rules-unreadable"
+    try:
+        return repo_rule_set(parse_repo_rules(str(declared.get("text") or ""))), ""
+    except (ValueError, TypeError):
+        return None, "repo-rules-invalid"
+
+
 def _higher(a: str, b: str) -> str:
     return a if TIERS.index(a) >= TIERS.index(b) else b
 
 
-def candidate_path_tier(path: str) -> tuple[str, str]:
+def candidate_path_tier(path: str, compiled: Optional[tuple] = None) -> tuple[str, str]:
     """``(tier, label)`` for one path: the highest claiming category, never below v0's reading."""
-    hits = [(name, tier) for name, tier, pats, excl in _CANDIDATE_COMPILED
+    hits = [(name, tier) for name, tier, pats, excl in (compiled or _CANDIDATE_COMPILED)
             if any(p.match(path) for p in pats) and not any(p.match(path) for p in excl)]
     tier, label = "L3", "unlisted"
     if hits:
@@ -294,14 +383,14 @@ def candidate_files(meta: dict) -> Optional[list[dict]]:
             for r in rest if isinstance(r, dict)]
 
 
-def _candidate_gate(*, repo: str, nfiles: int, expected_files: int, author: str, approver: str,
+def _candidate_gate(*, rules_gate: str, nfiles: int, expected_files: int, author: str, approver: str,
                     cross_repository: bool, promotion: bool) -> str:
     """The rule that makes the PR L3 whatever it changes, or ``""``."""
     checks = (
         (bool(author and approver and author == approver), "self-approval"),
         (nfiles == 0, "no-evidence"),
         (expected_files != nfiles, "incomplete-files"),
-        (repo not in CANDIDATE_APPLIES_TO, "repo-not-covered"),
+        (bool(rules_gate), rules_gate),
         (author not in CANDIDATE_FLEET_AUTHORS, "author"),
         (cross_repository, "cross-repository"),
         (promotion, "promotion-branch"),
@@ -327,10 +416,13 @@ def _candidate_rule(top: str, lines: int, nfiles: int, q2: dict) -> tuple[str, s
 
 def candidate_classify(
     *, repo: str, files: Optional[list[dict]], expected_files: int, author: str, approver: str,
-    cross_repository: bool, promotion: bool, q2: dict,
+    cross_repository: bool, promotion: bool, q2: dict, meta: Optional[dict] = None,
 ) -> dict:
-    """The candidate tier as a row field. Fail-closed: no file list means L3, not determined."""
-    out = {"version": CANDIDATE_VERSION, "rules": CANDIDATE_RULES_DIGEST, "determined": files is not None}
+    """The candidate tier as a row field. Fail-closed: no file list means L3, not determined;
+    a repository without a usable rule set is L3 whatever it changes."""
+    rules, rules_gate = resolve_rules(repo, meta or {})
+    out = {"version": CANDIDATE_VERSION, "rules": (rules or _BUILTIN_RULES)["digest"],
+           "rules_source": rules["source"] if rules else "none", "determined": files is not None}
     if files is None:
         return {**out, "tier": "L3", "rule": f"{CANDIDATE_VERSION}.L3.no-file-list"}
     counts: dict[str, int] = {}
@@ -338,12 +430,13 @@ def candidate_classify(
     for row in files:
         lines += int(row.get("lines") or 0)
         tier, label = "L3", "unlisted"  # a row without any path
-        named = [candidate_path_tier(p) for p in (row.get("path"), row.get("previous_path")) if p]
+        named = [candidate_path_tier(p, (rules or _BUILTIN_RULES)["compiled"])
+                 for p in (row.get("path"), row.get("previous_path")) if p]
         if named:  # a rename keeps the higher of its old and its new path
             tier, label = max(named, key=lambda found: TIERS.index(found[0]))
         counts[label] = counts.get(label, 0) + 1
         top = _higher(top, tier)
-    gate = _candidate_gate(repo=repo, nfiles=len(files), expected_files=expected_files, author=author,
+    gate = _candidate_gate(rules_gate=rules_gate, nfiles=len(files), expected_files=expected_files, author=author,
                            approver=approver, cross_repository=cross_repository, promotion=promotion)
     tier, rule = ("L3", gate) if gate else _candidate_rule(top, lines, len(files), q2)
     return {**out, "tier": tier, "rule": f"{CANDIDATE_VERSION}.{tier}.{rule}", "files": len(files),
@@ -357,7 +450,7 @@ def candidate_for(*, repo: str, meta: dict, author: str, approver: str, promotio
         return candidate_classify(
             repo=repo, files=candidate_files(meta), expected_files=expected if isinstance(expected, int) else -1,
             author=author, approver=approver, cross_repository=bool(meta.get("isCrossRepository")),
-            promotion=promotion, q2=q2)
+            promotion=promotion, q2=q2, meta=meta)
     except Exception:  # the candidate is an extra field, never a reason to lose a row
         return {"version": CANDIDATE_VERSION, "rules": CANDIDATE_RULES_DIGEST, "determined": False,
                 "tier": "L3", "rule": f"{CANDIDATE_VERSION}.L3.error"}
@@ -418,6 +511,25 @@ def fetch_rest_files(repo: str, pr: int) -> list[dict]:
     return json_pages(out)
 
 
+def fetch_repo_rules(repo: str, base: str) -> dict:
+    """The declared categories file on the PR's BASE branch (never its head): ``{"state": "ok",
+    "text": ...}``, ``{"state": "absent"}`` on a 404, ``{"state": "unreadable"}`` otherwise."""
+    if not re.match(r"^[A-Za-z0-9._/-]{1,200}$", base or ""):
+        return {"state": "unreadable"}
+    try:
+        proc = subprocess.run(
+            ["gh", "api", "-H", "Accept: application/vnd.github.raw",
+             f"repos/{repo}/contents/{REPO_RULES_PATH}?ref={urllib.parse.quote(base, safe='')}"],
+            capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"state": "unreadable"}
+    if proc.returncode == 0:
+        return {"state": "ok", "text": proc.stdout}
+    if "HTTP 404" in (proc.stderr or ""):
+        return {"state": "absent"}
+    return {"state": "unreadable"}
+
+
 def fetch_pr(repo: str, pr: int) -> dict:
     out = subprocess.run(
         ["gh", "pr", "view", str(pr), "--repo", repo, "--json",
@@ -429,6 +541,8 @@ def fetch_pr(repo: str, pr: int) -> dict:
         meta["rest_files"] = fetch_rest_files(repo, pr)
     except Exception:
         pass
+    if repo not in CANDIDATE_APPLIES_TO:  # one more read-only call, only where the built-in set does not apply
+        meta["candidate_rules"] = fetch_repo_rules(repo, str(meta.get("baseRefName") or ""))
     return meta
 
 
@@ -596,6 +710,22 @@ def cmd_tier(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rules_check(args: argparse.Namespace) -> int:
+    """Validate a declared categories file; with paths, print the candidate tier of each.
+    Exit 0 valid, 1 invalid (the recorder would then keep the repository at L3)."""
+    try:
+        cats = parse_repo_rules(Path(args.file).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc) or type(exc).__name__}, ensure_ascii=False))
+        return 1
+    rules = repo_rule_set(cats)
+    tiers = {p: list(candidate_path_tier(p, rules["compiled"])) for p in args.paths}
+    print(json.dumps({"ok": True, "version": CANDIDATE_VERSION, "rules": rules["digest"],
+                      "categories": [{"name": n, "tier": t} for n, t, _, _ in cats],
+                      "always": list(ALWAYS_CATEGORIES), "paths": tiers}, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
 # ---- summary ---------------------------------------------------------------
 
 def resolve_asks(rows: Iterable[dict], *, until: float) -> dict:
@@ -660,6 +790,13 @@ def _ask_metrics(rows: list[dict], *, since: float, until: float, tier_of=lambda
     }
 
 
+def _count(values: Iterable[str]) -> dict:
+    out: dict[str, int] = {}
+    for v in values:
+        out[v] = out.get(v, 0) + 1
+    return dict(sorted(out.items()))
+
+
 def _candidate_metrics(rows: list[dict], sel: list[dict], *, since: float, until: float) -> dict:
     """The candidate tier over the same approvals, and where it parts from v0."""
     have = [r for r in sel if _candidate_tier(r)]
@@ -680,6 +817,8 @@ def _candidate_metrics(rows: list[dict], sel: list[dict], *, since: float, until
     asks = _ask_metrics(rows, since=since, until=until, tier_of=_candidate_tier)
     return {
         "version": CANDIDATE_VERSION, "approvals": len(have), "by_tier": by_tier,
+        "versions": sorted({str(r["candidate"].get("version") or "") for r in have}),
+        "by_source": _count(str(r["candidate"].get("rules_source") or "builtin") for r in have),
         "by_rule": dict(sorted(by_rule.items())),
         "undetermined": sum(1 for r in have if not r["candidate"].get("determined")),
         "rules": sorted({str(r["candidate"].get("rules") or "") for r in have}),
@@ -783,6 +922,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     t.add_argument("--promotion", action="store_true", help="the PR targets a promotion branch")
     t.add_argument("--pr-json-file", help="use this gh pr view JSON instead of calling gh (tests)")
     t.add_argument("--state-dir")
+    c = sub.add_parser("rules-check", help="validate a repository's declared candidate categories; show sample tiers")
+    c.add_argument("--file", required=True, help=f"the {REPO_RULES_PATH} to check")
+    c.add_argument("paths", nargs="*", help="sample paths to classify with the declared set")
     s = sub.add_parser("summary", help="Q5 metrics over a window (default: the last N days)")
     s.add_argument("--days", type=int, default=14)
     s.add_argument("--since", help="window start, ISO-8601 with offset (e.g. 2026-10-28T04:22:00+09:00)")
@@ -797,7 +939,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("delegated-approval shadow: --detail is a class label, not text", file=sys.stderr)
         return 0
     return {"record": cmd_record, "ask": cmd_ask, "decide": cmd_decide, "summary": cmd_summary,
-            "tier": cmd_tier}[args.cmd](args)
+            "tier": cmd_tier, "rules-check": cmd_rules_check}[args.cmd](args)
 
 
 if __name__ == "__main__":
