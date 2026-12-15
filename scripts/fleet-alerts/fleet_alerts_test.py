@@ -980,6 +980,35 @@ class ReplyChoiceCardTest(_Base):
                     "1. (추천) ok p3tw6n", "1. (권장) ok p3tw6n — 확인만", "1. (권장) ok p3tw6n\n2. hold p3tw6n"):
             self.assertIsNone(reply.parse_reply(bad), bad)
 
+    def _alert(self, aid: str) -> str:
+        return f"[node-a] #{aid} 🔔 ccc-node [DetachedJob]\n등급: action\n\n❌ 분리 작업 종료 EXIT=3\n\n{outbox.reply_choices(aid)}"
+
+    def test_quoted_card_answer_parses_on_its_body(self) -> None:
+        # #3173: since family-messenger#1039 §10 a card answer carries a quote head (raw, bot miss) ...
+        self.assertEqual(reply.parse_reply("> 플릿봇 #3221: [답변 필요] 하나만 선택 · 2개\n\n1. ok skr7mu"), ("ok", "skr7mu"))
+        self.assertEqual(reply.parse_reply("> [답변 필요] 하나만 선택 · 2개\n\nhold #SKR7MU"), ("hold", "skr7mu"))
+        # ... or the bot's expansion with the whole original alert, whose own choice lines are not the answer
+        expanded = f"[답장 대상 #3221 · fleet]\n{self._alert('skr7mu')}\n\n"
+        self.assertEqual(reply.parse_reply(expanded + "1. ok skr7mu"), ("ok", "skr7mu"))
+        self.assertEqual(reply.parse_reply(expanded + "2. hold skr7mu"), ("hold", "skr7mu"))
+        self.assertEqual(reply.parse_reply(expanded + "(권장) ok skr7mu\n"), ("ok", "skr7mu"))
+
+    def test_quoted_original_is_never_read_as_the_answer(self) -> None:
+        expanded = f"[답장 대상 #3221 · fleet]\n{self._alert('skr7mu')}\n\n"
+        for body in ("답변 안 함", "2", "ok", "고마워", "ok skr7mu please", "x" * 80, "ok skr7mu\n\n확인만"):
+            self.assertIsNone(reply.parse_reply(expanded + body), body)
+        for bad in (
+            "> 1. ok skr7mu\n\n그냥 메모",        # an ok line in the quote head is not the answer
+            "> 플릿봇 #3221: 요약\nok skr7mu",      # no blank line after the head
+            "> a\n> b\n\nok skr7mu",               # two head lines: not a 한데 quote
+            "> \n\nok skr7mu",                     # empty head
+            "[답장 대상 #3221 · fleet]\nok skr7mu",  # expansion without the body gap
+            "[답장 대상 #x · fleet]\n원문\n\nok skr7mu",  # not the bot's header
+            f"{self._alert('skr7mu')}\n\nok skr7mu",  # an alert pasted without a quote head stays one blob
+        ):
+            self.assertIsNone(reply.parse_reply(bad), bad)
+        self.assertEqual(reply.reply_body("ok skr7mu"), "ok skr7mu")  # unquoted text is untouched
+
     def test_choice_block_items_round_trip_through_the_parser(self) -> None:
         block = outbox.reply_choices("p3tw6n")
         lines = block.split("\n")

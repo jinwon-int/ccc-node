@@ -6,7 +6,8 @@ owner's verified, pinned devices), and the 「한데」 lane sees ``turn`` frame
 whose ``sender`` is ``@<device>:hande`` (MLS-authenticated by the relay bot;
 only devices of the owner actor count). Parsing is **deterministic** — a
 regular expression, no model — so text inside an alert body can never be
-mistaken for a reply, and nothing here executes anything: a reply only
+mistaken for a reply (a quoted reply is judged on the owner's own body
+only, #3173), and nothing here executes anything: a reply only
 writes a ``reply`` receipt (which stops the 15-minute re-notify) and queues a
 short acknowledgement row (internal tier ``ack``) so the owner sees it landed
 in both rooms.
@@ -37,6 +38,16 @@ REPLY_RE = re.compile(
     r"^\s*(?:[0-9]{1,2}[.)][ \t]+)?(?:\((?:권장|recommended)\)[ \t]+)?(ok|hold)\s+#?([0-9a-z]{6})\s*$",
     re.IGNORECASE,
 )
+# 「한데」 card answers and replies arrive quoted (family-messenger#1039 §10, #3173).
+# The app sends one ``> <label> #<seq>: <summary>`` head line, a blank line, then
+# the owner's body (iOS ``ReplyQuote``). When the quoted message is still in its
+# buffer, the bot replaces that head with ``[답장 대상 #<seq> · <label>]``, the
+# whole original, a blank line and the body (native-mls-bot ``reply_quote.rs``).
+# Only the body is the owner's reply. The quoted original is often the alert
+# itself, whose own ``1. ok <id>`` / ``2. hold <id>`` choice lines must never
+# count as an answer.
+QUOTE_HEAD_RE = re.compile(r"> [^\n]+\n\n")
+EXPANDED_HEAD_RE = re.compile(r"\[답장 대상 #[0-9]{1,18} · [^\n]*\]\n")
 ACK_TIER = "ack"
 REPLY_CHANNEL = "reply"
 ACTIONABLE_TIERS = ("action", "critical")
@@ -44,9 +55,26 @@ WHO_MAX = 64
 KST_LABEL = "Asia/Seoul"
 
 
+def reply_body(text: str) -> str:
+    """The owner's own text of a quoted reply; ``text`` unchanged when it carries no quote head."""
+    if EXPANDED_HEAD_RE.match(text):
+        # The bot trims the original's end and appends ``\n\n<body>``. The body
+        # is never blank, so the body (or its last paragraph) follows the last gap.
+        gap = text.rfind("\n\n")
+        return text[gap + 2:] if gap >= 0 else ""
+    head = QUOTE_HEAD_RE.match(text)
+    return text[head.end():] if head else text
+
+
 def parse_reply(text: object) -> Optional[tuple[str, str]]:
-    """``(verb, alert_id)`` for an exact ``ok <id>`` / ``hold <id>`` line (optionally ``1. ok <id>`` / ``1. (권장) ok <id>``), else None."""
-    if not isinstance(text, str) or len(text) > 64:
+    """``(verb, alert_id)`` for an exact ``ok <id>`` / ``hold <id>`` line (optionally ``1. ok <id>`` / ``1. (권장) ok <id>``), else None.
+
+    A quoted reply (see ``QUOTE_HEAD_RE`` / ``EXPANDED_HEAD_RE``) is judged on its body alone.
+    """
+    if not isinstance(text, str):
+        return None
+    text = reply_body(text)
+    if len(text) > 64:
         return None
     m = REPLY_RE.match(text)
     if not m:
