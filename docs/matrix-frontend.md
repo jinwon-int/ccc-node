@@ -701,6 +701,12 @@ through a few channel ports:
   path posts the notice, claims the offer once and issues the explicit resume,
   with the same stale-lock retry as Telegram (#1888). Off, or ineligible, the
   scan just offers the menu; answer `1`.
+- With `CCC_TELEGRAM_DANSO_RECOVERY_AUTO_RESUME_ON_FAILURE=true` (#3171) a
+  failed turn that stopped on its own (`danso_compaction`, `danso_timeout`,
+  `danso_provider_timeout`) over a `ready`/`paused` + `resume_allowed` journal
+  resumes inside that same served turn instead of offering the menu (notice
+  first, at most 3 in a row, one per fingerprint); see
+  `docs/danso-telegram.md`.
 
 ## External waits — CI promises from a Matrix room are watched (#1934)
 

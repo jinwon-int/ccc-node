@@ -17,7 +17,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from telegram_bot.core.danso_recovery_flow import AUTO_RESUME_NOTICE, OFFER, RECOVERY_TEXT_MENU
+from telegram_bot.core.danso_recovery_flow import (
+    AUTO_RESUME_FAILURE_NOTICE,
+    AUTO_RESUME_NOTICE,
+    OFFER,
+    RECOVERY_TEXT_MENU,
+)
 from telegram_bot.core.danso_worker import TASK_RESUME_CONTROL
 from telegram_bot.core.project_chat_types import ChatResponse
 from test_danso_recovery import snapshot
@@ -349,3 +354,45 @@ async def test_foreign_or_malformed_self_jobs_never_dispatch(tmp_path: Path, roo
     await bot.runner.run(bad, sink=FakeSink(), session_id=None, room_kind="direct")
     assert chat.calls == []
     assert (await _session(bot, manager))[OFFER]["token"]  # owner's offer still pending
+
+
+# ---- #3171: post-failure automatic resume inside the failed room turn
+
+
+async def _failing_then_ok(chat: RecoveryProjectChat, code: str = "danso_compaction") -> None:
+    chat.response = ChatResponse(content="❌ Processing failed: compaction", success=False, session_id="sid", failure_code=code)
+
+    async def on_process(kwargs: dict[str, Any]) -> None:
+        if len(chat.calls) >= 2:
+            chat.response = ChatResponse(content="continued", session_id="sid")
+
+    chat.on_process = on_process
+
+
+@pytest.mark.anyio
+async def test_self_stopped_failure_resumes_in_the_same_turn_when_opted_in(tmp_path: Path, room_config: dict[str, Any]) -> None:
+    bot, chat, manager, transport = await _danso_bot(tmp_path, state="ready", allowed=True)
+    bot._settings.danso_recovery_auto_resume_on_failure = True
+    await _failing_then_ok(chat)
+    await _turn(bot, "do the long thing")
+    assert len(chat.calls) == 2
+    assert chat.calls[1]["user_message"] == TASK_RESUME_CONTROL and chat.calls[1]["resume_task"] is True
+    texts = [text for _room, text in transport.notices]
+    assert any(text.startswith(AUTO_RESUME_FAILURE_NOTICE.split("(")[0]) and "danso_compaction" in text for text in texts)
+    assert all(RECOVERY_TEXT_MENU not in text for text in texts)
+    assert any("continued" in text for text in texts)
+    assert OFFER not in await _session(bot, manager)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("why", ["opt_in_off", "user_stop", "not_resumable"])
+async def test_post_failure_menu_is_kept_when_not_eligible(tmp_path: Path, room_config: dict[str, Any], why: str) -> None:
+    bot, chat, manager, transport = await _danso_bot(
+        tmp_path, state="pending_provider" if why == "not_resumable" else "ready",
+        allowed=why != "not_resumable")
+    bot._settings.danso_recovery_auto_resume_on_failure = why != "opt_in_off"
+    await _failing_then_ok(chat, "danso_cancelled" if why == "user_stop" else "danso_compaction")
+    await _turn(bot, "do the long thing")
+    assert len(chat.calls) == 1
+    assert len(transport.notices) == 1 and RECOVERY_TEXT_MENU in transport.notices[0][1]
+    assert (await _session(bot, manager))[OFFER]["token"]

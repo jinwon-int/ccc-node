@@ -539,6 +539,23 @@ unchanged journal that was already offered") deliberately does not apply to an
 automatic resume — it suppresses a repeated menu, not a different action. With
 the opt-in off, the restart still shows no duplicate menu.
 
+Post-failure automatic resume (opt-in
+`CCC_TELEGRAM_DANSO_RECOVERY_AUTO_RESUME_ON_FAILURE`, owner request 2026-12-15,
+#3171) is independent of the restart-only switch. Right after a turn that
+stopped on its own — `danso_compaction`, `danso_timeout` or
+`danso_provider_timeout` — the post-failure entry re-reads the journal and, when
+it validates as `ready`/`paused` with `resume_allowed=true`, posts a body-free
+notice (`n/3`) and takes the same one-shot explicit `/task_resume` path instead
+of the menu. `/stop` (`danso_cancelled`), a cooperative pause
+(`danso_task_paused`), every other failure code, uncertain or budget-exhausted
+journals and `/task_recover` keep the menu. Loops are bounded twice: one
+automatic attempt per journal fingerprint (a resume that leaves the journal
+byte-identical gets the menu), and at most 3 consecutive automatic resumes
+without a successful turn in between (process-local count, reset by any
+successful turn). A continue — chosen or automatic — that fails again goes
+through the same post-failure entry. If the notice cannot be delivered nothing
+is resumed and the menu is offered instead.
+
 Two native `--task-status` fields are easy to misread next to this feature:
 
 - `recovery.automatic_resume_allowed` is a **constant `false`** — a contract

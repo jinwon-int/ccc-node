@@ -1425,6 +1425,23 @@ class Config(
             "decision 2026-09-21)."
         ),
     )
+    danso_recovery_auto_resume_on_failure: bool = Field(
+        default=False,
+        alias="CCC_TELEGRAM_DANSO_RECOVERY_AUTO_RESUME_ON_FAILURE",
+        description=(
+            "#3171: right after a Danso turn that stopped on its own "
+            "(danso_compaction, danso_timeout, danso_provider_timeout), when the "
+            "re-read native journal validates as ready/paused with "
+            "resume_allowed=true, resume it through the existing explicit "
+            "/task_resume path after a body-free notice instead of showing the "
+            "recovery menu. At most one automatic resume per journal "
+            "fingerprint and at most 3 consecutive automatic resumes without a "
+            "successful turn; /stop, cooperative pauses, uncertain or "
+            "budget-exhausted states and /task_recover keep the menu. "
+            "Independent of the restart-only CCC_TELEGRAM_DANSO_RECOVERY_AUTO_RESUME. "
+            "Default OFF; enable per node."
+        ),
+    )
     danso_recovery_auto_resume_retry_delay_seconds: int = Field(
         default=10,
         ge=0,

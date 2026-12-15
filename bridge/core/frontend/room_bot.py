@@ -2564,14 +2564,22 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         return _NoticeBotPort(self)
 
     async def _auto_resume_danso_recovery(
-        self, key: Any, user_id: int, chat_id: int, token: str, epoch: int, route: Any, snapshot: Any, offer: Any
+        self, key: Any, user_id: int, chat_id: int, token: str, epoch: int, route: Any, snapshot: Any, offer: Any,
+        *, failure_code: str | None = None,
     ) -> bool:
         """Outside a served turn (restart scan) hand the resume to the transport as a
-        self-job; inside one (that self-job running) do the mixin's automatic resume
-        with this room's sink. (#1895 PR-A2)"""
+        self-job; inside one (that self-job running, or the failed turn itself for
+        #3171) do the mixin's automatic resume with this room's sink. (#1895 PR-A2)"""
 
         if self._active_sink is not None:
-            return await super()._auto_resume_danso_recovery(key, user_id, chat_id, token, epoch, route, snapshot, offer)
+            return await super()._auto_resume_danso_recovery(
+                key, user_id, chat_id, token, epoch, route, snapshot, offer, failure_code=failure_code
+            )
+        if failure_code is not None:
+            # A post-failure offer outside a served turn has no sink to resume
+            # into; the caller falls back to the menu. The restart-only
+            # self-job below would re-check under the other opt-in.
+            return False
         transport = self._transport
         room = self.room_for_chat(int(chat_id))
         enqueue = getattr(transport, "enqueue_self_job", None)
@@ -2728,8 +2736,9 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
                 key, user_id, chat_id, epoch, route, current, snapshot, response):
             response = await dispatch()  # #1888 stale-lock retry, same rules as Telegram
         await self._send_smart(chat_id, response.content)
-        if not response.success:
-            await self._offer_danso_recovery(key, user_id, chat_id, force=True)
+        # #3171: the shared post-failure entry (menu, or a bounded automatic
+        # resume when opted in); a success resets the consecutive count.
+        await self._offer_danso_recovery_if_failed(response, key, user_id, chat_id)
 
     async def _answer_danso_recovery_choice(self, body: str, *, user_id: int, chat_id: int) -> bool:
         """A typed ``1``/``2``/``3`` from the owner answers a pending offer (Telegram #1718)."""

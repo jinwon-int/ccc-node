@@ -199,5 +199,6 @@ class DansoRecoveryMixin(DansoRecoveryFlowMixin):
         # Session identity was persisted by the guarded start recorder before
         # dispatch. Do not overwrite a later /new with a post-turn save.
         await self._send_smart(chat_id, response.content)
-        if not response.success:
-            await self._offer_danso_recovery(key, user_id, chat_id, force=True)
+        # #3171: the shared post-failure entry (menu, or a bounded automatic
+        # resume when opted in); a success resets the consecutive count.
+        await self._offer_danso_recovery_if_failed(response, key, user_id, chat_id)
