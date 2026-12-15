@@ -242,6 +242,38 @@ class NodeReportTests(unittest.TestCase):
         self.assertEqual((fleet["use_count_ledger"], fleet["view_count"], fleet["audit_burst_rows"]), (3, 2, 1))
         self.assertEqual(fleet["last_used_at"], iso(1))
 
+    def test_skill_loads_count_skill_rows_and_non_claude_reads(self) -> None:
+        # #3169: a codex/piri/danso Read row is a load; a Claude Read row is a
+        # view. Window 30d: iso(40)/iso(150) are outside, "garbage" is dropped.
+        loads = self.node_json()["skill_loads"]
+        self.assertEqual(loads["usage_jsonl"], "present")
+        self.assertEqual(loads["total"], 2)
+        self.assertEqual(
+            loads["by_runtime"],
+            {"claude": {"loads": 1, "skills": 1}, "codex": {"loads": 1, "skills": 1}},
+        )
+        self.assertIn("#3169", loads["rule"])
+
+    def test_skill_loads_drop_audit_bursts(self) -> None:
+        base = NOW - timedelta(hours=3)
+        burst = [
+            {"ts": (base + timedelta(seconds=20 * i)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+             "skill": name, "tool": "Read", "runtime": "danso"}
+            for i, name in enumerate(("auto-idle", "fleet-one", "repo-one", "user-one", "ext-one"))
+        ]
+        self.node.ledger([
+            {"ts": iso(1), "skill": "fleet-one", "tool": "Read", "runtime": "danso"},
+            {"ts": iso(2), "skill": "user-one", "tool": "Read", "runtime": "danso"},
+            *burst,
+        ])
+        loads = self.node_json()["skill_loads"]
+        self.assertEqual(loads["by_runtime"], {"danso": {"loads": 2, "skills": 2}})
+
+    def test_skill_loads_render_line(self) -> None:
+        proc = self.node.run("node")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("skill loads (window 30d, #3169): total 2", proc.stdout)
+
     def test_audit_burst_rule_edges_and_parity_with_listing_policy(self) -> None:
         curator = report_mod._load_curator()
         spec = importlib.util.spec_from_file_location("listing_policy_parity", HERE / "ccc-skill-listing-policy.py")
@@ -438,6 +470,25 @@ class AggregateTests(unittest.TestCase):
         kwargs = {"stale_days": 30, "min_nodes": 2, "min_uses": 3, "dwell_days": 14}
         kwargs.update(overrides)
         return report_mod.build_aggregate(fleet_reports(), **kwargs)
+
+    def test_skill_loads_totals_sum_reporting_nodes(self) -> None:
+        reports = fleet_reports()
+        # reports[0] is node-a's superseded report: only the latest per node counts.
+        reports[0]["skill_loads"] = {"total": 99, "by_runtime": {"claude": {"loads": 99, "skills": 9}}}
+        reports[1]["skill_loads"] = {"total": 3, "by_runtime": {"claude": {"loads": 2, "skills": 1},
+                                                               "danso": {"loads": 1, "skills": 1}}}
+        reports[2]["skill_loads"] = {"total": 4, "by_runtime": {"claude": {"loads": 4, "skills": 2}}}
+        agg = report_mod.build_aggregate(reports, stale_days=30, min_nodes=2, min_uses=3, dwell_days=14)
+        totals = agg["totals"]["skill_loads"]
+        self.assertEqual(totals["total"], 7)
+        self.assertEqual(totals["by_runtime"], {"claude": 6, "danso": 1})
+        self.assertEqual(totals["nodes_reporting"], 2)
+        self.assertIn("skill loads (window", report_mod.render_aggregate(agg))
+
+    def test_skill_loads_totals_skip_old_reports(self) -> None:
+        agg = self.aggregate()
+        self.assertEqual(agg["totals"]["skill_loads"]["nodes_reporting"], 0)
+        self.assertEqual(agg["totals"]["skill_loads"]["total"], 0)
 
     def test_archive_candidates_require_idle_on_every_node(self) -> None:
         agg = self.aggregate()

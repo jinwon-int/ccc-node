@@ -349,6 +349,20 @@ AUDIT_BURST_WINDOW = timedelta(minutes=10)
 AUDIT_BURST_MIN_SKILLS = 5
 AUDIT_BURST_VIEW_TOOLS = frozenset({"Read", "Bash"})
 
+#: #3169: runtimes whose harness has no Skill tool. Their loggers record a
+#: successful SKILL.md read as the load (``tool: "Read"``, ``runtime: <name>``
+#: — bridge codex/danso adapters, the piri extension), so for them a Read row
+#: outside an audit burst is the only possible use evidence. Claude Read/Bash
+#: rows stay views (#2881): Claude has the Skill tool.
+READ_LOAD_RUNTIMES = frozenset({"codex", "piri", "danso"})
+
+
+def is_skill_load(tool: Any, runtime: Any) -> bool:
+    """A usage.jsonl row that loads a skill (#3169): any Skill-tool row, or a
+    Read row from a runtime without a Skill tool. Excluding audit bursts
+    (audit_burst_indices) is the caller's job."""
+    return tool == "Skill" or (tool == "Read" and runtime in READ_LOAD_RUNTIMES)
+
 
 def audit_burst_indices(rows) -> set[int]:
     """Indices of ``rows`` ((skill, tool, ts) triples) inside a read burst.

@@ -3,6 +3,9 @@
 The bridge records successful native `read` calls through the same
 `skill-usage-log.sh` used by Claude, Piri and Codex. Rows contain only `ts`,
 `skill`, `tool: Read`, and `runtime: danso`. Counts measure loads, not usefulness.
+These rows are the load evidence for danso drafts in the promotion gate and
+the `skill_loads` totals of `ccc-skill-usage-report.py` (audit bursts excluded,
+#3169); Skill-tool counts alone read a danso main session as idle.
 
 Capture requires `CCC_DANSO_PROGRESS_ENABLED=true` (the default) and a native
 binary exposing `--progress-jsonl`. Each new process observes only its live

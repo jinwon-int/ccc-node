@@ -1565,6 +1565,9 @@ def _load_curator_module() -> Any:
 def _skill_tool_uses(curator: Any, config: Config, provider: str) -> dict[str, int]:
     """Recorded Skill-tool uses per skill name on THIS node (lower bound).
 
+    For a codex/piri/danso provider (no Skill tool) the same-runtime Read
+    rows outside audit bursts count too (#3169).
+
     max(``use_count`` from skill-autosave-usage.json, Skill rows in
     skill-usage/usage.jsonl), never their sum — the same lower-bound rule the
     usage report applies. A missing or unreadable ledger yields no counts: for
@@ -1599,18 +1602,36 @@ def _skill_tool_uses(curator: Any, config: Config, provider: str) -> dict[str, i
                 counts[name] = max(counts.get(name, 0), uses)
     status, data = curator._read_ledger_tail(context.state_dir / curator._READ_LEDGER_FILE, context.uid)
     if status == "read":
-        ledger: dict[str, int] = {}
+        # #3169: a runtime with no Skill tool (codex/piri/danso) records its
+        # skill loads as Read rows tagged with that runtime. For a draft of
+        # that provider those rows — outside an audit burst, the same cut the
+        # curator applies — are use evidence. Claude drafts still count Skill
+        # rows only (#2881: Claude Read/Bash rows are views). An older curator
+        # without READ_LOAD_RUNTIMES keeps the Skill-only behaviour.
+        read_runtime = provider if provider in getattr(curator, "READ_LOAD_RUNTIMES", frozenset()) else None
+        parsed: list[tuple[str, Any, Any, Any]] = []
         for line in data.splitlines():
             try:
                 row = json.loads(line)
             except (ValueError, RecursionError):
                 continue
-            if not isinstance(row, dict) or row.get("tool") != "Skill":
+            if not isinstance(row, dict):
                 continue
             name = row.get("skill")
             if not isinstance(name, str) or not curator.ownership._NAME_RE.fullmatch(name):
                 continue
-            ledger[name] = ledger.get(name, 0) + 1
+            parsed.append((name, row.get("tool"), curator._parse_ts(row.get("ts")), row.get("runtime")))
+        burst = (
+            curator.audit_burst_indices([(name, tool, when) for name, tool, when, _rt in parsed])
+            if read_runtime is not None else set()
+        )
+        ledger: dict[str, int] = {}
+        for idx, (name, tool, when, runtime) in enumerate(parsed):
+            if tool == "Skill" or (
+                read_runtime is not None and tool == "Read" and runtime == read_runtime
+                and when is not None and idx not in burst
+            ):
+                ledger[name] = ledger.get(name, 0) + 1
         for name, uses in ledger.items():
             counts[name] = max(counts.get(name, 0), uses)
     return counts

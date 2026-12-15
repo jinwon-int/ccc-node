@@ -30,6 +30,7 @@ differ per provider. `skill-review/provider.sh` resolves both.
 | Runtime-compat screen | n/a | ✅ isolates Claude-only drafts as pending | ✅ same screen (shared non-Claude coupling rules) | ✅ Claude couplings **and** codex couplings (`codex exec`, `~/.codex/`, `CODEX_*`) |
 | Secure install dir (0700, no-symlink leaf, fail-closed) | existing dir untouched | ✅ created owner-only | ✅ created owner-only | ✅ created owner-only |
 | Candidate **drafting/collection** (SessionEnd → draft) | ✅ (`skill-review.sh` + `extract.sh`) | ✅ v2 create/patch/write_file/noop engine + real `codex exec` backend + Codex-only default-ON collector (`CCC_CODEX_SKILL_COLLECTOR=false` opts out) | ✅ same collector engine over Piri distill jobs via `RuntimeCliSkillCandidateBackend`, default-ON (`CCC_PIRI_SKILL_COLLECTOR=false` opts out) | ✅ danso journal drafting branch (opt-in `CCC_SKILL_DANSO_DRAFTING=1`, #1660) + `DansoSkillCandidateBackend` collector (#1662) |
+| Use evidence for the promotion gate (`usage_unproven`, #3169) | `"tool":"Skill"` rows (Read/Bash rows are views, #2881) | Skill rows + `"tool":"Read","runtime":"codex"` rows outside audit bursts | Skill rows + `"runtime":"piri"` Read rows outside audit bursts | Skill rows + `"runtime":"danso"` Read rows outside audit bursts ([danso skill usage](danso-skill-telemetry.md)) |
 
 Select the provider explicitly with `CCC_SKILL_PROVIDER=claude|codex|piri|danso`.
 When unset it auto-detects: a node with a Codex home but no `~/.claude` and no
@@ -637,7 +638,11 @@ invoked it. The gate counts recorded Skill-tool uses for the name on this node
 (`<provider>:<name>`) and the `"tool":"Skill"` rows in
 `state/skill-usage/usage.jsonl` (never their sum; a lower bound, read through
 the curator's own ledger readers so curator, usage report and this gate cannot
-disagree). Fewer than `CCC_SKILL_PROMOTION_MIN_SKILL_USES` (default **1**,
+disagree). For a codex, piri or danso draft — runtimes without a Skill tool,
+whose loggers record a load as a Read row tagged with the runtime — the
+same-runtime `"tool":"Read"` rows outside an audit burst
+(`curator.audit_burst_indices`) count too (#3169); a Claude draft still counts
+Skill rows only. Fewer than `CCC_SKILL_PROMOTION_MIN_SKILL_USES` (default **1**,
 0..100) uses → the candidate is reported in `blocked` as
 `{provider, name, code: "usage_unproven", uses: N}` and no envelope is written.
 `CCC_SKILL_PROMOTION_REQUIRE_USAGE=false` turns the gate off (default on, env

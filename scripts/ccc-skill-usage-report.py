@@ -477,6 +477,43 @@ def _node_lifecycle(state_dir: Path, now: datetime) -> dict[str, Any]:
     }
 
 
+SKILL_LOADS_RULE = (
+    "Skill-tool rows of any runtime + Read rows of runtimes without a Skill tool "
+    "(codex/piri/danso); audit bursts excluded (#3169)"
+)
+
+
+def _skill_loads(curator: ModuleType, status: str, kept: list[tuple[str, str, str, datetime]],
+                 window_start: datetime) -> dict[str, Any]:
+    """Node-level skill loads inside the window, by runtime (#3169).
+
+    A "30-day Skill calls" count reads a node whose main session runs a
+    harness without a Skill tool (danso/piri/codex) as idle: those runtimes
+    record a load as a Read row. ``kept`` is usage.jsonl with audit bursts
+    already removed (_split_audit_bursts). An older curator without
+    is_skill_load falls back to Skill rows only.
+    """
+    is_load = getattr(curator, "is_skill_load", None)
+    by_runtime: dict[str, dict[str, Any]] = {}
+    for skill, runtime, tool, when in kept:
+        if when < window_start:
+            continue
+        if not (is_load(tool, runtime) if is_load is not None else tool == "Skill"):
+            continue
+        entry = by_runtime.setdefault(runtime, {"loads": 0, "names": set()})
+        entry["loads"] += 1
+        entry["names"].add(skill)
+    return {
+        "usage_jsonl": status,
+        "rule": SKILL_LOADS_RULE,
+        "total": sum(v["loads"] for v in by_runtime.values()),
+        "by_runtime": {
+            runtime: {"loads": v["loads"], "skills": len(v["names"])}
+            for runtime, v in sorted(by_runtime.items())
+        },
+    }
+
+
 def build_node_report(providers: Iterable[str], window_days: int) -> dict[str, Any]:
     curator = _load_curator()
     now = _now()
@@ -487,6 +524,8 @@ def build_node_report(providers: Iterable[str], window_days: int) -> dict[str, A
     state_dir: Path | None = None
     unknown_reasons = {family: 0 for family in UNKNOWN_REASON_FAMILIES}
     unknown_codes: dict[str, int] = {}
+    # usage.jsonl is node-global (one state dir), so loads are counted once.
+    node_loads: dict[str, Any] | None = None
     for provider in providers:
         try:
             context = _provider_context(curator, provider)
@@ -498,6 +537,8 @@ def build_node_report(providers: Iterable[str], window_days: int) -> dict[str, A
         state_dir = state_dir or Path(context.state_dir)
         tool_status, usage = _skill_tool_usage(curator, context)
         ledger_status, ledger, ledger_bursts = _split_audit_bursts(curator, *_ledger_rows(curator, context))
+        if node_loads is None:
+            node_loads = _skill_loads(curator, ledger_status, ledger, window_start)
         evidence = curator._usage_evidence(usage, ledger_status)
         if tool_status == "unreadable":
             evidence = "unreadable"
@@ -541,6 +582,7 @@ def build_node_report(providers: Iterable[str], window_days: int) -> dict[str, A
         "skills": skills,
         "unknown_reasons": unknown_reasons,
         "unknown_reason_codes": dict(sorted(unknown_codes.items())),
+        "skill_loads": node_loads if node_loads is not None else _skill_loads(curator, "no-context", [], window_start),
         "lifecycle": _node_lifecycle(state_dir, now) if state_dir is not None else {"index": "no-context"},
     }
 
@@ -906,6 +948,30 @@ def _lifecycle_aggregate(latest: dict[str, dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _skill_loads_totals(latest: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Fleet sum of node skill_loads (#3169); nodes predating it are counted as not reporting."""
+    by_runtime: dict[str, int] = {}
+    by_node: dict[str, int] = {}
+    for node, report in sorted(latest.items()):
+        loads = report.get("skill_loads")
+        if not isinstance(loads, dict) or not isinstance(loads.get("by_runtime"), dict):
+            continue
+        node_total = 0
+        for runtime, entry in loads["by_runtime"].items():
+            count = entry.get("loads") if isinstance(entry, dict) else None
+            if isinstance(runtime, str) and isinstance(count, int) and count >= 0:
+                by_runtime[runtime] = by_runtime.get(runtime, 0) + count
+                node_total += count
+        by_node[node] = node_total
+    return {
+        "rule": SKILL_LOADS_RULE,
+        "total": sum(by_runtime.values()),
+        "by_runtime": dict(sorted(by_runtime.items())),
+        "by_node": by_node,
+        "nodes_reporting": len(by_node),
+    }
+
+
 def build_aggregate(
     reports: list[dict[str, Any]],
     *,
@@ -982,6 +1048,7 @@ def build_aggregate(
             "skills": len(by_skill),
             "nodes": len(latest),
             **_unknown_reason_totals(latest),
+            "skill_loads": _skill_loads_totals(latest),
         },
         "evidence_gaps": evidence_gaps,
         "superseded_reports": superseded_reports,
@@ -1025,6 +1092,11 @@ def render_node(report: dict[str, Any]) -> str:
     )
     reasons = _reason_counts(report.get("unknown_reasons"))
     out.append("unknown reasons: " + " ".join(f"{k}={v}" for k, v in reasons.items()))
+    loads = report.get("skill_loads") or {}
+    out.append(
+        f"skill loads (window {report['window_days']}d, #3169): total {loads.get('total', 0)} — "
+        + (" ".join(f"{rt}={v.get('loads', 0)}/{v.get('skills', 0)} skills" for rt, v in (loads.get("by_runtime") or {}).items()) or "none")
+    )
     return "\n".join(out) + "\n"
 
 
@@ -1038,6 +1110,13 @@ def render_aggregate(agg: dict[str, Any]) -> str:
         _table(
             ["origin", "skills", "installs", "used_installs"],
             [[o, v["skills"], v["installs"], v["used_installs"]] for o, v in agg["totals"]["by_origin"].items()],
+        ),
+        "skill loads (window {}d, {} of {} node(s) reporting, #3169): total {} — {}".format(
+            t["window_days"],
+            agg["totals"].get("skill_loads", {}).get("nodes_reporting", 0),
+            agg["totals"]["nodes"],
+            agg["totals"].get("skill_loads", {}).get("total", 0),
+            " ".join(f"{rt}={n}" for rt, n in (agg["totals"].get("skill_loads", {}).get("by_runtime") or {}).items()) or "none",
         ),
         "unknown reasons ({} of {} node(s) reporting): {}".format(
             agg["totals"].get("unknown_reasons_nodes", 0),
