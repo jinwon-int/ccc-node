@@ -727,6 +727,55 @@ A store that contains these fields cannot be read by a build from before
 build either (the task schema rejects unknown fields): remove the fields
 before rolling a node back.
 
+### Reading a GitHub issue or PR (#3102 stage 3)
+
+`scripts/github-item-watch.py` is the first read adapter: the `command` a
+deadline task runs to watch one issue or pull request, so a watch needs a
+declaration instead of a new script. It reads metadata only, with one
+`gh api graphql` query: open / closed / merged state, label names, the number
+of conversation comments and the time of the newest one, and for a pull
+request the review decision. Comment bodies, titles and authors are never read
+into its state or printed.
+
+It follows the edge-triggered watch contract above (`fleet-bridge-watch`,
+`a2a-broker-worker-watch`): what it saw lives in an owner-only `--state-file`
+(one per watch; a file that belongs to another target is refused), and it
+exits non-zero only when there is something to tell.
+
+| Exit | Line | When |
+|---|---|---|
+| 0 | `BASELINE <target> kind=… state=… labels=N comments=N [review=…]` | first run: the snapshot is stored, nothing pages |
+| 0 | `UNCHANGED <target>` | no watched field changed |
+| 1 | `CHANGED <target> state OPEN->MERGED; labels +a -b; comments 5->7 last=<time>; review …` | a watched field changed; the snapshot moves on, so the same change pages once |
+| 0 / 1 | `READ-FAILED <target> reason=<class> runs=N/M` | a failed read keeps the last snapshot; quiet until the `--fail-runs`-th (default 3) consecutive failure, which reports once |
+| 1 | `RECOVERED <target> after N failed reads` | the first good read after that report |
+| 2 | (stderr) | bad flags, `gh` missing, state file of another target or not writable |
+
+`--watch state,labels,comments,review` (default all) picks the fields that
+page; the others update the snapshot silently. Read failures are reported as a
+short class only (`auth`, `not-found`, `rate-limited`, `server-error`,
+`unreachable`, `timeout`, `bad-response`, `gh-error`), never as `gh` output.
+
+Register it as a deadline task. Each exit 1 becomes one `notice` (delivered at
+once, never re-notified, not an `ok`/`hold` target); `--failure-alert-after 0`
+keeps consecutive reports from also raising the task-failure alarm, because
+the adapter already counts its own read failures:
+
+```bash
+scripts/agent-cron.sh add pr-1234-watch --schedule "every 30m" \
+  --prompt "watch example-org/example-repo#1234" \
+  --argv python3 --argv /path/to/ccc-node/scripts/github-item-watch.py \
+  --argv --target --argv "example-org/example-repo#1234" \
+  --argv --state-file --argv /path/to/state/watch/pr-1234.json \
+  --notify owner-on-failure --failure-tier notice --failure-alert-after 0 \
+  --deadline 2026-12-20T18:00:00+09:00 \
+  --tracking-issue "example-org/example-repo#1200" --on-end report
+```
+
+The reservation comment, the deadline and the end report are the task's, as
+above; the adapter knows nothing about them. Remove the state file after the
+end report if it is no longer needed.
+
 ## Safety boundaries
 
 Read-only/status modes never acquire locks, execute prompts, write bridge spools, install timers, edit crontab/systemd, send Telegram, call providers, or touch remotes. Execution mode may write task history and owner-only redacted spool entries, but still does not install timers or call Telegram/provider APIs directly. The one exception is opt-in per task and made only by `scheduler --execute`, through `gh`, on the task's tracking issue: the reservation comment after a task was registered with a `deadline` and a `trackingIssue`, and the `onEnd: report` end-report comment once that deadline has passed ([Deadlines and the end report](#deadlines-and-the-end-report-3102)). `add`/`edit`/`remove`/`enable`/`disable` mutate only the validated task store via the same atomic private write path.
