@@ -377,6 +377,64 @@ def test_render_buckets_and_escaping(tmp_path):
     assert "| 14일 이상 활동 없음 | 1 |" in page
 
 
+# ---------------------------------------------------------------- overlay PRs (#3134)
+
+OVERLAY = ("alpha-repo", ("claude/CLAUDE.md.template", "claude/output-styles/ccc-report.md"))
+
+
+def _pr(number, paths, author="jinon86"):
+    return {"number": number, "title": f"PR {number}", "url": f"https://github.com/{ORG}/x/pull/{number}",
+            "createdAt": "2026-11-25T00:00:00Z", "updatedAt": "2026-11-25T00:00:00Z", "isDraft": False,
+            "reviewDecision": "REVIEW_REQUIRED", "author": {"login": author},
+            "closingIssuesReferences": {"nodes": []}, "files": {"nodes": [{"path": p} for p in paths]}}
+
+
+def _overlay_snapshot(tmp_path, prs):
+    from datetime import datetime, timezone
+    return board.collect(ORG, str(fake_gh(tmp_path, {}, prs)), now=datetime(2026, 11, 26, 20, 30, tzinfo=timezone.utc),
+                         overlay=OVERLAY)
+
+
+def test_overlay_comes_from_the_fleet_eval_lock(tmp_path):
+    lock = json.loads((HERE.parent / "eval" / "fleet-eval.lock.json").read_text(encoding="utf-8"))
+    repo, paths = board.load_overlay()
+    assert repo == lock["repo"].rpartition("/")[2] and paths == tuple(lock["overlay"]) and paths
+    assert board.load_overlay(tmp_path / "missing.json") == ("", ())
+    (tmp_path / "bad.json").write_text("[1]", encoding="utf-8")
+    assert board.load_overlay(tmp_path / "bad.json") == ("", ())
+
+
+def test_two_open_overlay_prs_are_marked_and_ask_the_owner_for_an_order(tmp_path):
+    snap = _overlay_snapshot(tmp_path, {
+        "alpha-repo": [_pr(30, ["claude/CLAUDE.md.template"]),
+                       _pr(31, ["scripts/x.py", "claude/output-styles/ccc-report.md"]),
+                       _pr(32, ["README.md"])],
+        # The same path in another repository is not the overlay.
+        "beta-repo": [_pr(33, ["claude/CLAUDE.md.template"])],
+    })
+    flags = {i["number"]: i["overlay"] for i in snap["items"] if i["kind"] == "pr"}
+    assert flags == {30: True, 31: True, 32: False, 33: False}
+    assert "README.md" not in json.dumps(snap) and "files" not in snap["items"][0]  # body-free: no file list
+    page = board.render(snap, "DOC-77")
+    owner = page.split("## 오너 차례", 1)[1].split("\n## ", 1)[0]
+    assert "**순서 질문**" in owner and "PR 2건" in owner and "#30" in owner and "#31" in owner
+    assert "#32" not in owner and "#33" not in owner and "STALE_RUN" in owner
+    rows = {int(mt.group(1)): line for line in page.splitlines()
+            for mt in [re.match(r"^\| [^|]+ \| \[#(\d+)\]", line)] if mt and "/pull/" in line}
+    assert [n for n, line in sorted(rows.items()) if "overlay 변경" in line] == [30, 31]
+    assert "overlay 순서 질문 1(PR 2건)" in board._summary(snap, {"changed": True})
+
+
+def test_one_overlay_pr_is_marked_without_a_question(tmp_path):
+    snap = _overlay_snapshot(tmp_path, {"alpha-repo": [_pr(30, ["claude/CLAUDE.md.template"]), _pr(32, ["a.py"])]})
+    page = board.render(snap, "DOC-77")
+    assert "**순서 질문**" not in page and "리뷰 대기 · overlay 변경" in page
+    assert "overlay" not in board._summary(snap, {"changed": False})
+    # A snapshot written before #3134 has no "overlay" key and renders as before.
+    old = {**snap, "items": [{k: v for k, v in i.items() if k != "overlay"} for i in snap["items"]]}
+    assert "overlay 변경" not in board.render(old, "DOC-77")
+
+
 def _dated(number, marked_at, due, later=(), labels=("bug",), author="jinon86"):
     return issue(number, author=author, labels=labels, comments=[
         (marked_at, "seoseo-ai", m(waiting="date", due=due, next_text="scheduled check")), *later])

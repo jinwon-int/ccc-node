@@ -36,6 +36,18 @@ allocated once (max id + 1) and kept on later runs.
 The repository list is read from the API at run time, so no repository name is
 written in this public repository.
 
+**Overlay-changing PRs (#3134).** An open PR that changes a fleet-eval overlay
+file gets 「overlay 변경」 in its state cell. The repository and the files come
+from `eval/fleet-eval.lock.json` (`repo`, `overlay`), the same lock the
+`fleet-eval-gate` check reads, so the board follows the gate; the snapshot keeps
+only a yes/no per PR, never the file list (the first 100 changed files are
+read). When two or more are open at once, 「오너 차례」 starts with one
+**순서 질문** line naming them, and the result line gains
+` · overlay 순서 질문 1(PR N건)`: whichever merges first makes the other's
+evaluation run `STALE_RUN` and the merge queue evicts it (#3132), so the owner
+picks the order. This is the operating rule (option C); if an eviction happens
+again, #3134 records it and asks about a lock (option A).
+
 ## The marker
 
 ```

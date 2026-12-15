@@ -65,10 +65,28 @@ MARKED_BUCKETS = ("owner", "date", "node", "external", "refresh", "overdue")
 # carries this label; without a marker it is listed apart instead of as unclassified.
 STANDING_LABEL = "board:standing"
 GENERATED_LINE = "> **에이전트 다이제스트** — status: `active` · 자동 생성: "
+# The fleet-eval overlay (#3134): which repository and files make a PR need an
+# evaluation run. Read from the gate's own lock so the board never drifts from it.
+FLEET_EVAL_LOCK = HERE.parent / "eval" / "fleet-eval.lock.json"
 
 
 class BoardError(RuntimeError):
     pass
+
+
+def load_overlay(path: Path = FLEET_EVAL_LOCK) -> tuple:
+    """``(repository name, overlay paths)`` from the fleet-eval lock; ``("", ())`` if unreadable.
+
+    Two open PRs that both change these files evict each other from the merge
+    queue (the later one's evaluation run goes ``STALE_RUN``), so the board marks
+    them and asks the owner for an order (#3134)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        repo = str(data.get("repo") or "").rpartition("/")[2]
+        paths = tuple(p for p in data.get("overlay") or [] if isinstance(p, str) and p)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return "", ()
+    return (repo, paths) if repo and paths else ("", ())
 
 
 # ---------------------------------------------------------------------------- GitHub
@@ -107,6 +125,7 @@ query($owner:String!, $name:String!, $after:String) {
         number title url createdAt updatedAt isDraft reviewDecision
         author { login }
         closingIssuesReferences(first:5) { nodes { number } }
+        files(first:100) { nodes { path } }
       }
     }
   }
@@ -192,10 +211,14 @@ def _item_from_issue(repo: str, node: dict, fleet: Sequence[str]) -> dict:
     }
 
 
-def _item_from_pr(repo: str, node: dict, fleet: Sequence[str]) -> dict:
+def _item_from_pr(repo: str, node: dict, fleet: Sequence[str], overlay: tuple = ("", ())) -> dict:
     author = ((node.get("author") or {}).get("login")) or ""
     external = not is_fleet_author(author, fleet)
+    overlay_repo, overlay_paths = overlay
+    files = {f.get("path") for f in ((node.get("files") or {}).get("nodes") or []) if isinstance(f, dict)}
     return {
+        # Only whether it touches the overlay is kept, never the file list.
+        "overlay": bool(overlay_repo and repo == overlay_repo and files & set(overlay_paths)),
         "repo": repo, "kind": "pr", "number": int(node["number"]),
         "title": "" if external else (node.get("title") or ""),
         "url": node.get("url") or "", "author_external": external,
@@ -235,8 +258,9 @@ def collect_closed(org: str, gh_bin: str, since: str, repo_names: Iterable[str],
 
 
 def collect(org: str, gh_bin: str = "gh", fleet: Sequence[str] = DEFAULT_FLEET_AUTHORS,
-            now: Optional[datetime] = None) -> dict:
+            now: Optional[datetime] = None, overlay: Optional[tuple] = None) -> dict:
     now = now or datetime.now(timezone.utc)
+    overlay = load_overlay() if overlay is None else overlay
     repos = _paged(gh_bin, _REPOS_Q, {"org": org}, ("organization", "repositories"))
     items: list = []
     for repo in repos:
@@ -246,7 +270,7 @@ def collect(org: str, gh_bin: str = "gh", fleet: Sequence[str] = DEFAULT_FLEET_A
         for node in _paged(gh_bin, _ISSUES_Q, {"owner": org, "name": name}, ("repository", "issues")):
             items.append(_item_from_issue(name, node, fleet))
         for node in _paged(gh_bin, _PRS_Q, {"owner": org, "name": name}, ("repository", "pullRequests")):
-            items.append(_item_from_pr(name, node, fleet))
+            items.append(_item_from_pr(name, node, fleet, overlay))
     since = (now - timedelta(days=7)).date().isoformat()
     data = gh_graphql(gh_bin, _COUNT_Q, {"q": f"org:{org} is:issue created:>={since}"})
     closed = collect_closed(org, gh_bin, since, [r.get("name") or "" for r in repos], fleet)
@@ -485,10 +509,31 @@ BUCKET_NOTE = {
 }
 
 
-def _render_buckets(out: list, by_bucket: dict) -> None:
+def overlay_prs(prs: Iterable[dict]) -> list:
+    """Open PRs that change the fleet-eval overlay, oldest number first (#3134)."""
+    return sorted((p for p in prs if p.get("overlay")), key=lambda p: (p["repo"], p["number"]))
+
+
+def _overlay_question(prs: list) -> list:
+    """The owner's-turn line when two or more overlay PRs are open at once (#3134).
+
+    Whichever merges first turns the other's evaluation run ``STALE_RUN`` and the
+    merge queue evicts it, so the owner picks the order before either is queued."""
+    if len(prs) < 2:
+        return []
+    refs = " · ".join(f"[#{p['number']}]({p['url']})" if (p.get("url") or "").startswith("https://github.com/")
+                      else f"#{p['number']}" for p in prs)
+    return [f"**순서 질문** — overlay(지시문) 변경 PR {len(prs)}건이 동시에 열려 있다: {refs}. "
+            "먼저 머지되는 쪽 때문에 뒤 PR의 fleet-eval 평가가 `STALE_RUN`이 되어 머지 큐에서 빠지니, "
+            "평가·큐 순서를 정해 준다(#3134). 한 건을 머지한 뒤 다음 PR은 main을 합치고 평가를 다시 돈다.", ""]
+
+
+def _render_buckets(out: list, by_bucket: dict, overlay: Sequence[dict] = ()) -> None:
     for bucket, header, key, row in _SECTIONS:
         rows = sorted(by_bucket.get(bucket, []), key=key)
         out += [f"## {BUCKET_TITLE[bucket]} ({len(rows)}건)", ""]
+        if bucket == "owner":
+            out += _overlay_question(list(overlay))
         if bucket in BUCKET_NOTE:
             out += [BUCKET_NOTE[bucket], ""]
         if not rows:
@@ -525,6 +570,8 @@ def _render_prs(out: list, prs: list) -> None:
     out += ["| 저장소 | PR | 상태 | 닫는 이슈 | 마지막 활동 |", "|---|---|---|---|---|"]
     for pr in sorted(prs, key=lambda p: (p["repo"], p["number"])):
         state = "초안" if pr.get("draft") else _REVIEW.get(pr.get("review") or "", "열림")
+        if pr.get("overlay"):
+            state += " · overlay 변경"
         closes = ", ".join(f"#{n}" for n in pr.get("closes") or []) or "—"
         out.append(f"| {_cell(pr['repo'])} | {_ref(pr)} | {state} | {closes} | {_day(pr.get('updated_at') or '')} |")
     out.append("")
@@ -731,7 +778,7 @@ def render(snapshot: dict, doc_id: str, today: Optional[date] = None) -> str:
     out: list = []
     _render_head(out, doc_id, snapshot.get("org") or "", gen)
     _render_summary(out, issues, prs, by_bucket, stale, snapshot.get("counts") or {})
-    _render_buckets(out, by_bucket)
+    _render_buckets(out, by_bucket, overlay_prs(prs))
     _render_schedules(out, snapshot.get("schedules"), issues, snapshot.get("closed"), gen)
     _render_closed(out, snapshot.get("closed"))
     _render_prs(out, prs)
@@ -1040,8 +1087,11 @@ def _summary(snapshot: dict, result: dict) -> str:
         {**i, "_bucket": classify(i, today)} for i in snapshot.get("items") or [] if i.get("kind") == "issue"]
     c = Counter(i["_bucket"] for i in issues)
     state = "갱신" if result.get("changed") else "변경 없음"
+    overlay = overlay_prs(i for i in snapshot.get("items") or [] if i.get("kind") == "pr")
+    order = f" · overlay 순서 질문 1(PR {len(overlay)}건)" if len(overlay) >= 2 else ""
     return (f"현황판 {state}: 열린 이슈 {len(issues)} · 오너 차례 {c.get('owner', 0)} · 날짜 대기 {c.get('date', 0)} · "
-            f"표식 갱신 필요 {c.get('refresh', 0)} · 기한 지남 {c.get('overdue', 0)} · 분류 안 됨 {c.get('unclassified', 0)}")
+            f"표식 갱신 필요 {c.get('refresh', 0)} · 기한 지남 {c.get('overdue', 0)} · 분류 안 됨 {c.get('unclassified', 0)}"
+            f"{order}")
 
 
 def _cmd_schedules(args: argparse.Namespace) -> int:
