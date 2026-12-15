@@ -805,11 +805,11 @@
             "env": "NUNCHI_HOME",
             "join": true,
             "kind": "pattern",
-            "path": "bench-[0-9]{8}\\.md"
+            "path": "bench-[0-9]{8}(\\.r[2-5])?\\.md"
           },
           {
             "kind": "pattern",
-            "path": "~/.nunchi/bench-[0-9]{8}\\.md"
+            "path": "~/.nunchi/bench-[0-9]{8}(\\.r[2-5])?\\.md"
           }
         ]
       },
@@ -827,6 +827,14 @@
         },
         {
           "path": "~/.nunchi/bench-wiki-timeout-sec"
+        },
+        {
+          "env": "NUNCHI_HOME",
+          "join": true,
+          "path": "bench-repeat"
+        },
+        {
+          "path": "~/.nunchi/bench-repeat"
         }
       ]
     },

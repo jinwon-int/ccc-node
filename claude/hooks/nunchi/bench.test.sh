@@ -1060,5 +1060,59 @@ ok "the trace file is temporary and does not outlive the run (#2885)" \
 ok "a run with no trace at all prints no trace summary line (#2885)" \
   '! grep -q "retrieval trace" "$out"'
 
+# ---- #2885: recency window and repeat passes --------------------------------
+rp_home="$TMP/repeat-home"; rp_hooks="$rp_home/.claude/hooks/nunchi"; rp_state="$rp_home/.claude/state"
+mkdir -p "$rp_hooks" "$rp_state" "$TMP/repeat-tmp"
+cp "$ROOT/claude/hooks/nunchi/bench.sh" "$rp_hooks/bench.sh"
+printf 'on' > "$rp_state/nunchi.mode"
+cat > "$rp_hooks/nunchi.py" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+
+if sys.argv[1:2] == ["synth-model"]:
+    print("stub-model")
+    sys.exit(0)
+if sys.argv[1:2] == ["dialectic"]:
+    trace = os.environ.get("NUNCHI_DIALECTIC_TRACE_FILE")
+    if trace:
+        with open(trace, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ids": [12, 7, 30], "window": [30], "verbatim_chars": 4}) + "\n")
+    print("답이다 [#12]")
+    sys.exit(0)
+print("x")
+PY
+printf 'id\tcategory\tquery\texpect_hint\tsource\tevidence\nq1\tr\tone\te\tnunchi\tev\n' > "$rp_hooks/bench-qset.tsv"
+run_rp() { # <nunchi home> [VAR=value ...]
+  local home="$1"; shift
+  mkdir -p "$home"
+  env HOME="$rp_home" CCC_STATE_DIR="$rp_state" NUNCHI_HOME="$home" NUNCHI_BENCH_WIKI_CLI=/nonexistent \
+    NUNCHI_BENCH_QSET="$rp_hooks/bench-qset.tsv" CCC_NODE=test-node TMPDIR="$TMP/repeat-tmp" "$@" \
+    bash "$rp_hooks/bench.sh" > /dev/null 2>&1
+}
+sheets() { find "$1" -maxdepth 1 -name 'bench-*.md' -type f -printf '%f\n' | sed 's/[0-9]\{8\}/DAY/' | sort | paste -sd' ' -; }
+run_rp "$TMP/rp-default"
+ok "a recorded window is written after verbatim= (#2885)" \
+  'grep -q "^## q1 .* retrieved=12,7,30 verbatim=4 window=30 rc=0 status=OK source=nunchi$" "$TMP"/rp-default/bench-*.md'
+ok "without a repeat setting there is one sheet and no repeat line (#2885)" \
+  '[ "$(sheets "$TMP/rp-default")" = "bench-DAY.md" ] && ! grep -q "repeat (#2885)" "$TMP"/rp-default/bench-*.md'
+run_rp "$TMP/rp-env" NUNCHI_BENCH_REPEAT=3
+ok "NUNCHI_BENCH_REPEAT=3 writes passes 2 and 3 beside the sheet (#2885)" \
+  '[ "$(sheets "$TMP/rp-env")" = "bench-DAY.md bench-DAY.r2.md bench-DAY.r3.md" ]'
+ok "each pass is a full run whose header names it, and pass 1 states the repeat (#2885)" \
+  'grep -q "^# nunchi bench .* node=test-node pass=2/3$" "$TMP"/rp-env/bench-*.r2.md && grep -q "^# nunchi bench .* pass=3/3$" "$TMP"/rp-env/bench-*.r3.md && grep -q "^- gate verdict: " "$TMP"/rp-env/bench-*.r3.md && grep -q "^- repeat (#2885): pass 1 of 3 " "$TMP"/rp-env/bench-????????.md && ! grep -q "pass=" "$TMP"/rp-env/bench-????????.md'
+mkdir -p "$TMP/rp-file"; printf '2\n' > "$TMP/rp-file/bench-repeat"
+run_rp "$TMP/rp-file"
+ok "the per-node file sets the repeat when the variable is unset (#2885)" \
+  '[ "$(sheets "$TMP/rp-file")" = "bench-DAY.md bench-DAY.r2.md" ]'
+mkdir -p "$TMP/rp-bad"; printf '9' > "$TMP/rp-bad/bench-repeat"
+run_rp "$TMP/rp-bad"
+mkdir -p "$TMP/rp-link"; printf '3' > "$TMP/rp-target"; ln -s "$TMP/rp-target" "$TMP/rp-link/bench-repeat"
+run_rp "$TMP/rp-link"
+run_rp "$TMP/rp-word" NUNCHI_BENCH_REPEAT=three
+ok "an out-of-range value, a symlinked file or a non-number means one pass (#2885)" \
+  '[ "$(sheets "$TMP/rp-bad")" = "bench-DAY.md" ] && [ "$(sheets "$TMP/rp-link")" = "bench-DAY.md" ] && [ "$(sheets "$TMP/rp-word")" = "bench-DAY.md" ]'
+ok "repeat passes leave no temporary files behind (#2885)" \
+  '[ -z "$(find "$TMP/repeat-tmp" -mindepth 1 -print -quit)" ]'
+
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

@@ -195,3 +195,21 @@ flipped, and nothing on the sheet said whether a flip came from retrieval or fro
   `--qset` it also shows how the rows a layer is expected to answer fared on that layer. An exact
   two-sided sign test over improved vs worsened is printed; p > 0.05 reads "indistinguishable from
   noise". Read-only, standard library only.
+- *Recency window.* dialectic appends the target's newest open facts (up to `limit // 3`) to every
+  retrieval whatever the query. They change every week, so a full-list comparison could never say
+  `same retrieval` across two weeks (12-07 → 12-14: all 48 rows "changed"). The trace now names
+  them (`"window": [ids]`), the row gains `window=<ids|none>` after `verbatim=`, and
+  `bench-compare.py` compares the query part only. For a sheet written before `window=`, the
+  window is inferred — the ids closing at least 90% of its traced rows — and the report says
+  `recency window inferred`. Re-read with this rule, 12-07 → 12-14 had 5 of 10 changed questions
+  with the same query retrieval.
+- *Repeat passes.* `NUNCHI_BENCH_REPEAT=N` or the per-node file `$NUNCHI_HOME/bench-repeat`
+  (2–5; anything else, or a symlink, means 1) makes pass 1 run as before — the sheet every
+  reader uses, gate included, plus `- repeat (#2885): pass 1 of N …` — and then runs passes 2..N
+  one after another into `bench-YYYYMMDD.rK.md` (header `pass=K/N`). Each pass is a full run
+  (Q-set, Wiki layer, re-synthesis), about the cost and time of pass 1 (2026-12-07: about
+  0.10 USD and 26 minutes). `bench-compare.py` picks the passes up beside each named sheet,
+  takes the per-question majority (`split` when there is none, then not comparable), shows the
+  passes of each changed question, and counts the questions whose passes disagreed — the
+  within-week noise a week-to-week flip has to be read against. `--no-repeats` compares the named
+  sheets alone. The pass sheets belong to the `nunchi.bench_sheets` inventory class.
