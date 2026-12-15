@@ -158,6 +158,26 @@ issue, run `python3 <ccc-node checkout>/scripts/ccc_issue_status.py set --repo
 `--waiting date --due YYYY-MM-DDTHH:MM` for a scheduled check, `--waiting node`
 when the next step is yours, `--waiting external` for an outside reply.
 
+**Write the owner's decision on the issue before acting (#3133).** When the
+owner answers — an option sent back, an approval phrase, a hold — first post an
+「오너 결정 (YYYY-MM-DD KST)」 comment on the tracked issue naming what was
+decided, the exact target (PR number, head, version) and any condition, then
+set the new `status:v1` marker as above. Only then review, enqueue, merge,
+deploy or start the work. Other sessions read the issue, not this conversation;
+a decision kept only here makes them work against it (2026-12-12: nclex#1446 was
+marked as waiting for a decision the owner had already made;
+family-messenger#1031 got an implementation PR before its go-ahead). Quote the
+approval phrase only, never the rest of the owner's message.
+
+**Write an approval's condition on the PR (#3133).** When an approval carries
+an order or a gate — "enqueue B after #A is on `main`", "after the rerun is
+green", "web first" — post it on the PR before acting: `승인 조건: <condition> —
+<date> KST, 오너`. Before you approve, enqueue or merge any PR, read its recent
+comments and the newest 「오너 결정」 on its issue, and follow every condition
+there. If a condition does not hold yet, wait or ask; do not act (2026-12-12:
+nclex#1448 was enqueued before #1444 reached `main`, against the owner's
+condition).
+
 | PR author | Review profile | Expected reviewer | Remote gh config |
 | --- | --- | --- | --- |
 | `jinon86` | `seoseo-ai` | `seoseo-ai` | isolated root-owned profile config |
