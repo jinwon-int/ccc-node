@@ -10,14 +10,14 @@ organisation, sorted by whose turn it is. It replaces hand-made snapshots of
 |---|---|
 | `scripts/ccc-work-board.py` | collect (GitHub GraphQL, read-only) → render (Markdown) → publish (`wiki-agent write-path` → page → `wiki-agent pr`) |
 | `scripts/ccc_issue_status.py` | the `status:v1` marker: validate, format, parse; `set` posts a marker comment, `show` prints an issue's current state |
-| `scripts/install-work-board-timer.sh` | systemd service + timer on the hub node (dry-run by default) |
+| `scripts/install-work-board-timer.sh` | systemd service + timer on the hub node (dry-run by default); optionally the 「결과 없음」 watch pair (#3136) |
 
 ## The page
 
 `pages/current/work-board.md` in the Wiki, rewritten once a day (05:30 KST by
 default). Sections: summary counts, owner's turn, waiting for a date (by due
 date), node's turn, waiting on an outside party, marker needs refreshing,
-overdue, invalid marker, standing trackers, opened outside the fleet,
+no result (결과 없음, #3136), overdue, invalid marker, standing trackers, opened outside the fleet,
 unclassified (oldest activity first), issues closed in the last 7 days
 (newest first), open PRs, per node, per repository.
 
@@ -73,7 +73,14 @@ again, #3134 records it and asks about a lock (option A).
   and nobody moved the marker on. A bare-date `due` counts from 00:00 KST that
   day. This beats "overdue". A result comment whose first line is a new marker
   never lands here — post the result and the next marker together, or close.
-- A status whose `due` is more than one day past shows as "overdue".
+- A `waiting=date` status whose `due` passed **more than 3 hours** ago, on an
+  issue with no fleet comment at or after `due`, shows as "no result"
+  (결과 없음, #3136): the scheduled step most likely never ran or never
+  reported. Outside comments do not count. It is checked after "marker needs
+  refreshing" and before "overdue", so a silent dated wait no longer sits in
+  "waiting for a date" until the day after its due. Snapshots taken before the
+  comment-time field existed never land here.
+- Any other status whose `due` is more than one day past shows as "overdue".
 - Without a marker, an issue labelled `board:standing` shows as "standing"
   (상시 추적): an auto-updated report or to-do list that is never done. Its last
   activity column shows whether the automation behind it is still posting.
@@ -118,8 +125,47 @@ to `<state>/ccc-work-board.result`; with the detached-job notifier installed, a
 success goes to the morning digest and a failure is sent at once. The line
 counts buckets exactly as the page does (with the generation time, so
 「표식 갱신 필요」 is its own count, #3025):
-`현황판 갱신: 열린 이슈 N · 오너 차례 N · 날짜 대기 N · 표식 갱신 필요 N · 기한 지남 N · 분류 안 됨 N`. A run that
+`현황판 갱신: 열린 이슈 N · 오너 차례 N · 날짜 대기 N · 표식 갱신 필요 N · 결과 없음 N · 기한 지남 N · 분류 안 됨 N`. A run that
 finds another run holding `<state>/work-board.lock` exits 1.
+
+### The 「결과 없음」 watch (#3136)
+
+The page is rebuilt once a day (05:30 KST), so on its own a dated wait that
+went silent at 09:00 would surface the next morning at the earliest — and before
+#3136 only as "overdue", a day later still. The watch closes that gap:
+
+```bash
+scripts/install-work-board-timer.sh --org <org> --noresult-on-calendar '*:00/30'          # dry-run
+scripts/install-work-board-timer.sh --org <org> --noresult-on-calendar '*:00/30' --apply  # board + watch
+```
+
+It adds `ccc-work-board-noresult.service/.timer`, which runs
+`ccc-work-board.py watch-noresult --org <org> --state-dir <state>`:
+
+- reads open issues only (no PRs, closed issues or counts; about 40 s for 48
+  repositories on 2026-12-15) and classifies them exactly as the page does;
+- queues **one** push notice (`event=WorkBoardNoResult`, `tier=notice`, sent at
+  once) for the items that turned 「결과 없음」 since the last run, listing
+  repository#number, the responsible node (`node=` of the marker, else an active
+  claim), the due and the marker's `next` — never a title or a comment body;
+  at most 10 lines, then 「외 N건」;
+- remembers what it announced in `<state>/work-board-noresult.json`
+  (`{"alerted": {"repo#n": due}}`): an item is announced once per due, forgotten
+  when it leaves the bucket (a result came, the marker moved), and announced
+  again for a new due. If the notice cannot be queued, the state is not advanced
+  and the run exits 1, so the next run retries;
+- writes no Wiki page and no GitHub comment (a comment would itself count as a
+  result). `--dry-run` prints the JSON summary and changes nothing.
+
+Detection time: a silent dated wait is announced between due + 3 h and
+due + 3 h 30 min with a 30-minute calendar, instead of the next day or later.
+
+Who is told: the notice goes to the owner's alert channel and names the
+responsible node, because a hub cannot instruct another node directly. The node
+also sees the item in its next brief under 「결과 없음」 with the action to
+take. An escalation step (for example a second, `action`-tier notice when an
+item is still silent after 24 hours) is left for after the first weeks of
+notices show how often items stay silent.
 
 ## Not covered
 
@@ -127,6 +173,9 @@ finds another run holding `<state>/work-board.lock` exits 1.
   issue for anything that should be on the board.
 - Node schedules are collected only when the hub is given `--schedule-nodes`
   (see below); without it the page has no "예약 점검" section.
+- 「결과 없음」 reads only issue comments. A scheduled job that reported
+  somewhere else (a Wiki log, a chat message) still lands there until a comment
+  or a new marker is posted on the issue — which is the point of the bucket.
 
 ## Node schedules (stage 3)
 
@@ -185,8 +234,8 @@ python3 scripts/ccc-work-board.py briefs --snapshot snap.json --out-dir briefs/ 
 ```
 
 A node's brief lists, from the same classification the page uses: its "node's
-turn" issues, dated waits due today or earlier, "marker needs refreshing",
-"overdue", the waits it left for the owner (to check they are still real), and
+turn" issues, dated waits due today or earlier, "no result" (결과 없음,
+#3136), "marker needs refreshing", "overdue", the waits it left for the owner (to check they are still real), and
 — when the snapshot carries node schedules — its schedules that name a closed
 issue and its past scheduled jobs that failed or left no trace. It ends with a
 fixed rule block (check the current state first; leave other nodes' active

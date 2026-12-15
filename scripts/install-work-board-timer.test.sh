@@ -102,5 +102,36 @@ ok "uninstall --apply disables the timer and removes both units" \
   '[ "$rc" = 0 ] && [ ! -e "$UNITS/ccc-work-board.service" ] && [ ! -e "$UNITS/ccc-work-board.timer" ] && [ "$(cat "$LOG")" = "disable --now ccc-work-board.timer
 daemon-reload" ]'
 
+# 5. the 「결과 없음」 watch pair (#3136)
+UNITS="$TMP/units-nr"; : > "$LOG"
+out="$(inst --org example-org)"
+ok "the no-result watch stays off by default" '! grep -q "noresult" <<<"$out"'
+out="$(inst --org example-org --noresult-on-calendar '*:00/30')"; rc=$?
+ok "dry-run prints the watch pair after the board pair and writes nothing" \
+  '[ "$rc" = 0 ] && grep -q "^# dry-run: would write $UNITS/ccc-work-board-noresult.service" <<<"$out" && grep -q "^# dry-run: would write $UNITS/ccc-work-board-noresult.timer" <<<"$out" && grep -q "^# dry-run: would run $TMP/bin/systemctl enable --now ccc-work-board-noresult.timer" <<<"$out" && [ ! -e "$UNITS" ] && [ ! -s "$LOG" ]'
+ok "the watch runs watch-noresult with org and state only, on the given calendar" \
+  'grep -qx "ExecStart=/usr/bin/env python3 $ROOT/scripts/ccc-work-board.py watch-noresult --org example-org --state-dir $ST" <<<"$out" && grep -qx "OnCalendar=\*:00/30" <<<"$out" && grep -qx "Unit=ccc-work-board-noresult.service" <<<"$out"'
+ok "the watch writes no Wiki page and sends no per-run notice" \
+  '! sed -n "/noresult.service$/,/noresult.timer$/p" <<<"$out" | qgrep -e "--page" -e "ExecStopPost"'
+inst --org example-org --noresult-on-calendar $'*:00/30\nExecStartPre=/bin/x' >/dev/null 2>&1; rn1=$?
+inst --org example-org --noresult-on-calendar '*:00/30;x' >/dev/null 2>&1; rn2=$?
+ok "a bad watch calendar is refused" '[ "$rn1$rn2" = 22 ] && [ ! -e "$UNITS" ]'
+out="$(inst --apply --org example-org --noresult-on-calendar '*:00/30')"; rc=$?
+ok "apply writes all four units 0644 and enables both timers" \
+  '[ "$rc" = 0 ] && [ "$(stat -c %a "$UNITS/ccc-work-board-noresult.service")" = 644 ] && [ "$(stat -c %a "$UNITS/ccc-work-board-noresult.timer")" = 644 ] && [ "$(cat "$LOG")" = "daemon-reload
+enable --now ccc-work-board.timer
+enable --now ccc-work-board-noresult.timer" ]'
+out="$(inst --apply --org example-org)"
+ok "a later apply without the flag leaves the watch in place and says so" \
+  '[ -e "$UNITS/ccc-work-board-noresult.timer" ] && grep -q "^note: ccc-work-board-noresult.timer is installed" <<<"$out"'
+: > "$LOG"
+out="$(inst --uninstall)"
+ok "uninstall dry-run names the watch pair too" 'grep -q "would remove $UNITS/ccc-work-board-noresult.service" <<<"$out" && [ ! -s "$LOG" ]'
+inst --uninstall --apply >/dev/null
+ok "uninstall --apply removes the watch pair as well" \
+  '[ ! -e "$UNITS/ccc-work-board-noresult.service" ] && [ ! -e "$UNITS/ccc-work-board-noresult.timer" ] && [ "$(cat "$LOG")" = "disable --now ccc-work-board.timer
+disable --now ccc-work-board-noresult.timer
+daemon-reload" ]'
+
 echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]
