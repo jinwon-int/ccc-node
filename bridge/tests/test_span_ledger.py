@@ -646,6 +646,27 @@ def test_turn_call_site_emits_one_turn_span_per_result(
     assert "private answer text" not in json.dumps(fake.spans)
 
 
+def test_turn_call_site_records_withheld_progress_note_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #3109: a count of withheld progress notes rides on the turn span; a turn
+    # with none keeps the span shape unchanged.
+    handler = _bare_handler(tmp_path, monkeypatch)
+    fake = _FakeSpans()
+    handler._span_ledger = fake
+
+    handler.record_claude_result_snapshot(7, 9, _sdk_result(), progress_language_dropped=2)
+    handler.record_claude_result_snapshot(
+        7, 9, _sdk_result(uuid="66666666-7777-8888-9999-000000000000")
+    )
+
+    first = sanitize_span(fake.spans[0])
+    second = sanitize_span(fake.spans[1])
+    assert first is not None and second is not None
+    assert first["ccc.progress.language_dropped"] == 2
+    assert "ccc.progress.language_dropped" not in second
+
+
 def test_turn_call_site_swallows_span_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

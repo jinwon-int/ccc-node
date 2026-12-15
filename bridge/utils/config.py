@@ -931,6 +931,17 @@ class Config(
             "Other models keep thinking private."
         ),
     )
+    claude_progress_language: Literal["ko", "off"] = Field(
+        default="ko",
+        alias="CCC_CLAUDE_PROGRESS_LANGUAGE",
+        description=(
+            "Expected language of the progress-update notes rendered by "
+            "CCC_CLAUDE_PROGRESS_THINKING (#3109). A note judged to be in "
+            "another language is withheld (the Working line keeps running) "
+            "and only its count is recorded in the turn span. off shows every "
+            "note as before. Final answer text is never judged."
+        ),
+    )
     telegram_session_scope: Literal[
         "per-user-chat", "shared-groups", "shared-all"
     ] = Field(

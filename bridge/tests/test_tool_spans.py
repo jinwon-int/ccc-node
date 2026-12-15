@@ -628,6 +628,53 @@ def test_frame_observer_writes_tool_and_turn_spans_end_to_end(
     assert "UNIQUE-INPUT-MARKER" not in raw and "UNIQUE-OUTPUT-MARKER" not in raw
 
 
+def test_frame_observer_records_withheld_progress_notes_on_the_turn_span(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #3109: the session counts progress notes withheld for being in another
+    # language; the observer takes that count at the terminal result and the
+    # turn span carries it (a number only).
+    from telegram_bot.core.project_chat import ProjectChatHandler
+
+    class _CountingSession(_ObservableSession):
+        def __init__(self) -> None:
+            super().__init__()
+            self.drops = 3
+            self.taken = 0
+
+        def take_progress_language_drops(self) -> int:
+            self.taken += 1
+            count, self.drops = self.drops, 0
+            return count
+
+    handler = ProjectChatHandler(settings=_wired_settings(tmp_path))
+    session = _CountingSession()
+    handler._register_agent_frame_observer(session, user_id=7, chat_id=9)
+    session.observer(_use("toolu_lang", "Grep"))  # not a result: count untouched
+    assert session.taken == 0
+    session.observer(_sdk_result_message())
+    assert session.taken == 1
+
+    files = list((tmp_path.resolve() / ".telegram_bot" / "spans").glob("*.jsonl"))
+    turns = [span for span in iter_spans(files[0]) if span["kind"] == "turn"]
+    assert len(turns) == 1
+    assert turns[0]["ccc.progress.language_dropped"] == 3
+
+
+def test_frame_observer_without_drop_counter_keeps_turn_span_shape(tmp_path: Path) -> None:
+    from telegram_bot.core.project_chat import ProjectChatHandler
+
+    handler = ProjectChatHandler(settings=_wired_settings(tmp_path))
+    session = _ObservableSession()  # a runtime without the #3109 counter
+    handler._register_agent_frame_observer(session, user_id=7, chat_id=9)
+    session.observer(_sdk_result_message())
+
+    files = list((tmp_path.resolve() / ".telegram_bot" / "spans").glob("*.jsonl"))
+    turns = [span for span in iter_spans(files[0]) if span["kind"] == "turn"]
+    assert len(turns) == 1
+    assert "ccc.progress.language_dropped" not in turns[0]
+
+
 def test_frame_observer_survives_a_broken_tool_tracker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

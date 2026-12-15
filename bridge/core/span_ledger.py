@@ -103,6 +103,9 @@ ALLOWED_TYPES: Mapping[str, str] = {
     "ccc.cost_usd": _FLOAT,
     "ccc.usage.cache_read_tokens": _INT,
     "ccc.usage.cache_creation_tokens": _INT,
+    # Progress-update notes withheld for being in another language (#3109):
+    # a count only, never the note.
+    "ccc.progress.language_dropped": _INT,
     # A2A worker spans (``kind=a2a``, #2858): written by the a2a-nexus worker
     # (``a2a-span-writer.ts``) into the same day file. Body sizes and short
     # sha256 prefixes only — never the task payload, result or error message.
