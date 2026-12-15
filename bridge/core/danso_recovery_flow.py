@@ -100,6 +100,22 @@ AUTO_RESUME_NOTICE = (
     '마지막 작업: {task}'
 )
 
+# #3171 (owner request 2026-12-15): the post-failure offer may resume on its
+# own, opt-in CCC_TELEGRAM_DANSO_RECOVERY_AUTO_RESUME_ON_FAILURE, but only for
+# failures where the run stopped by itself. A user /stop (`danso_cancelled`)
+# and a cooperative pause (`danso_task_paused`) always keep the menu, as do the
+# uncertain states rejected by AUTO_RESUME_STATES/resume_allowed.
+AUTO_RESUME_FAILURE_CODES = frozenset({'danso_compaction', 'danso_timeout', 'danso_provider_timeout'})
+# Consecutive automatic post-failure resumes without a successful turn in
+# between; the next failure falls back to the menu.
+AUTO_RESUME_FAILURE_LIMIT = 3
+AUTO_RESUME_FAILURE_NOTICE = (
+    '작업이 멈췄지만({code}) 저장된 작업이 재개 가능한 상태({state})로 확인되어 '
+    '자동으로 이어서 진행합니다 ({count}/{limit}회, '
+    'CCC_TELEGRAM_DANSO_RECOVERY_AUTO_RESUME_ON_FAILURE). 멈추려면 /stop, 새 작업은 /new.\n'
+    '마지막 작업: {task}'
+)
+
 
 def binding(current: dict[str, Any]) -> dict[str, Any]:
     fields = {'provider', 'session_id', 'new_session', OFFER}
@@ -160,6 +176,20 @@ class DansoRecoveryFlowMixin:
     def _danso_recovery_auto_resume(self) -> bool:
         return bool(getattr(self._settings, 'danso_recovery_auto_resume', False))
 
+    def _danso_recovery_auto_resume_on_failure(self) -> bool:
+        return bool(getattr(self._settings, 'danso_recovery_auto_resume_on_failure', False))
+
+    def _danso_failure_auto_resumes(self) -> dict[Any, int]:
+        """Per-conversation count of consecutive automatic post-failure resumes (#3171).
+
+        Process-local on purpose: a restart goes through the restart scan,
+        which has its own opt-in and per-fingerprint one-shot rule.
+        """
+        counts: dict[Any, int] | None = self.__dict__.get('_danso_failure_auto_resume_counts')
+        if counts is None:
+            counts = self.__dict__['_danso_failure_auto_resume_counts'] = {}
+        return counts
+
     def _danso_recovery_auto_resume_retry_delay(self) -> int:
         try:
             delay = int(getattr(self._settings, 'danso_recovery_auto_resume_retry_delay_seconds', 10))
@@ -184,20 +214,32 @@ class DansoRecoveryFlowMixin:
         """#1690: recovery buttons follow a failed Danso turn.
 
         Called on every interactive input path (normal message, `opt:`
-        choice, `/task_resume`) right after the failure response is
-        delivered — never instead of it. Non-Danso and successful turns
-        offer nothing; `_offer_danso_recovery` revalidates the binding.
+        choice, `/task_resume`) and after every recovery continue, right
+        after the failure response is delivered — never instead of it.
+        Non-Danso turns offer nothing; a successful turn only resets the
+        #3171 consecutive automatic-resume count. `_offer_danso_recovery`
+        revalidates the binding.
         """
-        if self._danso_recovery_enabled() and not response.success:
-            await self._offer_danso_recovery(key, user_id, chat_id, force=True)
+        if not self._danso_recovery_enabled():
+            return
+        if response.success:
+            self._danso_failure_auto_resumes().pop(key, None)
+            return
+        # '' (not None) marks the post-failure entry even when the response
+        # carries no failure code; such a failure never auto-resumes.
+        await self._offer_danso_recovery(
+            key, user_id, chat_id, force=True,
+            failure_code=str(getattr(response, 'failure_code', None) or ''))
 
     async def _offer_danso_recovery(
             self, key: Any, user_id: int, chat_id: int, *, force: bool = False, auto: bool = False,
+            failure_code: str | None = None,
     ) -> bool:
-        """``auto`` is set only by the restart scan. With the opt-in on and a
-        ready/paused + resume_allowed snapshot it claims the offer through the
-        same one-shot 'continue' path a user choice takes; no other state or
-        entry point ever dispatches without an explicit choice."""
+        """``auto`` is set only by the restart scan; ``failure_code`` only by the
+        post-failure entry (#3171). With the matching opt-in on and a
+        ready/paused + resume_allowed snapshot either one claims the offer
+        through the same one-shot 'continue' path a user choice takes; no
+        other state or entry point ever dispatches without an explicit choice."""
         if not self._danso_recovery_enabled() or not self._check_user_access(user_id):
             return False
         current = await self._session_manager.get_session(key)
@@ -216,7 +258,14 @@ class DansoRecoveryFlowMixin:
         # One automatic attempt per journal fingerprint: if the resume left the
         # journal byte-identical (immediate crash, restart loop), the next scan
         # falls back to the menu instead of resuming again.
-        auto_eligible = (auto and self._danso_recovery_auto_resume()
+        if failure_code is not None:
+            # #3171: only self-stopped failures, bounded per conversation.
+            auto_enabled = (self._danso_recovery_auto_resume_on_failure()
+                            and failure_code in AUTO_RESUME_FAILURE_CODES
+                            and self._danso_failure_auto_resumes().get(key, 0) < AUTO_RESUME_FAILURE_LIMIT)
+        else:
+            auto_enabled = auto and self._danso_recovery_auto_resume()
+        auto_eligible = (auto_enabled
                          and snapshot.state in AUTO_RESUME_STATES and snapshot.resume_allowed
                          and current.get(AUTO_RESUMED) != snapshot.fingerprint)
         # The menu for this exact journal may already be pending from before the
@@ -239,8 +288,13 @@ class DansoRecoveryFlowMixin:
         if not saved:
             return False
         if auto_eligible:
-            return await self._auto_resume_danso_recovery(
-                key, user_id, chat_id, token, epoch, route, snapshot, offer)
+            resumed = await self._auto_resume_danso_recovery(
+                key, user_id, chat_id, token, epoch, route, snapshot, offer,
+                failure_code=failure_code)
+            if resumed or failure_code is None:
+                return resumed
+            # #3171: a failed turn that could not resume automatically still
+            # gets the ordinary menu right away instead of nothing.
         try:
             offer_text = snapshot.render()
             if self._danso_recovery_text_mode():
@@ -258,7 +312,7 @@ class DansoRecoveryFlowMixin:
 
     async def _auto_resume_danso_recovery(
         self, key: Any, user_id: int, chat_id: int, token: str, epoch: int, route: Route,
-        snapshot: RecoverySnapshot, offer: dict[str, Any],
+        snapshot: RecoverySnapshot, offer: dict[str, Any], *, failure_code: str | None = None,
     ) -> bool:
         notifier = self._danso_recovery_notifier()
         marked = await self._session_manager.patch_session_if(
@@ -268,13 +322,24 @@ class DansoRecoveryFlowMixin:
         )
         if not marked:
             return False
+        task = snapshot.task[:500] or '요청 요약 없음'
+        counts = self._danso_failure_auto_resumes()
+        count = counts.get(key, 0) + 1
+        if failure_code is None:
+            notice = AUTO_RESUME_NOTICE.format(state=snapshot.state, task=task)
+        else:
+            notice = AUTO_RESUME_FAILURE_NOTICE.format(
+                code=failure_code, state=snapshot.state, count=count,
+                limit=AUTO_RESUME_FAILURE_LIMIT, task=task)
         try:
-            await notifier.send(chat_id, AUTO_RESUME_NOTICE.format(
-                state=snapshot.state, task=(snapshot.task[:500] or '요청 요약 없음')))
+            await notifier.send(chat_id, notice)
         except Exception as error:
-            # Never resume silently: without the notice fall back to the menu next scan.
+            # Never resume silently. The offer stays stored, so /task_recover
+            # (or the next restart scan) shows the menu instead.
             logger.warning('Danso auto-resume notice failed: %s', type(error).__name__)
             return False
+        if failure_code is not None:
+            counts[key] = count
 
         async def report(text: str, keyboard_token: str | None = None) -> None:
             await notifier.send_choices(chat_id, text, keyboard_token)
@@ -423,6 +488,9 @@ class DansoRecoveryFlowMixin:
 
 
 __all__ = [
+    'AUTO_RESUME_FAILURE_CODES',
+    'AUTO_RESUME_FAILURE_LIMIT',
+    'AUTO_RESUME_FAILURE_NOTICE',
     'AUTO_RESUME_NOTICE',
     'AUTO_RESUME_RETRY_CODE',
     'AUTO_RESUME_RETRY_NOTICE',
