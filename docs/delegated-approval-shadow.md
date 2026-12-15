@@ -40,7 +40,7 @@ jinwon-int/ccc-node#2137.
 Each approval row also carries `shadow_would` (`delegate` for L1/L2, `escalate`
 for L3), `human_decision: approve`, and `agreement`.
 
-## Candidate tier (`v1c1`, recorded next to v0 — #2974)
+## Candidate tier (`v1c2`, recorded next to v0 — #2974)
 
 v0 reads every `*.md` as a document and every path it does not know as code.
 That is too wide for a tier that may one day merge without a person, so each
@@ -52,8 +52,8 @@ this recorder and lacked the Q2, self-approval and promotion-branch rules, so
 its rules moved here and the script was removed.)
 
 ```json
-"candidate": {"version": "v1c1", "rules": "<12-hex digest of the rules>", "determined": true,
-              "tier": "L2", "rule": "v1c1.L2.code", "files": 3, "changed_lines": 120,
+"candidate": {"version": "v1c2", "rules": "<12-hex digest of the rules>", "rules_source": "builtin",
+              "determined": true, "tier": "L2", "rule": "v1c2.L2.code", "files": 3, "changed_lines": 120,
               "categories": {"docs": 1, "tooling": 2}}
 ```
 
@@ -68,12 +68,13 @@ claims is L3.
 | L2 | skill and agent instruction text (`skills/**`, `SKILL.md`, `CLAUDE.md`, `AGENTS.md`, agents, output styles, templates), `scripts/` tooling, eval, schemas |
 | L3 | bridge, hooks, settings, top-level `codex/` files, installers and self-update, CI, the approval machinery (this recorder, `gh-pr-flow`, the reply hook, agent-cron, the brief-run guard), security files, anything unlisted |
 
-| rule (`v1c1.<tier>.<name>`) | when |
+| rule (`v1c2.<tier>.<name>`) | when |
 |---|---|
 | `L3.self-approval` · `L3.promotion-branch` · `L3.q2-count` · `L3.q2-diff` | the v0 rules, applied unchanged |
 | `L3.no-evidence` · `L3.incomplete-files` | no file read, or fewer files read than the PR reports |
 | `L3.no-file-list` · `L3.error` | the REST file list could not be read / the candidate failed — `determined: false`, the v0 row is still written |
-| `L3.repo-not-covered` | the categories describe ccc-node only; every other repository is L3 until it has its own |
+| `L3.repo-not-covered` | the built-in categories describe ccc-node only; another repository is L3 until it declares its own (below) |
+| `L3.repo-rules-unreadable` · `L3.repo-rules-invalid` | the declared file could not be read (not a 404), or does not pass `rules-check` |
 | `L3.author` · `L3.cross-repository` | author outside the fleet accounts, or a PR from another repository |
 | `L3.path` | any path in an L3 category or unlisted |
 | `L3.l2-size` | an L2 PR with more than 60 files |
@@ -92,7 +93,46 @@ row).
 python3 "$S" tier --repo jinwon-int/ccc-node --pr 123   # both tiers as JSON; reads the ledger for Q2, records nothing
 ```
 
+### Categories declared by another repository (`v1c2`, #2974 phase 2)
+
+The built-in categories above are ccc-node's. Another repository declares its
+own in **`.github/approval-candidate-rules.json` on its default branch**:
+
+```json
+{"schema": "ccc.approval-candidate-rules.v1", "note": "optional free text",
+ "categories": [
+   {"name": "docs", "tier": "L1", "paths": ["docs/**", "README.md"]},
+   {"name": "app", "tier": "L2", "paths": ["src/**"], "except": ["src/payments/**"]},
+   {"name": "served", "tier": "L3", "paths": ["public/**", "src/payments/**"]}
+ ]}
+```
+
+- The recorder reads the file from the PR's **base** ref (`gh api
+  repos/<repo>/contents/<file>?ref=<base>`, one more read-only call per row
+  outside ccc-node), never from the head: a PR cannot lower its own tier.
+- The file lives under `.github/`, so a PR that changes it is L3 — a person
+  decides what counts as low-risk, as for ccc-node's own rules.
+- The built-in `ci`, `approval-machinery` and `security` categories apply to
+  every repository on top of what it declares; the v0 floor (a path is never
+  below v0's reading of it — e.g. v0 does not read `*.test.js` as a test) and
+  "unlisted is L3" apply unchanged. A declared category can only add.
+- The parser fails closed: unknown keys, an unknown tier or schema, a pattern
+  outside the plain glob alphabet (`A-Za-z0-9._@+*?/-`), an absolute or `..`
+  pattern, more than 40 categories or 80 patterns, or a file over 32 KiB make
+  the repository `repo-rules-invalid` (L3). A 404 is `repo-not-covered`.
+- ccc-node keeps the built-in set and never reads such a file.
+- Candidate rows carry `rules_source` (`builtin` / `repo` / `none`) and a
+  `rules` digest of exactly the set used, so windows under different rules can
+  be told apart.
+
+Check a file before proposing it (exit 1 when invalid):
+
+```bash
+python3 "$S" rules-check --file .github/approval-candidate-rules.json docs/a.md src/x.py public/index.html
+```
+
 `summary` gains a `candidate` object: `by_tier`, `by_rule`, `undetermined`,
+`versions` and `by_source` (rows per rule source),
 `vs_v0` (`same` / `stricter` / `looser` and the moves such as `L1>L2`;
 `looser` must stay 0), and `l1_asks` / `upward_misjudgement` counted on the
 candidate's L1 instead of v0's. Rows written before this field are skipped
@@ -226,7 +266,7 @@ python3 "$S" summary --since 2026-10-28T04:22:00+09:00 --until 2026-11-11T04:22:
   --ledger nodes/a.jsonl --ledger nodes/b.jsonl   # a fixed window over collected ledgers
 # → total, by_tier, by_rule, agreement_rate (= L1+L2 share), escalation_rate, repos, first/last,
 #   asks{total, by_resolution, l1, upward_misjudgement, reply_unclassified}, implicit_ask{…}
-#   candidate{version, approvals, by_tier, by_rule, undetermined, rules, vs_v0, l1_asks, upward_misjudgement}
+#   candidate{version, approvals, by_tier, by_rule, undetermined, rules, versions, by_source, vs_v0, l1_asks, upward_misjudgement}
 ```
 
 A ledger is per node (each node approves from its own checkout). **A window

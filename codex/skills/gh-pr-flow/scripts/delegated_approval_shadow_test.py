@@ -184,7 +184,7 @@ class CandidateTest(unittest.TestCase):
                            promotion=False, ledger=[], now=1.0, node="n")
         self.assertEqual((row["shadow_tier"], row["rule_id"]), ("L1", "v0.L1.docs-test-only"))
         self.assertEqual((row["candidate"]["tier"], row["candidate"]["determined"], row["candidate"]["rule"]),
-                         ("L3", False, "v1c1.L3.no-file-list"))
+                         ("L3", False, "v1c2.L3.no-file-list"))
         saved = sh.candidate_classify
         sh.candidate_classify = lambda **kw: 1 / 0
         try:
@@ -192,7 +192,7 @@ class CandidateTest(unittest.TestCase):
                                promotion=False, ledger=[], now=1.0, node="n")
         finally:
             sh.candidate_classify = saved
-        self.assertEqual((row["shadow_tier"], row["candidate"]["rule"]), ("L1", "v1c1.L3.error"))
+        self.assertEqual((row["shadow_tier"], row["candidate"]["rule"]), ("L1", "v1c2.L3.error"))
 
     def test_the_rules_guard_themselves(self) -> None:
         for path in ("codex/skills/gh-pr-flow/scripts/delegated_approval_shadow.py",
@@ -209,7 +209,7 @@ class CandidateTest(unittest.TestCase):
         self.assertEqual(json.dumps(self.cand(paths), sort_keys=True),
                          json.dumps(self.cand(list(reversed(paths))), sort_keys=True))
         self.assertRegex(self.cand(paths)["rules"], r"^[0-9a-f]{12}$")
-        self.assertEqual(self.cand(paths)["version"], "v1c1")
+        self.assertEqual(self.cand(paths)["version"], "v1c2")
 
     def test_json_pages_reads_every_way_gh_joins_pages(self) -> None:
         a, b = {"filename": "a"}, {"filename": "b"}
@@ -244,7 +244,7 @@ class CandidateTest(unittest.TestCase):
         self.assertEqual((c["approvals"], c["by_tier"], c["undetermined"]), (3, {"L1": 1, "L2": 1, "L3": 1}, 0))
         self.assertEqual(c["vs_v0"], {"same": 1, "stricter": 2, "looser": 0, "moved": {"L1>L2": 1, "L2>L3": 1}})
         self.assertEqual(c["upward_misjudgement"], {"count": 1, "prs": [f"{REPO}#9"]})
-        self.assertEqual((c["l1_asks"]["total"], c["version"], len(c["rules"])), (1, "v1c1", 1))
+        self.assertEqual((c["l1_asks"]["total"], c["version"], len(c["rules"])), (1, "v1c2", 1))
 
 
 class LedgerTest(unittest.TestCase):
@@ -588,6 +588,147 @@ class CliTest(unittest.TestCase):
         rc, out, _ = self._run(["summary", "--days", "14", "--state-dir", str(self.state)])
         s = json.loads(out)
         self.assertEqual((rc, s["total"], s["by_tier"]["L1"], s["agreement_rate"]), (0, 1, 1, 1.0))
+
+
+class RepoRulesTest(unittest.TestCase):
+    """Categories a repository other than ccc-node declares on its base branch (#2974 phase 2)."""
+
+    OTHER = "jinwon-int/other"
+    RULES = {"schema": "ccc.approval-candidate-rules.v1", "note": "example", "categories": [
+        {"name": "docs", "tier": "L1", "paths": ["docs/**", "README.md"]},
+        {"name": "tests", "tier": "L1", "paths": ["tools/*.test.js", "**/test_*.py"]},
+        {"name": "content", "tier": "L2", "paths": ["content/**"], "except": ["content/live/**"]},
+        {"name": "served", "tier": "L3", "paths": ["landing/**", "content/live/**"]},
+        {"name": "loose-deploy", "tier": "L1", "paths": ["deploy/**", ".github/**"]},
+    ]}
+
+    def cand(self, paths, rules=None, state="ok", repo=None, **kw):
+        m = cmeta(paths, **kw)
+        if state == "ok":
+            m["candidate_rules"] = {"state": "ok", "text": json.dumps(self.RULES if rules is None else rules)}
+        elif state is not None:
+            m["candidate_rules"] = {"state": state}
+        return sh.candidate_for(repo=repo or self.OTHER, meta=m, author="jinon86", approver="seoseo-ai",
+                                promotion=False, q2={"prior_count_24h": 0, "prior_diff_24h": 0})
+
+    def got(self, paths, **kw):
+        c = self.cand(paths, **kw)
+        return c["tier"], c["rule"].split(".", 2)[2]
+
+    def test_declared_categories_classify_another_repository(self) -> None:
+        self.assertEqual(self.got(["docs/a.md", "tools/test_x.py"]), ("L1", "docs-test-only"))
+        # v0 does not read ``*.test.js`` as a test, and the candidate never goes below v0
+        self.assertEqual(sh.candidate_path_tier("tools/x.test.js", sh.repo_rule_set(sh.parse_repo_rules(
+            json.dumps(self.RULES)))["compiled"]), ("L2", "v0-code"))
+        self.assertEqual(self.got(["docs/a.md", "content/q.json"]), ("L2", "code"))
+        self.assertEqual(self.got(["content/live/q.json"]), ("L3", "path"))      # except + a higher category
+        self.assertEqual(self.got(["landing/index.html"]), ("L3", "path"))
+        self.assertEqual(self.got(["src/unlisted.js"]), ("L3", "path"))          # unlisted stays L3
+        c = self.cand(["docs/a.md", "content/q.json"])
+        self.assertEqual((c["rules_source"], c["version"], c["categories"]), ("repo", "v1c2", {"content": 1, "docs": 1}))
+        self.assertNotEqual(c["rules"], sh.CANDIDATE_RULES_DIGEST)
+
+    def test_a_declared_category_cannot_take_ci_approval_or_v0_l3_away(self) -> None:
+        self.assertEqual(self.got([".github/workflows/ci.yml"]), ("L3", "path"))
+        self.assertEqual(self.got([sh.REPO_RULES_PATH]), ("L3", "path"))      # changing the rules is a person's
+        self.assertEqual(self.got(["deploy/caddy/Caddyfile"]), ("L3", "path"))   # v0 L3 path, declared L1
+        self.assertEqual(self.got(["docs/api-token.md"]), ("L3", "path"))
+        self.assertEqual(sh.candidate_path_tier(".github/x.yml", sh.repo_rule_set(())["compiled"])[0], "L3")
+
+    def test_without_a_usable_file_the_repository_stays_l3(self) -> None:
+        self.assertEqual(self.got(["docs/a.md"], state=None), ("L3", "repo-not-covered"))
+        self.assertEqual(self.got(["docs/a.md"], state="absent"), ("L3", "repo-not-covered"))
+        self.assertEqual(self.got(["docs/a.md"], state="unreadable"), ("L3", "repo-rules-unreadable"))
+        self.assertEqual(self.cand(["docs/a.md"], state="absent")["rules_source"], "none")
+        bad = [{"schema": "other", "categories": []},
+               {**self.RULES, "extra": 1},
+               {**self.RULES, "categories": [{"name": "x", "tier": "L0", "paths": ["a/**"]}]},
+               {**self.RULES, "categories": [{"name": "x", "tier": "L1", "paths": ["../a/**"]}]},
+               {**self.RULES, "categories": [{"name": "x", "tier": "L1", "paths": ["/abs/**"]}]},
+               {**self.RULES, "categories": [{"name": "x", "tier": "L1", "paths": ["a/(.*)"]}]},
+               {**self.RULES, "categories": [{"name": "x", "tier": "L1", "paths": []}]},
+               {**self.RULES, "categories": [{"name": "Bad Name", "tier": "L1", "paths": ["a/**"]}]},
+               {**self.RULES, "categories": [{"name": "x", "tier": "L1", "paths": ["a/**"], "why": "?"}]}]
+        for rules in bad:
+            self.assertEqual(self.got(["docs/a.md"], rules=rules), ("L3", "repo-rules-invalid"), rules)
+        m = cmeta(["docs/a.md"])
+        m["candidate_rules"] = {"state": "ok", "text": "{not json"}
+        self.assertEqual(sh.candidate_for(repo=self.OTHER, meta=m, author="jinon86", approver="seoseo-ai",
+                                          promotion=False, q2={})["rule"], "v1c2.L3.repo-rules-invalid")
+
+    def test_ccc_node_keeps_the_built_in_set_and_ignores_a_declared_file(self) -> None:
+        c = self.cand(["scripts/tool.py"], rules={**self.RULES, "categories": [
+            {"name": "all", "tier": "L1", "paths": ["**"]}]}, repo=REPO)
+        self.assertEqual((c["tier"], c["rules_source"], c["rules"]), ("L2", "builtin", sh.CANDIDATE_RULES_DIGEST))
+
+    def test_the_file_is_read_from_the_base_branch_only(self) -> None:
+        calls = []
+
+        class Done:
+            def __init__(self, rc, out="", err=""):
+                self.returncode, self.stdout, self.stderr = rc, out, err
+
+        answers = iter([Done(0, '{"x": 1}'), Done(1, err="gh: Not Found (HTTP 404)"), Done(1, err="HTTP 502")])
+        saved = sh.subprocess.run
+        sh.subprocess.run = lambda argv, **kw: calls.append(argv) or next(answers)
+        try:
+            got = [sh.fetch_repo_rules(self.OTHER, "main"), sh.fetch_repo_rules(self.OTHER, "rel/1"),
+                   sh.fetch_repo_rules(self.OTHER, "main"), sh.fetch_repo_rules(self.OTHER, "bad ref;x")]
+        finally:
+            sh.subprocess.run = saved
+        self.assertEqual([g["state"] for g in got], ["ok", "absent", "unreadable", "unreadable"])
+        self.assertEqual(got[0]["text"], '{"x": 1}')
+        self.assertEqual(len(calls), 3)  # the malformed ref never reached gh
+        self.assertTrue(calls[0][-1].endswith("/contents/.github/approval-candidate-rules.json?ref=main"))
+        self.assertTrue(calls[1][-1].endswith("?ref=rel%2F1") and "Accept: application/vnd.github.raw" in calls[0])
+
+    def test_fetch_pr_reads_the_rules_only_outside_ccc_node(self) -> None:
+        seen = []
+        saved = (sh.subprocess.run, sh.fetch_rest_files, sh.fetch_repo_rules)
+
+        class Done:
+            returncode, stderr = 0, ""
+            stdout = json.dumps(meta(["docs/a.md"], base="main"))
+
+        sh.subprocess.run = lambda argv, **kw: Done()
+        sh.fetch_rest_files = lambda repo, pr: []
+        sh.fetch_repo_rules = lambda repo, base: seen.append((repo, base)) or {"state": "absent"}
+        try:
+            ccc = sh.fetch_pr(REPO, 1)
+            other = sh.fetch_pr(self.OTHER, 2)
+        finally:
+            sh.subprocess.run, sh.fetch_rest_files, sh.fetch_repo_rules = saved
+        self.assertNotIn("candidate_rules", ccc)
+        self.assertEqual((seen, other["candidate_rules"]), ([(self.OTHER, "main")], {"state": "absent"}))
+
+    def test_rules_check_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            good, bad = Path(tmp) / "good.json", Path(tmp) / "bad.json"
+            good.write_text(json.dumps(self.RULES), encoding="utf-8")
+            bad.write_text(json.dumps({"schema": "x"}), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = sh.main(["rules-check", "--file", str(good), "content/q.json", ".github/x.yml"])
+            got = json.loads(out.getvalue())
+            self.assertEqual((rc, got["ok"], got["paths"]["content/q.json"], got["paths"][".github/x.yml"][0]),
+                             (0, True, ["L2", "content"], "L3"))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = sh.main(["rules-check", "--file", str(bad)])
+            self.assertEqual((rc, json.loads(out.getvalue())["ok"]), (1, False))
+
+    def test_summary_reports_versions_and_rule_sources(self) -> None:
+        rows = []
+        for i, (repo, state) in enumerate([(REPO, None), (self.OTHER, "ok"), (self.OTHER, "absent")]):
+            m = cmeta(["docs/a.md"])
+            if state == "ok":
+                m["candidate_rules"] = {"state": "ok", "text": json.dumps(self.RULES)}
+            elif state:
+                m["candidate_rules"] = {"state": state}
+            rows.append(sh.build_row(repo=repo, pr=10 + i, head="A" * 40, approver="seoseo-ai", meta=m,
+                                     promotion=False, ledger=[], now=1_800_000_000 + i, node="n"))
+        c = sh.summarize(rows, since=1_799_999_000, until=1_800_001_000)["candidate"]
+        self.assertEqual((c["versions"], c["by_source"]), (["v1c2"], {"builtin": 1, "none": 1, "repo": 1}))
 
 
 if __name__ == "__main__":
