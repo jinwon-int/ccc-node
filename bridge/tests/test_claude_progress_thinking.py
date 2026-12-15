@@ -147,3 +147,99 @@ def test_prefix_helpers() -> None:
     assert not is_progress_thinking_model("claude-opus-5", prefixes)
     assert not is_progress_thinking_model("", prefixes)
     assert not is_progress_thinking_model(None, prefixes)
+
+
+# ---- #3109: progress notes in another language are withheld -----------------
+
+ENGLISH_NOTE = "I'm checking the bridge log now and then I'll confirm the status line."
+
+
+def test_english_progress_note_is_withheld_and_counted() -> None:
+    host = _Host()
+    events = _route(host, FABLE, [ThinkingBlock(thinking=ENGLISH_NOTE, signature="sig"), _tool()])
+    # Nothing user-visible and nothing on the reasoning channel: only the tool.
+    assert [type(e) for e in events] == [ToolStartedEvent]
+    assert host.take_progress_language_drops() == 1
+    # Taking the count resets it.
+    assert host.take_progress_language_drops() == 0
+
+
+def test_korean_progress_note_is_kept() -> None:
+    host = _Host()
+    events = _route(host, FABLE, [ThinkingBlock(thinking=NOTE, signature="sig"), _tool()])
+    assert [type(e) for e in events] == [TextDeltaEvent, MessageCompletedEvent, ToolStartedEvent]
+    assert host.take_progress_language_drops() == 0
+
+
+def test_code_path_and_mixed_korean_notes_are_kept() -> None:
+    host = _Host()
+    for note in (
+        "bridge/core/progress_language.py",
+        "`git diff --stat`",
+        "feat/3109-progress-language-filter",
+        "Running ruff and mypy.",
+        "span ledger의 ALLOWED_TYPES에 새 key를 추가하고 pytest로 확인합니다.",
+        "PR #3109 head를 다시 읽고 CI wait를 등록합니다.",
+    ):
+        events = _route(host, FABLE, [ThinkingBlock(thinking=note, signature="sig"), _tool()])
+        assert [type(e) for e in events] == [
+            TextDeltaEvent,
+            MessageCompletedEvent,
+            ToolStartedEvent,
+        ], note
+        assert events[0].text == note
+    assert host.take_progress_language_drops() == 0
+
+
+def test_language_check_off_keeps_every_note() -> None:
+    host = _Host(SimpleNamespace(claude_progress_language="off"))
+    events = _route(host, FABLE, [ThinkingBlock(thinking=ENGLISH_NOTE, signature="sig"), _tool()])
+    assert [type(e) for e in events] == [TextDeltaEvent, MessageCompletedEvent, ToolStartedEvent]
+    assert events[0].text == ENGLISH_NOTE
+    assert host.take_progress_language_drops() == 0
+
+
+def test_final_answer_text_is_never_judged() -> None:
+    host = _Host()
+    events = _route(host, FABLE, [TextBlock(text=ENGLISH_NOTE)])
+    assert [type(e) for e in events] == [TextDeltaEvent, MessageCompletedEvent]
+    assert events[0].text == ENGLISH_NOTE
+    assert host.take_progress_language_drops() == 0
+
+
+def test_withheld_note_does_not_close_streamed_text() -> None:
+    # A withheld note emits no boundary of its own; the streamed text is
+    # closed once, by the tool start, exactly as if the note never existed.
+    host = _Host()
+    active = _ActiveTurn(queue=asyncio.Queue(), approval_handler=None, generation=1)
+    active.streamed_current_message = True
+    active.emitted_text = True
+    host._route_assistant_message(
+        active,
+        AssistantMessage(
+            content=[
+                TextBlock(text="hi"),
+                ThinkingBlock(thinking=ENGLISH_NOTE, signature="sig"),
+                _tool(),
+            ],
+            model=FABLE,
+        ),
+    )
+    assert [type(e) for e in _drain(active)] == [MessageCompletedEvent, ToolStartedEvent]
+    assert host.take_progress_language_drops() == 1
+
+
+def test_language_check_failure_keeps_the_note() -> None:
+    # Judging must never break the turn: a failure keeps the note visible.
+    class _BrokenSettings:
+        claude_progress_thinking = True
+        claude_progress_thinking_models = None
+
+        @property
+        def claude_progress_language(self) -> str:
+            raise RuntimeError("boom")
+
+    host = _Host(_BrokenSettings())
+    events = _route(host, FABLE, [ThinkingBlock(thinking=ENGLISH_NOTE, signature="sig"), _tool()])
+    assert [type(e) for e in events] == [TextDeltaEvent, MessageCompletedEvent, ToolStartedEvent]
+    assert host.take_progress_language_drops() == 0

@@ -490,6 +490,7 @@ the same names), `error.type` from core `semantic-conventions` v1.45.0 (stable).
 | `ccc.outcome` | str | SDK result subtype (`success`, `error_during_execution`, …) |
 | `ccc.cost_usd` | float | Per-turn cost delta, for cross-checking the cost ledger |
 | `ccc.usage.cache_read_tokens` / `ccc.usage.cache_creation_tokens` | int | Cache share of `gen_ai.usage.input_tokens` (the cost ledger's `in` excludes it) |
+| `ccc.progress.language_dropped` | int | Turn spans: progress notes withheld for not being in `CCC_CLAUDE_PROGRESS_LANGUAGE` (#3109). Present only when positive; the note itself is never recorded |
 
 Guarantees: keys outside this table are dropped; strings must be
 identifier-shaped (no whitespace), are capped at 128 characters and run through

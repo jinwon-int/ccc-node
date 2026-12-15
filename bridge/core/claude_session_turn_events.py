@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+import logging
 import re
 from typing import TYPE_CHECKING, cast
 
@@ -30,11 +31,14 @@ from .agent_runtime import (
     ToolCompletedEvent,
     ToolStartedEvent,
 )
+from .progress_language import is_other_language
 from .sdk_text import _extract_stream_text_delta, is_edge_block_message
 
 if TYPE_CHECKING:
     from .claude_runtime import _ActiveTurn
 
+
+logger = logging.getLogger("telegram_bot.core.claude_runtime")
 
 INTERRUPTED_ERROR_CODE = "interrupted"
 
@@ -104,7 +108,18 @@ class ClaudeSessionTurnEventsMixin:
                     active.queue.put_nowait(TextDeltaEvent(block.text))
             elif isinstance(block, ThinkingBlock):
                 progress = self._progress_update_text(message, block)
-                if progress is not None:
+                if progress is not None and self._progress_in_other_language(progress):
+                    # #3109: the note is written by a summarizer that does not
+                    # follow the node's output language. Withhold it; the
+                    # Working line keeps running and only the count is kept.
+                    self._progress_language_dropped = (
+                        getattr(self, "_progress_language_dropped", 0) + 1
+                    )
+                    logger.info(
+                        "Withheld progress note in another language: chars=%d",
+                        len(progress),
+                    )
+                elif progress is not None:
                     # A progress note is its own user-visible message: close
                     # any text already streamed for this SDK message, emit the
                     # note, and close it again so the next tool start delivers
@@ -192,6 +207,27 @@ class ClaudeSessionTurnEventsMixin:
         if not text or text == PROGRESS_INTERRUPTED_SENTINEL:
             return None
         return text
+
+    def _progress_in_other_language(self, text: str) -> bool:
+        """Whether a progress note is not in ``CCC_CLAUDE_PROGRESS_LANGUAGE`` (#3109).
+
+        Settings-free adapters use the default (``ko``). Judging must never
+        break the turn, so any failure keeps the note.
+        """
+        settings = getattr(self, "_settings", None)
+        try:
+            return is_other_language(
+                text, getattr(settings, "claude_progress_language", "ko")
+            )
+        except Exception:
+            logger.debug("Progress language check failed", exc_info=True)
+            return False
+
+    def take_progress_language_drops(self) -> int:
+        """Return and reset the count of withheld progress notes (#3109)."""
+        count = int(getattr(self, "_progress_language_dropped", 0) or 0)
+        self._progress_language_dropped = 0
+        return count
 
     @staticmethod
     def _flush_message_boundary(active: _ActiveTurn) -> None:

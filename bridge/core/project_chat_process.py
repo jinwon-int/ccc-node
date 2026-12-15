@@ -860,7 +860,17 @@ class ProjectChatProcessMixin:
                 # (see ``_claude_rate_limit`` in project_chat).
                 self._record_claude_rate_limit(message)
             elif isinstance(message, ResultMessage):
-                self.record_claude_result_snapshot(user_id, chat_id, message)
+                # Progress notes withheld since the previous result (#3109):
+                # the observer runs before routing, and every assistant frame
+                # of this turn was routed before its result arrived.
+                take_drops = getattr(session, "take_progress_language_drops", None)
+                dropped = take_drops() if callable(take_drops) else 0
+                self.record_claude_result_snapshot(
+                    user_id,
+                    chat_id,
+                    message,
+                    progress_language_dropped=dropped if isinstance(dropped, int) else 0,
+                )
             # Tool spans (#2684 slice 2): pair tool use/result blocks of this
             # conversation's frames. After the turn span so a ResultMessage's
             # turn-end cleanup never races its own record; own try/except.

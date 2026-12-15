@@ -991,12 +991,21 @@ class ProjectChatHandler(
             chat_id,
         )
 
-    def record_claude_result_snapshot(self, user_id: int, chat_id: int, msg: ResultMessage) -> None:
+    def record_claude_result_snapshot(
+        self,
+        user_id: int,
+        chat_id: int,
+        msg: ResultMessage,
+        *,
+        progress_language_dropped: int = 0,
+    ) -> None:
         """Cache one terminal ResultMessage's usage/cost snapshot for /usage.
 
         Fed by the adapter path via the ``set_sdk_frame_observer`` seam (#584
         C-1 follow-up). This is what ``get_usage`` reads for the Context /
-        Session tokens / Session cost lines.
+        Session tokens / Session cost lines. ``progress_language_dropped`` is
+        the number of progress notes this turn withheld for being in another
+        language (#3109); a positive count rides on the turn span.
         """
 
         session_id = msg.session_id
@@ -1024,9 +1033,10 @@ class ProjectChatHandler(
                 # One body-free ``turn`` span per terminal result (#2684), from
                 # the same per-turn delta. Never blocks the turn.
                 try:
-                    span_ledger.record(
-                        turn_span_from_claude_result(msg, delta, end_ts=self._clock.time())
-                    )
+                    span = turn_span_from_claude_result(msg, delta, end_ts=self._clock.time())
+                    if progress_language_dropped > 0:
+                        span["ccc.progress.language_dropped"] = int(progress_language_dropped)
+                    span_ledger.record(span)
                 except Exception:
                     logger.debug("Turn span record failed", exc_info=True)
         self._claude_usage[key] = snapshot
