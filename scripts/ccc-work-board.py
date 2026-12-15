@@ -1360,14 +1360,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             Path(args.out).write_text(json.dumps(snap, ensure_ascii=False, indent=1), encoding="utf-8")
             print(json.dumps({"ok": True, "items": len(snap["items"]), "repos": len(snap["repos"])}))
             return 0
-        if args.cmd == "schedules":
-            return _cmd_schedules(args)
-        if args.cmd == "briefs":
-            return _cmd_briefs(args)
-        if args.cmd == "my-brief":
-            return _cmd_my_brief(args)
-        if args.cmd == "watch-noresult":
-            return _cmd_watch_noresult(args)
+        simple = {"schedules": _cmd_schedules, "briefs": _cmd_briefs, "my-brief": _cmd_my_brief,
+                  "watch-noresult": _cmd_watch_noresult}
+        if args.cmd in simple:
+            return simple[args.cmd](args)
         if args.cmd == "render":
             snap = json.loads(Path(args.snapshot).read_text(encoding="utf-8"))
             page = render(snap, args.doc_id if args.doc_id != "DOC-0" else "DOC-1")

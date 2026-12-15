@@ -841,8 +841,9 @@ def test_no_result_needs_three_hours_and_no_fleet_comment_since_due(tmp_path):
 
 def test_watch_noresult_alerts_once_per_due_and_retries(tmp_path):
     from datetime import timedelta
-    marker = lambda due: ("2026-12-14T00:00:00Z", "seoseo-ai",
-                          m(waiting="date", node="beta", due=due, next_text="post | the <check>"))
+
+    def marker(due):
+        return ("2026-12-14T00:00:00Z", "seoseo-ai", m(waiting="date", node="beta", due=due, next_text="post | the <check>"))
     items = _noresult_items(tmp_path, [(1, [marker("2026-12-15T09:00")]), (2, [marker("2026-12-15T10:00")]),
                                        (3, [marker("2026-12-16T09:00")])])
     state, spool = tmp_path / "state.json", tmp_path / "spool"
