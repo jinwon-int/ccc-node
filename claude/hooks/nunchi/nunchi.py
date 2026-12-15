@@ -1684,7 +1684,7 @@ def _state_window(c, target, exclude_ids, n, as_of=None):
     return [r for r in rows if r[0] not in exclude_ids]
 
 
-def search(c, query, target=None, limit=10, include_history=False, state_aware=False, as_of=None):
+def search(c, query, target=None, limit=10, include_history=False, state_aware=False, as_of=None, trace=None):
     where = "f.valid_to IS NULL" if not include_history else "1=1"
     args = []
     if target:
@@ -1714,6 +1714,8 @@ def search(c, query, target=None, limit=10, include_history=False, state_aware=F
     rows = _state_rerank(c, rows, query, where, args, limit, as_of)
     window_n = min(_env_int("NUNCHI_STATE_WINDOW", 5, 0, 50), max(1, limit // 3))
     window = _state_window(c, target, {r[0] for r in rows}, window_n, as_of)
+    if trace is not None:  # #2885: which ids are the recency window, not a match for this query
+        trace["window"] = [r[0] for r in window][:limit]
     if window:
         rows = rows[:max(0, limit - len(window))] + window
     return rows[:limit]
@@ -2647,7 +2649,7 @@ def synthesize_stdin(query):
     print(llm_synthesize(prompt))
 
 
-def _dialectic_trace(facts, is_open, verbatim):
+def _dialectic_trace(facts, is_open, verbatim, window=()):
     """What the synthesis is about to be given, as one body-free JSON line (#2885).
 
     Off unless NUNCHI_DIALECTIC_TRACE_FILE names a file. bench.sh sets it per row so a
@@ -2659,7 +2661,9 @@ def _dialectic_trace(facts, is_open, verbatim):
     path = os.environ.get("NUNCHI_DIALECTIC_TRACE_FILE", "")
     if not path:
         return
-    row = {"ids": [r[0] for r in facts],
+    # ``window``: the ids among ``ids`` that the recency window appended regardless of the query
+    # (#2885). They change every week, so a week-to-week comparison leaves them out.
+    row = {"ids": [r[0] for r in facts], "window": [i for i in window if i in {r[0] for r in facts}],
            "open": sum(1 for r in facts if is_open(r)),
            "history": sum(1 for r in facts if not is_open(r)),
            "verbatim_chars": len(verbatim or "")}
@@ -2672,7 +2676,8 @@ def _dialectic_trace(facts, is_open, verbatim):
 
 def dialectic(query, target, as_of=None):
     c = db()
-    facts = search(c, query, target, limit=12, include_history=True, state_aware=True, as_of=as_of)
+    trace: dict = {}
+    facts = search(c, query, target, limit=12, include_history=True, state_aware=True, as_of=as_of, trace=trace)
     meta = _fact_meta(c, [r[0] for r in facts])
 
     def tag(r):
@@ -2684,7 +2689,7 @@ def dialectic(query, target, as_of=None):
     current = [f"- {tag(r)} ({(r[4] or '')[:10]}) {r[3]}{_because_suffix(r[6])}" for r in facts if is_open(r)]
     history = [f"- {tag(r)} ({r[4][:10]}~{r[5][:10]}) {r[3]}{_because_suffix(r[6])}" for r in facts if not is_open(r)]
     verbatim = verbatim_excerpts(query, 3)   # §3: verbatim layer, optional (#2331)
-    _dialectic_trace(facts, is_open, verbatim)
+    _dialectic_trace(facts, is_open, verbatim, trace.get("window") or ())
     as_of_line = f"기준 시점: {as_of} (이 시점에 유효했던 사실만 검색됨)\n" if as_of else ""
     prompt = (
         as_of_line +

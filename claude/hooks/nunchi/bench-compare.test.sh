@@ -128,12 +128,84 @@ PY
 mkdir -p "$TMP/trace-home"
 trace_probe "$TMP/trace.jsonl" > "$TMP/t1" 2>&1
 ok "the trace is one JSON line of ids and counts" \
-  '[ "$(cat "$TMP/trace.jsonl")" = "{\"ids\": [12, 7], \"open\": 1, \"history\": 1, \"verbatim_chars\": 14}" ]'
+  '[ "$(cat "$TMP/trace.jsonl")" = "{\"ids\": [12, 7], \"window\": [], \"open\": 1, \"history\": 1, \"verbatim_chars\": 14}" ]'
 ok "the trace carries no fact or excerpt text" '! grep -q "SECRET" "$TMP/trace.jsonl"'
 trace_probe "" > "$TMP/t2" 2>&1
 trace_probe "$TMP/no-such-dir/trace.jsonl" > "$TMP/t3" 2>&1
 ok "nothing is written unless a file is named, and an unwritable path is ignored" \
   'grep -qx returned "$TMP/t2" && grep -qx returned "$TMP/t3" && [ ! -e "$TMP/no-such-dir" ]'
+
+# #2885 — the recency window: recorded (window=) or inferred, and left out of the comparison.
+HOME="$TMP/trace-home" NUNCHI_HOME="$TMP/trace-home/.nunchi" NUNCHI_DIALECTIC_TRACE_FILE="$TMP/trace-w.jsonl" \
+  python3 - "$N/nunchi.py" <<'PY' > /dev/null 2>&1
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("nunchi_under_test", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+facts = [(12, "o", "t", "x", "2026-01-01", None), (40, "o", "t", "y", "2026-01-01", None)]
+m._dialectic_trace(facts, lambda r: not r[5], "", window=[40, 99])
+PY
+ok "the trace names the window ids it was given, only those among the retrieved ids" \
+  'grep -q "\"window\": \[40\]" "$TMP/trace-w.jsonl"'
+
+{
+  printf '# nunchi bench 2026-02-01T09:00:00+09:00 node=n\n\n'
+  row q1 "cited_ids=none retrieved=3,90,91 verbatim=0 window=90,91 rc=0 status=OK source=nunchi"
+  row q2 "cited_ids=none retrieved=5,90,91 verbatim=0 window=90,91 rc=0 status=OK source=none"
+} > "$TMP/w-old.md"
+{
+  printf '# nunchi bench 2026-02-08T09:00:00+09:00 node=n\n\n'
+  row q1 "cited_ids=none retrieved=3,95,96 verbatim=0 window=95,96 rc=0 status=OK source=wiki"
+  row q2 "cited_ids=none retrieved=6,95,96 verbatim=0 window=95,96 rc=0 status=OK source=nunchi"
+} > "$TMP/w-new.md"
+python3 "$N/bench-compare.py" "$TMP/w-old.md" "$TMP/w-new.md" > "$TMP/w.txt" 2>&1
+ok "a recorded window is left out: same query ids is same retrieval though the window moved" \
+  'grep -q "^| q1 | cat | moved | nunchi | wiki | same retrieval |$" "$TMP/w.txt" && grep -q "^| q2 | cat | improved | none | nunchi | retrieval changed |$" "$TMP/w.txt" && ! grep -q "inferred" "$TMP/w.txt"'
+
+week() { # <file> <window ids> <q1 source> <q1 query ids>
+  { printf '# nunchi bench 2026-03-01T09:00:00+09:00 node=n\n\n'
+    row q1 "cited_ids=none retrieved=$4,$2 verbatim=0 rc=0 status=OK source=$3"
+    for i in 2 3 4 5 6 7 8 9 10 11; do row "q$i" "cited_ids=none retrieved=$i,$2 verbatim=0 rc=0 status=OK source=none"; done
+  } > "$1"
+}
+week "$TMP/i-old.md" 70,71 nunchi 5
+week "$TMP/i-new.md" 80,81 wiki 5
+python3 "$N/bench-compare.py" "$TMP/i-old.md" "$TMP/i-new.md" > "$TMP/i.txt" 2>&1
+ok "an older sheet has its window inferred from ids closing 90% of its rows, and says so" \
+  'grep -q "^| q1 | cat | moved | nunchi | wiki | same retrieval |$" "$TMP/i.txt" && [ "$(grep -c "recency window inferred" "$TMP/i.txt")" = 2 ]'
+
+# Repeat passes beside a sheet: majority per question, split without one, disagreement counted.
+cp "$TMP/w-old.md" "$TMP/r-old.md"
+{ printf '# nunchi bench 2026-02-08T09:00:00+09:00 node=n\n\n'
+  row q1 "cited_ids=none retrieved=3,95 verbatim=0 window=95 rc=0 status=OK source=wiki"
+  row q2 "cited_ids=none retrieved=6,95 verbatim=0 window=95 rc=0 status=OK source=nunchi"; } > "$TMP/r-new.md"
+{ printf '# nunchi bench 2026-02-08T10:00:00+09:00 node=n pass=2/3\n\n'
+  row q1 "cited_ids=none retrieved=3,95 verbatim=0 window=95 rc=0 status=OK source=nunchi"
+  row q2 "cited_ids=none retrieved=6,95 verbatim=0 window=95 rc=0 status=OK source=wiki"; } > "$TMP/r-new.r2.md"
+{ printf '# nunchi bench 2026-02-08T11:00:00+09:00 node=n pass=3/3\n\n'
+  row q1 "cited_ids=none retrieved=3,95 verbatim=0 window=95 rc=0 status=OK source=nunchi"
+  row q2 "cited_ids=none retrieved=6,95 verbatim=0 window=95 rc=0 status=OK source=none"; } > "$TMP/r-new.r3.md"
+python3 "$N/bench-compare.py" "$TMP/r-old.md" "$TMP/r-new.md" --json > "$TMP/r.json" 2>&1
+python3 - "$TMP/r.json" > "$TMP/r.facts" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+s = d["sides"]["new"]
+print("new", s["passes"], s["disagreed"], d["sides"]["old"]["passes"])
+print("counts", " ".join(f"{k}={v}" for k, v in sorted(d["counts"].items())))
+for r in d["changed"]:
+    print("changed", r["id"], r["change"], r["new"], "/".join(r["new_runs"]))
+PY
+ok "passes beside a sheet are found and their disagreement counted" 'grep -qx "new 3 2 1" "$TMP/r.facts"'
+ok "the majority of the passes is the outcome (q1: wiki, nunchi, nunchi -> nunchi, unchanged)" \
+  '! grep -q "^changed q1 " "$TMP/r.facts" && grep -q "same=1" "$TMP/r.facts"'
+ok "passes without a majority are split and not comparable" \
+  'grep -qx "changed q2 not-comparable split nunchi/wiki/none" "$TMP/r.facts"'
+python3 "$N/bench-compare.py" "$TMP/r-old.md" "$TMP/r-new.md" > "$TMP/r.txt" 2>&1
+ok "the text report states the passes and shows them per changed question" \
+  'grep -q "r-new.md: 3 passes, majority per question — passes disagreed on 2 question(s)" "$TMP/r.txt" && grep -q "| none → nunchi/wiki/none |" "$TMP/r.txt"'
+python3 "$N/bench-compare.py" "$TMP/r-old.md" "$TMP/r-new.md" --no-repeats > "$TMP/r1.txt" 2>&1
+ok "--no-repeats compares the named sheets alone" \
+  '! grep -q "passes" "$TMP/r1.txt" && grep -q "^| q1 | cat | moved | nunchi | wiki | same retrieval |$" "$TMP/r1.txt"'
 
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

@@ -154,7 +154,23 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 QSET="${NUNCHI_BENCH_QSET:-$HERE/bench-qset.tsv}"
 NUNCHI_HOME="${NUNCHI_HOME:-$HOME/.nunchi}"
 TARGET="${NUNCHI_BENCH_TARGET:-seo-jin-on}"
-OUT="$NUNCHI_HOME/bench-$(date +%Y%m%d).md"
+# #2885 — repeat passes. A week-to-week flip is often synthesis noise (12-14: 6 of 10 changed
+# questions had the same query retrieval), so a node can run the whole Q-set N times (2-5):
+# NUNCHI_BENCH_REPEAT, else the per-node file $NUNCHI_HOME/bench-repeat (the managed cron line
+# cannot carry a prefix — see the setup-token note above). Pass 1 is the sheet every reader
+# already uses, gate included; passes 2..N go to bench-YYYYMMDD.rK.md beside it and are read
+# only by bench-compare.py (per-question majority). Anything else means 1: the default cost.
+BENCH_DAY="${NUNCHI_BENCH_DAY:-$(date +%Y%m%d)}"
+[[ "$BENCH_DAY" =~ ^[0-9]{8}$ ]] || BENCH_DAY="$(date +%Y%m%d)"
+BENCH_PASS="${NUNCHI_BENCH_PASS:-1}"
+[[ "$BENCH_PASS" =~ ^[2-5]$ ]] || BENCH_PASS=1
+BENCH_REPEAT="${NUNCHI_BENCH_REPEAT:-}"
+if [ -z "$BENCH_REPEAT" ] && [ -f "$NUNCHI_HOME/bench-repeat" ] && [ ! -L "$NUNCHI_HOME/bench-repeat" ]; then
+  BENCH_REPEAT="$(head -c 8 "$NUNCHI_HOME/bench-repeat" | tr -d '[:space:]')"
+fi
+[[ "$BENCH_REPEAT" =~ ^[1-5]$ ]] || BENCH_REPEAT=1
+OUT="$NUNCHI_HOME/bench-$BENCH_DAY.md"
+[ "$BENCH_PASS" = 1 ] || OUT="$NUNCHI_HOME/bench-$BENCH_DAY.r$BENCH_PASS.md"
 # Provider notices that mean "no answer was produced". Extended-regex,
 # case-insensitive, overridable per node for providers not covered here.
 # #1210 — two more observed shapes: nunchi.py's own graceful-degradation
@@ -229,7 +245,9 @@ mkdir -p "$NUNCHI_HOME"
   scope_label=""
   [ -n "${CCC_NUNCHI_AUDIENCE_SCOPE:-}" ] \
     && scope_label=" scope=${CCC_NUNCHI_AUDIENCE_SCOPE} kind=${CCC_NUNCHI_AUDIENCE_KIND:-private}"
-  echo "# nunchi bench $(date -Is) node=${CCC_NODE:-$(hostname -s)}${scope_label}"
+  pass_label=""
+  [ "$BENCH_PASS" = 1 ] || pass_label=" pass=$BENCH_PASS/$BENCH_REPEAT"
+  echo "# nunchi bench $(date -Is) node=${CCC_NODE:-$(hostname -s)}${scope_label}${pass_label}"
   echo
 } >> "$OUT"
 
@@ -277,20 +295,23 @@ tail -n +2 "$QSET" | while IFS=$'\t' read -r qid category query expect want_sour
   ans="$(NUNCHI_DIALECTIC_TRACE_FILE="$TRACE" python3 "$HERE/nunchi.py" dialectic "$query" --target "$TARGET" </dev/null 2>&1)"
   rc=$?
   dur=$(( $(date +%s) - start ))
-  retrieved=-; verbatim_chars=-
+  retrieved=-; verbatim_chars=-; window_ids=-
   if [ -s "$TRACE" ]; then
-    read -r retrieved verbatim_chars <<<"$(python3 - "$TRACE" <<'PY'
+    read -r retrieved verbatim_chars window_ids <<<"$(python3 - "$TRACE" <<'PY'
 import json, sys
 try:
     row = json.loads(open(sys.argv[1], encoding="utf-8").read().splitlines()[-1])
     ids = [str(int(i)) for i in row.get("ids", [])]
-    print(",".join(ids) or "none", int(row.get("verbatim_chars", 0)))
+    # #2885: the recency-window ids; "-" from a nunchi.py that does not report them.
+    window = ",".join(str(int(i)) for i in row["window"]) or "none" if "window" in row else "-"
+    print(",".join(ids) or "none", int(row.get("verbatim_chars", 0)), window)
 except Exception:
-    print("-", "-")
+    print("-", "-", "-")
 PY
 )"
     [ -n "${retrieved:-}" ] || retrieved=-
     [ -n "${verbatim_chars:-}" ] || verbatim_chars=-
+    [ -n "${window_ids:-}" ] || window_ids=-
   fi
   # rc is reported unchanged — it is a true fact about the child. status is a
   # separate judgement about whether the row is usable as a parity sample.
@@ -416,6 +437,8 @@ PY
     # #2885 - after cited_ids= so `rc=... status=...` and the tail keep their shape.
     trace_tag=
     [ "$retrieved" != - ] && trace_tag=" retrieved=$retrieved verbatim=$verbatim_chars"
+    # #2885 - after verbatim= so `retrieved=… verbatim=…` keeps its shape for older readers.
+    [ "$retrieved" != - ] && [ "$window_ids" != - ] && trace_tag="$trace_tag window=$window_ids"
     if [ -n "$reason" ]; then
       echo "## $qid ($category) — ${dur}s cited_ids=$cited_ids$trace_tag rc=$rc status=$status reason=$reason$wiki_tag source=$source$suffix"
     else
@@ -596,6 +619,9 @@ unanswered_pct=0
     verdict="PASS"
   fi
   echo "- gate verdict: $verdict"
+  # #2885 — only on a repeating node; the gate above is this pass alone.
+  [ "$BENCH_REPEAT" = 1 ] \
+    || echo "- repeat (#2885): pass $BENCH_PASS of $BENCH_REPEAT — passes 2..$BENCH_REPEAT in bench-$BENCH_DAY.rK.md, compared by bench-compare.py as a per-question majority"
   if [ "$invalid" -gt 0 ]; then
     # The parity gate counts "기록 없음" answers. An INVALID row has none, so
     # leaving it in the sample makes a dead backend look like a perfect score.
@@ -609,3 +635,16 @@ unanswered_pct=0
 wiki_note=
 [ "$wiki_timeouts" -gt 0 ] && wiki_note=" wiki_timeouts=$wiki_timeouts/$wiki_consulted"
 echo "bench written: $OUT (valid=$valid invalid=$invalid) gate=$verdict$wiki_note"
+
+# #2885 — passes 2..N, one after another, from pass 1 only. Each pass is a full run of this
+# script with its own sheet, ledger and backend-health window (the pinned start time of a
+# harness belongs to pass 1). A failed pass does not change pass 1's exit status: its sheet
+# and gate are already written.
+if [ "$BENCH_PASS" = 1 ] && [ "$BENCH_REPEAT" -gt 1 ]; then
+  pass=2
+  while [ "$pass" -le "$BENCH_REPEAT" ]; do
+    env -u NUNCHI_BENCH_START_UTC NUNCHI_BENCH_PASS="$pass" NUNCHI_BENCH_DAY="$BENCH_DAY" \
+      NUNCHI_BENCH_REPEAT="$BENCH_REPEAT" bash "$0" </dev/null || true
+    pass=$((pass + 1))
+  done
+fi
