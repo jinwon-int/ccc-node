@@ -147,6 +147,38 @@ reset; on; ask ccc-node 41 a; say "$ONE"
 send '41 진행해 줘. 52는 보류'
 ok "with the approval on offer, an unrelated hold is a free-text note" '[ "$(decisions)" = "41:reply-unclassified:free-text:reply" ]'
 
+# --- a reply to a numbered question carries the question (#3120; #2137 2nd week: 22/22 holds) ---
+# The bot expands a card answer to "[답장 대상 #seq · name]" + the question + a blank line + the
+# answer. The question's options are the agent's words: "2. 41 보류" there is not the owner's hold.
+Q=$'결과입니다.\n\n**[답변 필요]** 하나만 선택\n1. (권장) `41 머지 승인` — head `aaaa1111` 머지 큐\n2. `41 보류` — 다음 빌드 뒤 다시 결정'
+EXP=$'[답장 대상 #39428 · 노숙]\n'"$Q"$'\n\n'
+reset; on; ask ccc-node 41 a; say "$Q"
+send "${EXP}1. (권장) 41 머지 승인 — head aaaa1111 머지 큐"
+ok "expanded reply picking the approval: the question's hold option is not a hold" '[ "$rc" = 0 ] && [ -z "$out" ] && [ -z "$(decisions)" ]'
+send "${EXP}1"
+ok "expanded reply, bare number picking the approval: nothing" '[ -z "$(decisions)" ]'
+send $'> 노숙 #39428: [답변 필요] 하나만 선택 · 2개\n> 2. 41 보류\n\n1'
+ok "quoted reply head: the quoted hold is not a hold" '[ -z "$(decisions)" ]'
+send $'[답장 대상 #39428 · 노숙]\n2. 41 보류 — 다음 빌드 뒤 다시 결정'
+ok "expansion with no separable answer records nothing" '[ -z "$(decisions)" ]'
+send "${EXP}2. 41 보류 — 다음 빌드 뒤 다시 결정"
+ok "the owner picking the hold option in the answer is still a hold" '[ "$(decisions)" = "41:hold:hold-word:reply" ]'
+reset; on; ask ccc-node 41 a; say "$Q"
+send "${EXP}2"
+ok "expanded reply, bare number picking the other option is a decline" '[ "$(decisions)" = "41:decline:other-option:reply" ]'
+
+# --- "<n> 머지 승인" is the approval phrase too, never across a hold word or another number ---
+reset; on; ask ccc-node 41 a; say "$ONE"
+send '41 머지 승인'
+ok "a word between the number and 승인 is still the approval" '[ -z "$(decisions)" ]'
+send '#41 Access 토큰 배치 승인'
+ok "a few words between #N and 승인 is still the approval" '[ -z "$(decisions)" ]'
+send '41 말고 52 승인'
+ok "another number in between: not this PR's approval" '[ "$(decisions)" = "41:reply-unclassified:free-text:reply" ]'
+reset; on; ask ccc-node 41 a; say "$ONE"
+send '41은 보류 후 승인'
+ok "a hold word between the number and 승인 stays a hold" '[ "$(decisions)" = "41:hold:hold-word:reply" ]'
+
 # --- an ask whose PR already merged or closed is stale (#2137 observation: wiki-agent#257) ---
 reset; on; ask ccc-node 41 a; say "$ONE"
 GH_STUB_STATE=MERGED send '41 보류'

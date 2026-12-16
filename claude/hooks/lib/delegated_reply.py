@@ -8,8 +8,18 @@ When the reply is a clear non-approval it appends one ``decision`` row through t
 
 Rules — when in doubt, it is not a refusal:
 
-- the reply carries the PR's approval phrase (``<n> 승인``), or picks the option that does
-  → nothing; the approval tool records the approval.
+- only the owner's own words are classified. An answer to a numbered question arrives with the
+  question attached (#3120, family-messenger#1039 §10): the bot expands a reply to
+  ``[답장 대상 #seq · name]`` + the original message + a blank line + the answer, and a raw
+  ReplyQuote head is ``> name #seq: …`` lines + a blank line + the answer. The attached text is the
+  agent's question, so its options ("2. 41 보류 — …") are not the owner's hold. The rules below see
+  only the answer — the last paragraph after an expansion, the lines after leading ``>`` quotes —
+  the same split as the bridge's question ledger (``parse_reply``). An expansion whose answer cannot
+  be separated records nothing (#2137 2nd week: all 22 hold rows were options of the attached
+  question; the same head was approved within 77 s in 16 of them).
+- the reply carries the PR's approval phrase (``<n> 승인``, also with a few words between the number
+  and 승인 on one line — ``<n> 머지 승인`` — but never across another number, a sentence break or a
+  hold word), or picks the option that does → nothing; the approval tool records the approval.
 - the block is single-choice, one of its options carries the approval phrase, and the reply picks
   a *different* option of that block → ``decline``.
 - the reply puts hold / 보류 / 중단 right next to the PR number ("41 보류", "41은 일단 보류",
@@ -52,6 +62,14 @@ NUMBER_LIST = r"(?:\s*[,·/&]\s*#?\d+)*"
 # or a sentence break — past that, the word is about something else.
 HOLD_GAP_AFTER = r"[^\d\n,.;!?]{0,10}?"
 HOLD_GAP_BEFORE = r"[^\d\n,.;!?]{0,6}?"
+# "<n> 머지 승인", "#<n> Access 토큰 배치 승인": a few words between the number and 승인 on one line,
+# never another number, a sentence break or a hold word ("41은 보류 후 승인" stays a hold).
+APPROVE_GAP = rf"(?:(?!{HOLD_WORD})[^\d\n,.;!?]){{1,24}}?"
+# A reply to a numbered question carries the question (see the module docstring). Same shapes as
+# bridge/core/hande/question_ledger.py ``parse_reply``.
+EXPANDED_RE = re.compile(r"^\[답장 대상 #[0-9]{1,18} · [^\n]*\]\n")
+QUOTE_LINE_RE = re.compile(r"^[ \t]*>")
+BLANK_RE = re.compile(r"^[ \t]*$")
 GH_TIMEOUT_S = 1.2
 GH_BUDGET_S = 2.0  # the wrapper kills the classifier at 3 s; leave room for python start-up
 BARE_NUMBERS_RE = re.compile(r"^[\s\d,.·/&+]+$")
@@ -167,8 +185,31 @@ def selected_options(prompt: str, options: list[str]) -> set[int]:
     return picked
 
 
-def approves(text_norm: str, pr: int) -> bool:
-    return bool(re.search(rf"(?<!\d){pr}\s*(?:외부\s*)?승인", text_norm))
+def answer_body(prompt: str) -> str:
+    """The owner's own words: without the question a reply to a numbered question carries.
+
+    An expansion keeps its last paragraph (no paragraph break: nothing can be told apart, so "");
+    leading ``>`` quote lines and the blank lines after them are dropped; any other prompt is whole.
+    """
+    text = prompt.replace("\r\n", "\n")
+    expanded = EXPANDED_RE.match(text)
+    if expanded:
+        rest = text[expanded.end():]
+        cut = rest.rfind("\n\n")
+        return rest[cut + 2:] if cut >= 0 else ""
+    lines = text.split("\n")
+    start = 0
+    while start < len(lines) and (QUOTE_LINE_RE.match(lines[start]) or BLANK_RE.match(lines[start])):
+        start += 1
+    return "\n".join(lines[start:])
+
+
+def approves(text: str, pr: int) -> bool:
+    """The PR's approval phrase: ``<n> 승인`` / ``<n> 외부 승인``, or ``<n> <a few words> 승인`` on one line."""
+    if re.search(rf"(?<!\d){pr}\s*(?:외부\s*)?승인", norm(text)):
+        return True
+    gap = rf"(?<!\d)#?{pr}(?!\d){APPROVE_GAP}승인"
+    return any(re.search(gap, norm(line)) for line in text.split("\n"))
 
 
 def holds(text: str, pr: int) -> bool:
@@ -195,9 +236,11 @@ def pr_state(repo: str, pr: int, *, deadline: float) -> Optional[str]:
 
 
 def classify(prompt: str, block: Optional[dict], pr: int) -> Optional[tuple[str, str]]:
-    """``(decision, detail)`` for one open ask, or None when nothing should be recorded."""
-    flat = norm(prompt)
-    if approves(flat, pr):
+    """``(decision, detail)`` for one open ask, or None when nothing should be recorded.
+
+    ``prompt`` is the owner's answer only (``answer_body``), never the question it replies to.
+    """
+    if approves(prompt, pr):
         return None
     options = block["options"] if block else []
     approve_at = {i for i, option in enumerate(options) if approves(option, pr)}
@@ -223,6 +266,9 @@ def main() -> int:
     prompt = str(payload.get("prompt") or payload.get("user_prompt") or "") if isinstance(payload, dict) else ""
     if not prompt.strip() or MACHINE_PROMPT_RE.match(prompt):
         return 0
+    answer = answer_body(prompt)
+    if not answer.strip():
+        return 0
     shadow = find_recorder()
     if shadow is None:
         return 0
@@ -244,7 +290,7 @@ def main() -> int:
         by_pr.setdefault(pr, []).append((repo, head))
     deadline = time.monotonic() + GH_BUDGET_S
     for pr, targets in by_pr.items():
-        verdict = classify(prompt, block, int(pr))
+        verdict = classify(answer, block, int(pr))
         if verdict is None:
             continue
         # A stale ask (its PR already merged or closed) is not something the owner is answering.
