@@ -3,6 +3,34 @@
 # The token never leaves the relay node; this helper sends only repository metadata.
 set -euo pipefail
 
+# Relay calls go through ccc-relay-gate on the relay node (#3070 P1,
+# docs/service-control.md "Relay gate"). The relay half of this helper lives in
+# scripts/relay/; only fixed verbs reach it, so nothing here can run an arbitrary
+# command as root on the relay. An empty argument travels as the token @empty@.
+relay_gate_call() {
+  local verb="$1" a probe_rc=0
+  shift
+  local -a enc=()
+  for a in "$@"; do
+    if [ -z "$a" ]; then
+      enc+=('@empty@')
+    elif [ "$a" != '@empty@' ] && [[ "$a" =~ ^[A-Za-z0-9@._:/=+,-]+$ ]] && [[ "$a" != *..* ]]; then
+      enc+=("$a")
+    else
+      printf '%s\n' "relay argument outside the ccc-relay-gate character set; refusing before ssh" >&2
+      return 64
+    fi
+  done
+  ssh -o BatchMode=yes -o ConnectTimeout="${CCC_RELAY_SSH_TIMEOUT:-8}" \
+    "$ssh_target" ccc-relay-gate version >/dev/null 2>&1 || probe_rc=$?
+  if [ "$probe_rc" -ne 0 ]; then
+    printf '%s\n' "ccc-relay-gate is not reachable on $ssh_target (rc=$probe_rc): install the relay half first (docs/service-control.md, #3070 P1)" >&2
+    return 69
+  fi
+  ssh -o BatchMode=yes -o ConnectTimeout="${CCC_RELAY_SSH_TIMEOUT:-8}" \
+    "$ssh_target" ccc-relay-gate "$verb" ${enc[@]+"${enc[@]}"}
+}
+
 usage() {
   cat <<'EOF'
 Usage: merge-via-relay.sh --repo OWNER/REPO --pr NUMBER \
@@ -64,106 +92,4 @@ done
 }
 command -v ssh >/dev/null 2>&1 || { echo "ssh is required" >&2; exit 2; }
 
-ssh -o BatchMode=yes -o ConnectTimeout="${CCC_RELAY_SSH_TIMEOUT:-8}" \
-  "$ssh_target" bash -s -- \
-  "$repo" "$pr" "${expected_head,,}" "$expected_actor" "$dry_run" "$external_ok" <<'REMOTE'
-set -euo pipefail
-
-repo="$1"
-pr="$2"
-expected_head="$3"
-expected_actor="$4"
-dry_run="$5"
-external_ok="$6"
-
-command -v gh >/dev/null 2>&1 || { echo "remote gh is unavailable" >&2; exit 3; }
-command -v jq >/dev/null 2>&1 || { echo "remote jq is unavailable" >&2; exit 3; }
-
-actor="$(gh api user --jq .login)"
-[ "$actor" = "$expected_actor" ] || {
-  echo "refusing merge: remote actor is not $expected_actor" >&2
-  exit 3
-}
-
-# Guard on the repository's own default branch, not the literal name "main".
-default_branch="$(gh api "repos/$repo" --jq .default_branch)"
-[[ "$default_branch" =~ ^[A-Za-z0-9._/-]+$ ]] || {
-  echo "refusing merge: repository default branch is invalid" >&2
-  exit 4
-}
-
-pr_json="$(gh pr view "$pr" --repo "$repo" \
-  --json author,isCrossRepository,state,isDraft,baseRefName,headRefOid,mergeable,mergeStateStatus,statusCheckRollup)"
-
-[ "$(jq -r '.state' <<<"$pr_json")" = "OPEN" ] || {
-  echo "refusing merge: PR is not open" >&2
-  exit 4
-}
-# External authors (not a fleet account or fleet dependency bot) need the
-# owner's separate explicit approval of that PR (a2a-nexus#2428).
-author="$(jq -r '.author.login // ""' <<<"$pr_json")"
-case "$author" in
-  jinon86|seoseo-ai|app/dependabot|app/jinwon-deps-bot|app/github-actions) ;;
-  *)
-    [ "$external_ok" = 1 ] || {
-      echo "refusing merge: PR author '$author' is external; needs --external-author-approved after explicit owner approval" >&2
-      exit 4
-    }
-    ;;
-esac
-[ "$(jq -r '.isDraft' <<<"$pr_json")" = "false" ] || {
-  echo "refusing merge: PR is still draft" >&2
-  exit 4
-}
-[ "$(jq -r '.baseRefName' <<<"$pr_json")" = "$default_branch" ] || {
-  echo "refusing merge: base branch is not the repository default branch" >&2
-  exit 4
-}
-actual_head="$(jq -r '.headRefOid | ascii_downcase' <<<"$pr_json")"
-[ "$actual_head" = "$expected_head" ] || {
-  echo "refusing merge: PR head changed" >&2
-  exit 4
-}
-[ "$(jq -r '.mergeable' <<<"$pr_json")" = "MERGEABLE" ] || {
-  echo "refusing merge: PR is not mergeable" >&2
-  exit 4
-}
-[ "$(jq -r '.mergeStateStatus' <<<"$pr_json")" = "CLEAN" ] || {
-  echo "refusing merge: merge state is not CLEAN" >&2
-  exit 4
-}
-
-check_count="$(jq '.statusCheckRollup | length' <<<"$pr_json")"
-bad_checks="$(jq '[.statusCheckRollup[]? | select(
-  if ((.state? // "") | type) == "string" and (.state? // "") != "" then
-    .state != "SUCCESS"
-  else
-    (.status != "COMPLETED") or
-    ((.conclusion // "") as $c | ($c != "SUCCESS" and $c != "NEUTRAL" and $c != "SKIPPED"))
-  end
-)] | length' <<<"$pr_json")"
-[ "$bad_checks" -eq 0 ] || {
-  echo "refusing merge: pending or unsuccessful checks exist" >&2
-  exit 4
-}
-
-if [ "$dry_run" -eq 1 ]; then
-  jq -n --arg repo "$repo" --argjson pr "$pr" --arg actor "$actor" \
-    --arg head "$actual_head" --argjson checks "$check_count" \
-    '{ok:true,dry_run:true,repo:$repo,pr:$pr,actor:$actor,head:$head,check_count:$checks}'
-  exit 0
-fi
-
-result="$(gh api --method PUT "repos/$repo/pulls/$pr/merge" \
-  -f merge_method=squash -f "sha=$expected_head")"
-jq -e '.merged == true' >/dev/null <<<"$result" || {
-  echo "merge API did not confirm success" >&2
-  jq '{merged,message}' <<<"$result" >&2
-  exit 5
-}
-
-jq -n --arg repo "$repo" --argjson pr "$pr" --arg actor "$actor" \
-  --arg head "$actual_head" --arg merge_sha "$(jq -r '.sha' <<<"$result")" \
-  --argjson checks "$check_count" \
-  '{ok:true,merged:true,repo:$repo,pr:$pr,actor:$actor,head:$head,merge_sha:$merge_sha,check_count:$checks}'
-REMOTE
+relay_gate_call merge-pr "$repo" "$pr" "${expected_head,,}" "$expected_actor" "$dry_run" "$external_ok"

@@ -183,6 +183,17 @@ condition).
 | `jinon86` | `seoseo-ai` | `seoseo-ai` | isolated root-owned profile config |
 | `seoseo-ai` | `jinon86` | `jinon86` | root default gh config |
 
+**Relay gate (#3070 P1).** All four relay helpers (`approve-via-relay.sh`,
+`approve-deployment-via-relay.sh`, `merge-via-relay.sh`,
+`repo-hygiene-via-relay.sh`) reach the relay only as
+`ccc-relay-gate <verb> <args>`; the relay half of each lives in
+`scripts/relay/` and is installed on the relay node. A helper that exits
+`69` with `ccc-relay-gate is not reachable` means the relay half is not
+installed (docs/service-control.md "Relay gate") — stop and report it.
+Never work around it with a raw `ssh <relay> bash …`: once the key is
+pinned that is refused anyway, and before that it is exactly the
+arbitrary-root path the gate closes.
+
 `relay` below is the SSH alias of the credential-holding relay node in your
 fleet and the helper default; a node without that alias must pass
 `--ssh-target <relay-host-alias>` explicitly or export `CCC_RELAY_SSH_TARGET`

@@ -76,6 +76,11 @@ case "$method ${rest:-}" in
   *) echo "unexpected fake gh invocation: $method $path" >&2; exit 90 ;;
 esac
 SH
+# Relay gate (#3070 P1): the fake ssh runs `ccc-relay-gate …` locally, so the
+# helper goes through the real gate and the real relay half in scripts/relay/.
+printf '#!/usr/bin/env bash\nexec env -u SSH_CONNECTION -u SSH_ORIGINAL_COMMAND CCC_RELAY_GATE_SCRIPTS_DIR=%q CCC_RELAY_GATE_LOG=/dev/null bash %q "$@"\n' \
+  "$ROOT/scripts/relay" "$ROOT/scripts/relay/ccc-relay-gate.sh" >"$TMP/bin/ccc-relay-gate"
+chmod +x "$TMP/bin/ccc-relay-gate"
 chmod +x "$TMP/bin/ssh" "$TMP/bin/gh"
 
 export PATH="$TMP/bin:$PATH"
@@ -311,7 +316,7 @@ fi
 exec "$FAKE_GH_REAL" "$@"
 SH
 chmod +x "$TMP/bin/gh-nodefault"
-mkdir -p "$TMP/bin-nodefault"; cp "$TMP/bin/ssh" "$TMP/bin-nodefault/ssh"
+mkdir -p "$TMP/bin-nodefault"; cp "$TMP/bin/ssh" "$TMP/bin-nodefault/ssh"; cp "$TMP/bin/ccc-relay-gate" "$TMP/bin-nodefault/ccc-relay-gate"
 ln -sf "$TMP/bin/gh-nodefault" "$TMP/bin-nodefault/gh"
 FAKE_GH_REAL="$TMP/bin/gh" PATH="$TMP/bin-nodefault:$PATH" \
   bash "$SCRIPT" --operator-approved --apply --allowlist "$TMP/pb-allowlist" --repo example-org/repo-p >"$TMP/out" 2>"$TMP/err" && rc=0 || rc=$?
