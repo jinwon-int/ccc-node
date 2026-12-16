@@ -706,7 +706,11 @@ through a few channel ports:
   `danso_provider_timeout`) over a `ready`/`paused` + `resume_allowed` journal
   resumes inside that same served turn instead of offering the menu (notice
   first, at most 3 in a row, one per fingerprint); see
-  `docs/danso-telegram.md`.
+  `docs/danso-telegram.md`. A provider rate limit (HTTP 429 without a quota
+  code, #3194) is not resumed in that turn: the menu carries the scheduled
+  time and, after the cooldown, a `danso-auto-resume` self-job with
+  `failure_code=danso_provider_rate_limited` runs the resume in its own turn.
+  Answering, `/stop`, `/new` or a new message cancels it.
 
 ## External waits — CI promises from a Matrix room are watched (#1934)
 

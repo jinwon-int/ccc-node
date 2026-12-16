@@ -74,6 +74,7 @@ from telegram_bot.core.approval_contract import (
 from telegram_bot.core.answer_menu import ANSWER_NEEDED_ONE, MAX_CARD_ITEMS, menu_reply_number
 from telegram_bot.core.danso_recovery_flow import (
     OFFER,
+    RATE_LIMIT_FAILURE_CODE,
     RECOVERY_TEXT_ACTIONS,
     DansoRecoveryFlowMixin,
 )
@@ -2325,6 +2326,9 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         if self._refuses_non_owner_turn(user_id):
             return _turn_result(NON_OWNER_TURN_REFUSED, None)
         key = self._conversation_key(user_id, chat_id)
+        # #3194: a new message in this conversation cancels a scheduled
+        # rate-limit resume (Telegram does the same through its epoch bump).
+        self._cancel_danso_cooldown_resume(key)
         session, session_id, new_session, stale_session_id, auto_new_session = (
             await self._resolve_turn_session(key, user_id=user_id, chat_id=chat_id)
         )
@@ -2596,6 +2600,28 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         # the journal inside its turn and only then claims it.
         return True
 
+    async def _dispatch_danso_cooldown_resume(self, key: Any, user_id: int, chat_id: int) -> None:
+        """#3194: the cooled-down resume runs as a self-job, like the restart
+        auto-resume. The timer fires outside any served turn (and possibly while
+        another conversation's turn holds ``_active_sink``), so it never calls
+        the mixin directly; the self-job re-runs the whole eligibility check
+        inside its own turn and only then claims the offer."""
+
+        transport = self._transport
+        room = self.room_for_chat(int(chat_id))
+        enqueue = getattr(transport, "enqueue_self_job", None)
+        if transport is None or room is None or not callable(enqueue):
+            logger.info("Danso rate-limit resume dropped: no transport/room for chat %s", chat_id)
+            return
+        current = await self._session_manager.get_session(key)
+        offer = current.get(OFFER)
+        token = str(offer.get("token") or "") if isinstance(offer, dict) else ""
+        body = json.dumps({"kind": SELF_JOB_DANSO_AUTO_RESUME, "v": 1, "failure_code": RATE_LIMIT_FAILURE_CODE})
+        try:
+            enqueue(room, body, key=f"{SELF_JOB_DANSO_AUTO_RESUME}:rate-limit:{token[:16]}")
+        except Exception as error:
+            logger.warning("Danso rate-limit resume self-job enqueue failed: %s", type(error).__name__)
+
     async def _run_self_job(
         self,
         body: str,
@@ -2647,7 +2673,13 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         # Re-runs the full eligibility check; with the sink set the mixin's
         # automatic path claims the offer and dispatches. Anything no longer
         # eligible falls back to the ordinary menu.
-        await self._offer_danso_recovery(key, user_id, chat_id, auto=True)
+        if payload.get("failure_code") == RATE_LIMIT_FAILURE_CODE:
+            # #3194: the cooled-down resume of a rate-limited long task.
+            await self._offer_danso_recovery(
+                key, user_id, chat_id, failure_code=RATE_LIMIT_FAILURE_CODE, cooled=True
+            )
+        else:
+            await self._offer_danso_recovery(key, user_id, chat_id, auto=True)
         return _turn_result("", None, streamed=True)
 
     def _external_wait_job_admitted(
@@ -3389,6 +3421,8 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
         return cancelled
 
     async def _cmd_stop(self, *, user_id: int, chat_id: int) -> str:
+        # #3194: /stop also cancels a scheduled rate-limit resume.
+        self._cancel_danso_cooldown_resume(self._conversation_key(user_id, chat_id))
         cancelled = self._cancel_continuations(user_id, chat_id)
         killed = await self._cancel_turn(user_id, chat_id)
         if killed:
@@ -3431,6 +3465,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
 
     async def _cmd_new(self, *, user_id: int, chat_id: int) -> str:
         key = self._conversation_key(user_id, chat_id)
+        self._cancel_danso_cooldown_resume(key)  # #3194: the old task's resume is void
         # Telegram cancels the conversation's asyncio task here; the Matrix
         # transport owns its task, so interrupt through the handler instead.
         await self._cancel_turn(user_id, chat_id)

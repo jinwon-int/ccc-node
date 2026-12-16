@@ -760,6 +760,7 @@ class TelegramBot(
 
             if self._active_provider() == "danso":
                 self._bump_task_resume_generation(conversation_key)
+                self._cancel_danso_cooldown_resume(conversation_key)  # #3194
                 await self._session_manager.patch_session(
                     conversation_key, remove_fields={"danso_recovery_offer"})
 
