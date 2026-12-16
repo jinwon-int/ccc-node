@@ -12,15 +12,21 @@ it from scratch.
 
 ## TL;DR
 
-- **glibc-native Claude Code does not run** on these devices (the native binary
-  fails to link). This is a device/firmware-level blocker, *not fixable from
-  userspace*.
-- Use the **JS-pinned, non-proot path**: `@anthropic-ai/claude-code@2.1.112`
-  (the last pure-JS release) on Termux's bionic Node, with the auto-updater hard
-  locked so it can never pull a native build.
-- The installer + playbook live in **[`jinwon-int/android-fleet-ops`](https://github.com/jinwon-int/android-fleet-ops)**
-  (`scripts/install-claude-js-pinned.sh`, `playbooks/claude-code-native-runtime.md`).
-  This repo (ccc-node) only needs the bridge-side tweaks noted below.
+- **Current path (since 2026-09-22): the official glibc-native binary, started
+  through an explicit loader call.** Install Termux's glibc and run
+  `@anthropic-ai/claude-code-linux-arm64` as
+  `ld-linux-aarch64.so.1 --library-path <glibc lib dir> <binary>`, with
+  `LD_PRELOAD` and `LD_LIBRARY_PATH` unset. This also works on the S23U-class
+  device above. See
+  [Current runtime](#current-runtime-glibc-native-via-an-explicit-loader-call).
+- Pin one version per node. Each version lives in its own copy, and the bridge
+  and the A2A worker point at that copy. As of 2026-12-16 both Termux nodes run
+  **2.1.322**, with the auto-updater off (`DISABLE_AUTOUPDATER=1`).
+- **Never run `npm install -g @anthropic-ai/claude-code`**, for any version. The
+  native package has no Android build, so its postinstall fails and replaces the
+  working binary with a stub.
+- The JS-pinned 2.1.112 path is **superseded**. It is kept below as history and
+  as a fallback for a device where the loader call also fails.
 - Avoid proot for the runtime: it works but is ~9x slower.
 
 ## Bridge dependency builds: Rust toolchain is a hard prerequisite (#968)
@@ -38,7 +44,16 @@ on 2026-08-06 (restart -> lock reconcile -> maturin failure -> 4h15m outage);
   cause. `CCC_DEPS_UNLOCKED=1` does **not** bypass a missing toolchain.
 - Manual fix: `pkg install rust rust-std-aarch64-linux-android`.
 
-## Root cause — why glibc-native fails
+## Root cause — why glibc-native failed (2026-06/07; superseded)
+
+> **Status: superseded on 2026-09-22.** The analysis below describes what
+> failed in 2026-06/07. The same device was re-tested on 2026-09-22, after its
+> Termux had moved to the F-Droid build (`termux-exec` 2.5.0, 2026-07-20).
+> Starting the binary through its `PT_INTERP` still failed (`invalid ELF
+> header`). Calling the glibc loader directly with `LD_PRELOAD` unset worked:
+> `termux-exec` intercepts `execve` through `LD_PRELOAD`, and the loader, not
+> the binary, is then the program that runs. That is the
+> [current runtime](#current-runtime-glibc-native-via-an-explicit-loader-call).
 
 Symptom when launching the native node/claude binary:
 
@@ -75,7 +90,56 @@ Independent confirmation on identical hardware:
 userspace"*, firmware-patch-level dependent (a Fold5 on the same kernel works,
 S23U does not).
 
-## The working path — JS-pinned 2.1.112, non-proot
+## Current runtime: glibc-native via an explicit loader call
+
+State of both Termux nodes, read on 2026-12-16 (#3123):
+
+- **glibc**: `pkg install glibc-repo`, then `pkg install glibc`. It installs
+  under `$PREFIX/glibc` and leaves the bionic stack (`bash`, `git`, `node`,
+  `python3`, `ssh`) untouched.
+- **Binary**: the official `@anthropic-ai/claude-code-linux-arm64` package of
+  the chosen version (`npm pack @anthropic-ai/claude-code-linux-arm64@<version>`).
+  Never install the `@anthropic-ai/claude-code` meta package (see the TL;DR).
+- **One directory per version**:
+  `$HOME/.local/share/ccc-main-claude/<version>/` holds the binary
+  (`claude.native`) and a small wrapper (`claude`). The wrapper uses absolute
+  paths, because the bridge launcher may start it under `env -i`:
+
+  ```bash
+  #!/data/data/com.termux/files/usr/bin/bash
+  unset LD_PRELOAD
+  unset LD_LIBRARY_PATH
+  exec /data/data/com.termux/files/usr/glibc/lib/ld-linux-aarch64.so.1 \
+    --library-path /data/data/com.termux/files/usr/glibc/lib \
+    /data/data/com.termux/files/home/.local/share/ccc-main-claude/<version>/claude.native "$@"
+  ```
+
+  - Calling the loader directly ignores the binary's `PT_INTERP`, so
+    `patchelf --set-interpreter` is optional here. Older notes patch it; it
+    does no harm.
+  - Use `--library-path`, not `LD_LIBRARY_PATH`. The variable leaks into hook
+    subprocesses and crashes bionic tools there, outbound `ssh` included.
+- **Pins**: the bridge reads `CLAUDE_CLI_PATH`, the A2A worker reads
+  `A2A_CLAUDE_CODE_BIN`. Both point at `.../ccc-main-claude/<version>/claude`.
+  - The process environment wins over the bridge's `.env` files
+    (`bridge/utils/config.py` `Settings.load`). When the launcher (the runit
+    `run` script) sets `CLAUDE_CLI_PATH`, an old value left in
+    `.telegram_bot/.env` is ignored. It becomes live again if the launcher
+    stops setting it, so change every copy of the value when you re-pin.
+- **Updater off**: `DISABLE_AUTOUPDATER=1` in `~/.claude/settings.json` `env`.
+  Older installs also keep the npm package directory read-only (`chmod 500`)
+  with a `claude-code-glibc-pinned-<version>.lock` marker.
+- **Upgrade**: add the new version directory next to the old one and check
+  `<dir>/claude --version` and `<dir>/claude auth status` there. Then move the
+  pins and restart the bridge when it is idle; that restart needs its own
+  approval. Keep the previous directory for rollback. ccc-node does not install
+  the CLI (`bridge/setup.sh` only prints guidance); the upgrade is a node-local
+  step.
+
+## Superseded: JS-pinned 2.1.112, non-proot (2026-06 to 2026-09-22)
+
+Kept as history. Use it only on a device where the loader call above also
+fails.
 
 - Install `@anthropic-ai/claude-code@2.1.112` and run it directly on Termux's
   bionic Node (no proot, no glibc runtime swap).
@@ -98,8 +162,8 @@ These are already handled in this repo — just be aware of them:
   `/root/.claude`; on Termux (`HOME=/data/data/com.termux/files/home`) `setup.sh`
   rewrites the installed hook/command paths to the node's real `$CLAUDE_DIR`.
   See also [Non-root path overrides](../README.md#non-root-path-overrides). (PR #154)
-- **Auth-status timeout**: the JS-pinned `claude auth status --json` takes ~5s on
-  these devices, which tripped the old hardcoded 5s health probe and produced a
+- **Auth-status timeout**: `claude auth status --json` took ~5s on these devices
+  under the former JS-pinned runtime, which tripped the old hardcoded 5s health probe and produced a
   false `Claude: degraded`. The bridge now reads `CLAUDE_AUTH_STATUS_TIMEOUT`
   (default `15`). Raise it if you still see false degraded states. (PR #165)
 - adb/Wireless-debugging persistence on Android 14+ (sleep/reboot drops the
@@ -116,7 +180,8 @@ These are already handled in this repo — just be aware of them:
   installer, [#40](https://github.com/jinwon-int/android-fleet-ops/pull/40) glibc
   runtime self-test guard (aborts the node-swap on incompatible devices).
 - Upstream: [anthropics/claude-code#50270](https://github.com/anthropics/claude-code/issues/50270)
-  (JS→native transition — when/if resolved, this blocker disappears).
+  (JS→native transition; the explicit loader call above works around it on
+  the field devices).
 - Same-device evidence: [gtbuchanan/claude-code-termux#20](https://github.com/gtbuchanan/claude-code-termux/issues/20),
   [AveryRPeterson/android-termux-claude#2](https://github.com/AveryRPeterson/android-termux-claude/issues/2).
 
