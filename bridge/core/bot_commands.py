@@ -438,6 +438,10 @@ class BotCommandMixin:
         bump_generation = getattr(self, "_bump_task_resume_generation", None)
         if callable(bump_generation):
             bump_generation(conversation_key)
+        # #3194: a scheduled rate-limit resume of the old task is void now.
+        cancel_cooldown = getattr(self, "_cancel_danso_cooldown_resume", None)
+        if callable(cancel_cooldown):
+            cancel_cooldown(conversation_key)
 
         self._deny_codex_approvals(user_id, chat.id)
         self._invalidate_codex_approvals(user_id, chat.id)
@@ -1422,6 +1426,10 @@ class BotCommandMixin:
         chat = self._require_chat(update)
         conversation_key = self._conversation_key(user_id, chat.id)
         log_debug(user_id, "command", "/stop")
+        # #3194: /stop also cancels a scheduled rate-limit resume.
+        cancel_cooldown = getattr(self, "_cancel_danso_cooldown_resume", None)
+        if callable(cancel_cooldown):
+            cancel_cooldown(conversation_key)
 
         self._deny_codex_approvals(user_id, chat.id)
         self._invalidate_codex_approvals(user_id, chat.id)

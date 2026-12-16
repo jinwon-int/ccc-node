@@ -556,6 +556,28 @@ successful turn). A continue — chosen or automatic — that fails again goes
 through the same post-failure entry. If the notice cannot be delivered nothing
 is resumed and the menu is offered instead.
 
+A provider rate limit gets the same opt-in with a cooldown (#3194). Danso
+already retries a provider HTTP 429 itself, honouring `Retry-After` (danso #67
+B: up to 3 retries, each wait capped at 60 s); a failure that still surfaces as
+`danso_provider` with `reason=http_status, http_status=429` and **no** Z.AI
+quota or account code (no `zai_code`, or the transient 1302/1305) is a
+short-term limit — `provider_rate_limit_retry_after` in `core/danso_worker.py`
+reads that from the bridge's own failure message, never from provider text.
+Resuming right away would hit the same limit, so the post-failure entry shows
+the ordinary menu with one extra line naming the scheduled time (KST) and starts
+a cooldown timer: `retry_after_seconds × 4`, at least 5 and at most 15 minutes.
+When it fires, the whole eligibility check runs again and, if the offer is still
+the one that was shown, the resume takes the same one-shot explicit path with
+the `n/3` notice (code `danso_provider_rate_limited`) — the per-fingerprint rule
+and the limit of 3 in a row apply unchanged. Answering the menu, `/stop`, `/new`,
+a new message or a newer failed turn cancels the timer; the timer is
+process-local, so a bridge restart drops it and the restart scan's own rules
+apply. Quota codes (1308, 1310, 1113, …), other provider failures, the opt-in
+off and the consecutive limit keep the plain menu. Room frontends run the
+cooled-down resume as a self-job (`danso-auto-resume` with
+`failure_code=danso_provider_rate_limited`), because their automatic path needs
+a served turn.
+
 Two native `--task-status` fields are easy to misread next to this feature:
 
 - `recovery.automatic_resume_allowed` is a **constant `false`** — a contract

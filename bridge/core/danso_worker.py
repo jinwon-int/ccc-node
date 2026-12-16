@@ -11,6 +11,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 from typing import (
@@ -188,6 +189,37 @@ PROVIDER_REASONS = {
     'response_incomplete', 'response_error', 'max_tokens',
 }
 PROVIDER_KEYS = {'version', 'reason', 'http_status'}
+# #3194: Z.AI 429 codes that are a short-term rate limit, not an exhausted
+# quota (see ZAI_QUOTA_HINTS for the codes that waiting minutes will not clear).
+TRANSIENT_ZAI_429_CODES = frozenset({1302, 1305})
+_RATE_LIMIT_PREFIX = 'Worker failed: category=provider, exit_code=3'
+_RATE_LIMIT_STATUS = re.compile(r', reason=http_status, http_status=429[,.]')
+_RATE_LIMIT_ZAI_CODE = re.compile(r', zai_code=(\d+)[,.]')
+_RATE_LIMIT_DELAY = re.compile(r', retry_after_seconds=(\d+)[,.]')
+
+
+def provider_rate_limit_retry_after(message: str | None) -> int | None:
+    """Seconds the provider asked to wait when a failure is a short-term 429.
+
+    Reads the message :func:`_failure` itself builds (never provider text):
+    ``category=provider, exit_code=3`` with ``reason=http_status,
+    http_status=429``. A Z.AI quota or account code (anything but
+    TRANSIENT_ZAI_429_CODES) is not a rate limit — waiting minutes does not
+    clear it. Returns ``None`` for every other failure, the provider's
+    ``retry_after_seconds`` when it sent one, else ``0``. Danso already
+    retried the request itself (danso #67 B) before this failure surfaced.
+    """
+    if not isinstance(message, str) or not message.startswith(_RATE_LIMIT_PREFIX):
+        return None
+    if _RATE_LIMIT_STATUS.search(message) is None:
+        return None
+    code = _RATE_LIMIT_ZAI_CODE.search(message)
+    if code is not None and int(code.group(1)) not in TRANSIENT_ZAI_429_CODES:
+        return None
+    delay = _RATE_LIMIT_DELAY.search(message)
+    return 0 if delay is None else int(delay.group(1))
+
+
 # Mirrors TaskProgressEvent.state in the agent-runtime contract.
 _TaskProgressState = Literal['checkpoint', 'paused', 'completed', 'blocked']
 TASK_PROGRESS_STATES = set(get_args(_TaskProgressState))

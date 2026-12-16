@@ -10,6 +10,8 @@ since the formatted direct-send test seam is gone.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,14 +19,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from telegram_bot.core import danso_recovery_flow as flow
 from telegram_bot.core.danso_recovery_flow import (
     AUTO_RESUME_FAILURE_NOTICE,
     AUTO_RESUME_NOTICE,
     OFFER,
+    RATE_LIMIT_FAILURE_CODE,
     RECOVERY_TEXT_MENU,
 )
 from telegram_bot.core.danso_worker import TASK_RESUME_CONTROL
 from telegram_bot.core.project_chat_types import ChatResponse
+from test_danso_rate_limit_resume import worker_message
 from test_danso_recovery import snapshot
 from room_frontend_fakes import DM_ROOM, FakeProjectChat, FakeRoomBot, FakeSink, FakeTransport, KID, OWNER, _job, _settings, install_room_config
 from test_session_provider import make_manager
@@ -396,3 +401,63 @@ async def test_post_failure_menu_is_kept_when_not_eligible(tmp_path: Path, room_
     assert len(chat.calls) == 1
     assert len(transport.notices) == 1 and RECOVERY_TEXT_MENU in transport.notices[0][1]
     assert (await _session(bot, manager))[OFFER]["token"]
+
+
+# ---- #3194: a rate-limited long task resumes after a cooldown, as a self-job
+
+async def _rate_limit_bot(tmp_path: Path):
+    bot, chat, manager, _transport = await _danso_bot(tmp_path, state="ready", allowed=True)
+    bot._settings.danso_recovery_auto_resume_on_failure = True
+    transport = SelfJobTransport({}, bot.runner)
+    bot._transport = transport
+    message = worker_message(zai={"provider_code": None, "retry_after_seconds": 30})
+    chat.response = ChatResponse(
+        content="❌ Processing failed: " + message, success=False, error=message,
+        session_id="sid", failure_code="danso_provider")
+
+    async def on_process(kwargs: dict[str, Any]) -> None:
+        if len(chat.calls) >= 2:
+            chat.response = ChatResponse(content="continued", session_id="sid")
+
+    chat.on_process = on_process
+    user_id, chat_id, _room = bot._job_identity(_job("x"), "direct")
+    return bot, chat, manager, transport, bot._conversation_key(user_id, chat_id)
+
+
+@pytest.mark.anyio
+async def test_rate_limited_failure_resumes_after_the_cooldown_as_a_self_job(
+        tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(flow, "rate_limit_cooldown_seconds", lambda retry_after: 0.01)
+    bot, chat, manager, transport, key = await _rate_limit_bot(tmp_path)
+    await _turn(bot, "do the long thing")
+    assert len(chat.calls) == 1  # no immediate resume into the same limit
+    menus = [text for _room, text in transport.notices if RECOVERY_TEXT_MENU in text]
+    assert len(menus) == 1 and "공급자 속도 제한(HTTP 429)" in menus[0]
+    await bot._danso_cooldown_resumes()[key]
+    assert len(chat.calls) == 1  # the timer never dispatches outside a served turn
+    assert len(transport.self_jobs) == 1
+    room, body, job_key = transport.self_jobs[0]
+    assert room == DM_ROOM and job_key.startswith("danso-auto-resume:rate-limit:")
+    assert json.loads(body)["failure_code"] == RATE_LIMIT_FAILURE_CODE
+    await _run_self_job(bot, transport)
+    assert len(chat.calls) == 2
+    assert chat.calls[1]["user_message"] == TASK_RESUME_CONTROL and chat.calls[1]["resume_task"] is True
+    texts = [text for _room, text in transport.notices]
+    assert any(text.startswith(AUTO_RESUME_FAILURE_NOTICE.split("(")[0]) and RATE_LIMIT_FAILURE_CODE in text
+               for text in texts)
+    assert any("continued" in text for text in texts)
+    assert OFFER not in await _session(bot, manager)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("body", ["/stop", "/new", "1", "something else"])
+async def test_a_command_choice_or_message_cancels_the_room_resume(
+        tmp_path: Path, room_config: dict[str, Any], monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    monkeypatch.setattr(flow, "rate_limit_cooldown_seconds", lambda retry_after: 30)
+    bot, chat, manager, transport, key = await _rate_limit_bot(tmp_path)
+    await _turn(bot, "do the long thing")
+    task = bot._danso_cooldown_resumes()[key]
+    await _turn(bot, body)
+    await asyncio.sleep(0)
+    assert task.cancelled() and key not in bot._danso_cooldown_resumes()
+    assert transport.self_jobs == []

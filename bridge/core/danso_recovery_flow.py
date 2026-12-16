@@ -28,6 +28,7 @@ exposes its ``Settings`` (kept in ``_config``) under that name.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import logging
 import secrets
 from typing import TYPE_CHECKING, Any, Mapping, Protocol
@@ -47,6 +48,8 @@ logger = logging.getLogger("telegram_bot.core.bot_danso_recovery")
 OFFER = 'danso_recovery_offer'
 NOTIFIED = 'danso_recovery_notified'
 AUTO_RESUMED = 'danso_recovery_auto_resumed'  # journal fingerprint already auto-resumed once
+
+_KST = timezone(timedelta(hours=9))
 
 # [audience.kind, audience.scope] the offer was bound to; None when unresolved.
 Route = list[str] | None
@@ -115,6 +118,32 @@ AUTO_RESUME_FAILURE_NOTICE = (
     'CCC_TELEGRAM_DANSO_RECOVERY_AUTO_RESUME_ON_FAILURE). 멈추려면 /stop, 새 작업은 /new.\n'
     '마지막 작업: {task}'
 )
+
+# #3194: a provider 429 that Danso already retried (danso #67 B) and that is a
+# short-term rate limit, not an exhausted quota (`provider_rate_limit_retry_after`).
+# Resuming right away would hit the same limit, so with the same opt-in the
+# post-failure offer shows the menu with a scheduled time and resumes after a
+# cooldown — through the same one-shot claim, fingerprint rule and
+# AUTO_RESUME_FAILURE_LIMIT as AUTO_RESUME_FAILURE_CODES. A choice, /stop, /new
+# or a new message cancels the timer; a restart drops it (process-local).
+RATE_LIMIT_FAILURE_CODE = 'danso_provider_rate_limited'
+RATE_LIMIT_COOLDOWN_FACTOR = 4
+RATE_LIMIT_COOLDOWN_MIN_SECONDS = 300
+RATE_LIMIT_COOLDOWN_MAX_SECONDS = 900
+RATE_LIMIT_COOLDOWN_NOTE = (
+    '\n\n공급자 속도 제한(HTTP 429)으로 멈췄습니다. 약 {minutes}분 뒤({at} KST) 저장된 상태에서 '
+    '자동으로 이어서 진행합니다 (CCC_TELEGRAM_DANSO_RECOVERY_AUTO_RESUME_ON_FAILURE). '
+    '그 전에 아래에서 고르거나 /stop · /new · 새 메시지를 보내면 예약이 취소됩니다.'
+)
+
+
+def rate_limit_cooldown_seconds(retry_after: int | None) -> int:
+    """Wait before resuming a rate-limited long task: a few times what the
+    provider asked for (Danso already waited that long three times), at least
+    RATE_LIMIT_COOLDOWN_MIN_SECONDS, at most RATE_LIMIT_COOLDOWN_MAX_SECONDS."""
+    asked = retry_after if isinstance(retry_after, int) and retry_after > 0 else 0
+    return min(max(asked * RATE_LIMIT_COOLDOWN_FACTOR, RATE_LIMIT_COOLDOWN_MIN_SECONDS),
+               RATE_LIMIT_COOLDOWN_MAX_SECONDS)
 
 
 def binding(current: dict[str, Any]) -> dict[str, Any]:
@@ -190,6 +219,56 @@ class DansoRecoveryFlowMixin:
             counts = self.__dict__['_danso_failure_auto_resume_counts'] = {}
         return counts
 
+    def _danso_cooldown_resumes(self) -> dict[Any, asyncio.Task[None]]:
+        """Pending #3194 rate-limit resume timers, one per conversation (process-local)."""
+        tasks: dict[Any, asyncio.Task[None]] | None = self.__dict__.get('_danso_cooldown_resume_tasks')
+        if tasks is None:
+            tasks = self.__dict__['_danso_cooldown_resume_tasks'] = {}
+        return tasks
+
+    def _cancel_danso_cooldown_resume(self, key: Any) -> None:
+        """Drop a scheduled #3194 resume: a choice, /stop, /new or a new message came first."""
+        task = self._danso_cooldown_resumes().pop(key, None)
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+            logger.info('Danso rate-limit resume cancelled')
+
+    def _schedule_danso_cooldown_resume(
+            self, key: Any, user_id: int, chat_id: int, epoch: int, route: Route,
+            token: str, delay: int) -> None:
+        self._cancel_danso_cooldown_resume(key)
+
+        async def fire() -> None:
+            try:
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                return
+            tasks = self._danso_cooldown_resumes()
+            if tasks.get(key) is not asyncio.current_task():
+                return
+            tasks.pop(key, None)
+            try:
+                if not self._danso_recovery_guard(key, user_id, chat_id, epoch, route):
+                    logger.info('Danso rate-limit resume skipped: conversation moved on')
+                    return
+                current = await self._session_manager.get_session(key)
+                offer = current.get(OFFER)
+                if not isinstance(offer, dict) or offer.get('token') != token:
+                    logger.info('Danso rate-limit resume skipped: offer answered or replaced')
+                    return
+                await self._dispatch_danso_cooldown_resume(key, user_id, chat_id)
+            except Exception as error:
+                logger.warning('Danso rate-limit resume failed: %s', type(error).__name__)
+
+        self._danso_cooldown_resumes()[key] = asyncio.get_running_loop().create_task(
+            fire(), name='danso-rate-limit-resume')
+
+    async def _dispatch_danso_cooldown_resume(self, key: Any, user_id: int, chat_id: int) -> None:
+        """Run the cooled-down automatic resume. Room frontends override this to
+        open a served turn first (their automatic path needs a turn sink)."""
+        await self._offer_danso_recovery(
+            key, user_id, chat_id, failure_code=RATE_LIMIT_FAILURE_CODE, cooled=True)
+
     def _danso_recovery_auto_resume_retry_delay(self) -> int:
         try:
             delay = int(getattr(self._settings, 'danso_recovery_auto_resume_retry_delay_seconds', 10))
@@ -222,24 +301,63 @@ class DansoRecoveryFlowMixin:
         """
         if not self._danso_recovery_enabled():
             return
+        # A newer turn ended: any rate-limit resume still waiting is stale (#3194).
+        self._cancel_danso_cooldown_resume(key)
         if response.success:
             self._danso_failure_auto_resumes().pop(key, None)
             return
         # '' (not None) marks the post-failure entry even when the response
         # carries no failure code; such a failure never auto-resumes.
+        failure_code = str(getattr(response, 'failure_code', None) or '')
+        retry_after = None
+        if failure_code == 'danso_provider':
+            from telegram_bot.core.danso_worker import provider_rate_limit_retry_after
+            retry_after = provider_rate_limit_retry_after(getattr(response, 'error', None))
+            if retry_after is not None:
+                failure_code = RATE_LIMIT_FAILURE_CODE
         await self._offer_danso_recovery(
-            key, user_id, chat_id, force=True,
-            failure_code=str(getattr(response, 'failure_code', None) or ''))
+            key, user_id, chat_id, force=True, failure_code=failure_code, retry_after=retry_after)
+
+    def _danso_auto_resume_decision(
+            self, key: Any, current: Mapping[str, Any], snapshot: RecoverySnapshot, *, auto: bool,
+            failure_code: str | None, retry_after: int | None, cooled: bool,
+    ) -> tuple[bool, int]:
+        """(resume automatically now, cooldown seconds before a scheduled resume)."""
+        if failure_code is not None:
+            # #3171: only self-stopped failures, bounded per conversation;
+            # #3194: a provider rate limit too, after its cooldown.
+            auto_enabled = (self._danso_recovery_auto_resume_on_failure()
+                            and (failure_code in AUTO_RESUME_FAILURE_CODES
+                                 or failure_code == RATE_LIMIT_FAILURE_CODE)
+                            and self._danso_failure_auto_resumes().get(key, 0) < AUTO_RESUME_FAILURE_LIMIT)
+        else:
+            auto_enabled = auto and self._danso_recovery_auto_resume()
+        # One automatic attempt per journal fingerprint: if the resume left the
+        # journal byte-identical (immediate crash, restart loop), the next scan
+        # falls back to the menu instead of resuming again.
+        eligible = (auto_enabled
+                    and snapshot.state in AUTO_RESUME_STATES and snapshot.resume_allowed
+                    and current.get(AUTO_RESUMED) != snapshot.fingerprint)
+        # #3194: a rate limit waits out a cooldown first; the menu carries the
+        # scheduled time and the timer re-enters with ``cooled=True``.
+        if eligible and failure_code == RATE_LIMIT_FAILURE_CODE and not cooled:
+            return False, rate_limit_cooldown_seconds(retry_after)
+        return bool(eligible), 0
 
     async def _offer_danso_recovery(
             self, key: Any, user_id: int, chat_id: int, *, force: bool = False, auto: bool = False,
-            failure_code: str | None = None,
+            failure_code: str | None = None, retry_after: int | None = None, cooled: bool = False,
     ) -> bool:
         """``auto`` is set only by the restart scan; ``failure_code`` only by the
         post-failure entry (#3171). With the matching opt-in on and a
         ready/paused + resume_allowed snapshot either one claims the offer
         through the same one-shot 'continue' path a user choice takes; no
-        other state or entry point ever dispatches without an explicit choice."""
+        other state or entry point ever dispatches without an explicit choice.
+
+        #3194: RATE_LIMIT_FAILURE_CODE is eligible like AUTO_RESUME_FAILURE_CODES
+        but never right away — the menu goes out with the scheduled time and the
+        cooldown timer calls back with ``cooled=True``, which re-runs this whole
+        check before it may claim the offer."""
         if not self._danso_recovery_enabled() or not self._check_user_access(user_id):
             return False
         current = await self._session_manager.get_session(key)
@@ -255,19 +373,9 @@ class DansoRecoveryFlowMixin:
             return False
         if snapshot.state in {'completed', 'not_long_task'}:
             return False
-        # One automatic attempt per journal fingerprint: if the resume left the
-        # journal byte-identical (immediate crash, restart loop), the next scan
-        # falls back to the menu instead of resuming again.
-        if failure_code is not None:
-            # #3171: only self-stopped failures, bounded per conversation.
-            auto_enabled = (self._danso_recovery_auto_resume_on_failure()
-                            and failure_code in AUTO_RESUME_FAILURE_CODES
-                            and self._danso_failure_auto_resumes().get(key, 0) < AUTO_RESUME_FAILURE_LIMIT)
-        else:
-            auto_enabled = auto and self._danso_recovery_auto_resume()
-        auto_eligible = (auto_enabled
-                         and snapshot.state in AUTO_RESUME_STATES and snapshot.resume_allowed
-                         and current.get(AUTO_RESUMED) != snapshot.fingerprint)
+        auto_eligible, cooldown = self._danso_auto_resume_decision(
+            key, current, snapshot, auto=auto, failure_code=failure_code,
+            retry_after=retry_after, cooled=cooled)
         # The menu for this exact journal may already be pending from before the
         # restart (a cooperative pause ends its turn with `danso_task_paused`,
         # which offers immediately). That dedup must not swallow an automatic
@@ -297,6 +405,10 @@ class DansoRecoveryFlowMixin:
             # gets the ordinary menu right away instead of nothing.
         try:
             offer_text = snapshot.render()
+            if cooldown:
+                at = datetime.now(_KST) + timedelta(seconds=cooldown)
+                offer_text += RATE_LIMIT_COOLDOWN_NOTE.format(
+                    minutes=max(1, round(cooldown / 60)), at=at.strftime('%H:%M'))
             if self._danso_recovery_text_mode():
                 offer_text += RECOVERY_TEXT_MENU
             await self._danso_recovery_notifier().send_choices(
@@ -308,6 +420,11 @@ class DansoRecoveryFlowMixin:
             key, expected={OFFER: offer, 'session_id': sid, 'provider': 'danso'},
             updates={NOTIFIED: snapshot.fingerprint},
         )
+        if cooldown:
+            # Never resume silently: only an offer that reached the owner,
+            # with its time on it, gets a timer.
+            self._schedule_danso_cooldown_resume(key, user_id, chat_id, epoch, route, token, cooldown)
+            logger.info('Danso rate-limit resume scheduled in %ss', cooldown)
         return True
 
     async def _auto_resume_danso_recovery(
@@ -406,6 +523,10 @@ class DansoRecoveryFlowMixin:
         규율은 두 입력 경로에서 동일하다.
         """
 
+        # A choice (typed, button or the automatic one) supersedes a pending
+        # #3194 rate-limit resume.
+        self._cancel_danso_cooldown_resume(key)
+
         async def run() -> None:
             try:
                 found = await self._recovery_choice_snapshot(key, user_id, chat_id, token, epoch, route)
@@ -500,8 +621,12 @@ __all__ = [
     'DansoRecoveryNotifier',
     'NOTIFIED',
     'OFFER',
+    'RATE_LIMIT_COOLDOWN_MAX_SECONDS',
+    'RATE_LIMIT_COOLDOWN_MIN_SECONDS',
+    'RATE_LIMIT_FAILURE_CODE',
     'RECOVERY_TEXT_ACTIONS',
     'RECOVERY_TEXT_MENU',
     'Route',
     'binding',
+    'rate_limit_cooldown_seconds',
 ]
