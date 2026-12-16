@@ -173,6 +173,9 @@ state_path, log_path = sys.argv[1], sys.argv[2]
 args = sys.argv[3:]
 st = json.load(open(state_path))
 open(log_path, "a").write(" ".join(args) + "\n")
+if args[:1] == ["disconnect"]:
+    print("disconnected " + args[1])
+    sys.exit(0)
 if args == ["devices"]:
     print("List of devices attached")
     for serial in st.get("devices", ["127.0.0.1:5555"]):
@@ -300,3 +303,150 @@ def test_screen_explicit_serial_skips_listing(phone):
     assert rc == dl.EXIT_OK
     calls = log.read_text().splitlines()
     assert "devices" not in calls and all(c.startswith("-s 100.94.0.9:5555 ") for c in calls)
+
+
+# ------------------------------------------------------- direct TCP link (#3183)
+# A direct `adb connect <phone>:5555` left behind is reconnected by the
+# controller's adb server after every drop, and each drop leaves a half-open
+# socket on the phone's adbd. `run` drops such a link when it ends.
+
+TCP = "100.94.0.9:5555"
+
+
+@pytest.mark.parametrize("serial,remote", [
+    (TCP, True),
+    ("100.94.0.9:37123", True),            # wireless-debugging port
+    ("phone-a:5555", True),                # ssh alias / MagicDNS name
+    ("[fd7a:115c::5]:5555", True),
+    ("127.0.0.1:5555", False),
+    ("127.0.0.2:5555", False),
+    ("localhost:5555", False),
+    ("[::1]:5555", False),
+    ("0.0.0.0:5555", False),
+    ("emulator-5554", False),
+    ("R5CT1234ABC", False),                # USB
+    ("adb-R5CT1234ABC-x._adb-tls-connect._tcp", False),  # mDNS
+    ("", False),
+    (None, False),
+])
+def test_remote_tcp_serial(serial, remote):
+    assert dl.remote_tcp_serial(serial) is remote
+
+
+def _disconnects(log):
+    if not log.exists():  # no adb call at all
+        return []
+    return [c for c in log.read_text().splitlines() if c.startswith("disconnect")]
+
+
+def test_run_remote_tcp_serial_disconnects_after_success(tmp_path, capsys, phone):
+    _, log = phone
+    rc, cap = run_cli(tmp_path, capsys, "--adb-serial", TCP, command=[sys.executable, "-c", "pass"])
+    assert rc == 0
+    assert _disconnects(log) == [f"disconnect {TCP}"]
+    assert log.read_text().splitlines()[-1] == f"disconnect {TCP}", "the last adb call"
+    assert cap.err.index('"released": true') < cap.err.index('"op": "disconnect"'), "release first"
+    assert dl.apply("status", st(tmp_path), node="x", session="y")[1]["held"] is False
+
+
+def test_run_remote_tcp_serial_disconnects_after_failure(tmp_path, capsys, phone):
+    _, log = phone
+    rc, _ = run_cli(tmp_path, capsys, "--adb-serial", TCP, command=[sys.executable, "-c", "raise SystemExit(7)"])
+    assert rc == 7 and _disconnects(log) == [f"disconnect {TCP}"]
+
+
+def test_run_remote_tcp_serial_disconnects_when_the_command_cannot_start(tmp_path, capsys, phone):
+    _, log = phone
+    rc, cap = run_cli(tmp_path, capsys, "--adb-serial", TCP, command=[str(tmp_path / "no-such-command")])
+    assert rc == dl.EXIT_ERROR and _disconnects(log) == [f"disconnect {TCP}"]
+    assert '"released": true' in cap.err
+
+
+@pytest.mark.parametrize("serial", ["127.0.0.1:5555", "emulator-5554", ""])
+def test_run_local_or_loopback_serial_is_never_disconnected(tmp_path, capsys, phone, serial):
+    _, log = phone
+    extra = ("--adb-serial", serial) if serial else ()
+    rc, cap = run_cli(tmp_path, capsys, *extra, command=[sys.executable, "-c", "pass"])
+    assert rc == 0 and _disconnects(log) == [] and '"op": "disconnect"' not in cap.err
+
+
+def test_run_busy_leaves_the_link_alone(tmp_path, capsys, phone):
+    # The holder may be another session on this host still using the same link.
+    _, log = phone
+    dl.apply("acquire", st(tmp_path), node="node-a", session="other", purpose="Play 출시")
+    rc, _ = run_cli(tmp_path, capsys, "--adb-serial", TCP, command=[sys.executable, "-c", "pass"])
+    assert rc == dl.EXIT_BUSY and _disconnects(log) == []
+
+
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGHUP"])
+def test_run_interrupted_by_signal_still_releases_and_disconnects(tmp_path, phone, sig):
+    import signal
+    import time
+    state, log = phone
+    started, child_pid = tmp_path / "started", tmp_path / "child.pid"
+    cmd = [sys.executable, "-c",
+           f"import os, time; open({str(child_pid)!r}, 'w').write(str(os.getpid())); "
+           f"open({str(started)!r}, 'w').close(); time.sleep(60)"]
+    p = subprocess.Popen([sys.executable, os.path.join(HERE, "device_lease.py"), "--local", "--state-file", st(tmp_path),
+                          "--node", "node-a", "--session", "s1", "--adb-serial", TCP,
+                          "run", "--purpose", "중단 시험", "--", *cmd],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=os.environ.copy())
+    try:
+        for _ in range(200):
+            if started.exists():
+                break
+            time.sleep(0.05)
+        assert started.exists(), "the command started"
+        p.send_signal(getattr(signal, sig))
+        _, err = p.communicate(timeout=30)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    assert _disconnects(log) == [f"disconnect {TCP}"]
+    assert '"released": true' in err
+    assert not os.path.exists(st(tmp_path)), "lease file removed"
+    pid = int(child_pid.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)  # the command was ended too, not orphaned
+
+
+def _fake_remote(seen):
+    replies = {
+        "acquire": {"op": "acquire", "ok": True},
+        "screen": {"op": "screen", "ok": True, "screen": scr(True, H)},
+        "restore": {"op": "restore", "ok": True, "steps": []},
+        "release": {"op": "release", "ok": True, "released": True},
+        "renew": {"op": "renew", "ok": True},
+    }
+
+    def fake(args, rest):
+        seen.append(rest)
+        return dl.EXIT_OK, json.dumps(replies[rest[-1]]) + "\n", ""
+    return fake
+
+
+def test_target_run_keeps_the_tcp_serial_off_the_device_and_disconnects_here(tmp_path, monkeypatch, capsys, phone):
+    # The device does not list itself under its tailnet address (it uses its
+    # self-loop); the TCP serial is this host's link and is dropped here.
+    _, log = phone
+    seen = []
+    monkeypatch.setattr(dl, "_remote", _fake_remote(seen))
+    rc = dl.main(["--target", "phone-a", "--node", "node-a", "--session", "s1", "--adb-serial", TCP,
+                  "run", "--purpose", "앱 설치", "--", sys.executable, "-c", "pass"])
+    assert rc == 0
+    assert [r[-1] for r in seen] == ["acquire", "screen", "restore", "release"]
+    assert all(r[r.index("--adb-serial") + 1] == "" for r in seen)
+    assert log.read_text().splitlines() == [f"disconnect {TCP}"], "only the disconnect runs on this host"
+    capsys.readouterr()
+
+
+def test_target_run_forwards_a_loopback_serial_and_keeps_the_link(tmp_path, monkeypatch, capsys, phone):
+    _, log = phone
+    seen = []
+    monkeypatch.setattr(dl, "_remote", _fake_remote(seen))
+    rc = dl.main(["--target", "phone-a", "--node", "node-a", "--session", "s1", "--adb-serial", "127.0.0.1:5555",
+                  "run", "--purpose", "화면 확인", "--", sys.executable, "-c", "pass"])
+    assert rc == 0
+    assert all(r[r.index("--adb-serial") + 1] == "127.0.0.1:5555" for r in seen)
+    assert _disconnects(log) == []
+    capsys.readouterr()
