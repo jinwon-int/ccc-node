@@ -53,7 +53,9 @@
 # Other modes:
 #   --status     print the serving target, its key, and the key the checkout wants
 #   --rollback   point `bridge/venv` back at the target recorded in venv.prev
-#                (restart the bridge yourself afterwards)
+#                (restart the bridge yourself afterwards). Self-update runs it
+#                by itself, then restarts once more, when the restart after a
+#                switch fails and no bridge frontend came back (#3185).
 #
 # Exit codes: 0 ok / nothing to do, 2 usage or unsupported host, 10 build
 # failed, 11 verification failed, 12 switch failed, 13 another run holds the lock.
