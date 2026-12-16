@@ -105,6 +105,10 @@ not a justification.
   Check before scheduling: `systemd-run --wait --pipe --quiet /bin/sh -c 'echo "HOME=[${HOME:-}]"'`.
 - **Deliver the verdict where it is tracked.** A chat/spool notification is not
   delivery: if the check exists to settle an issue, either
+  0. (default) schedule it with `detached_jobs.py schedule … --result-file <f>
+     --issue <owner/repo>#<n>` (#3186), or with agent-cron `--tracking-issue
+     <owner/repo>#<n> --on-end report` (#3102): the verdict is posted on the
+     issue when the job ends, and a failed post is named in the notice; else
   1. post the result from the script (`gh issue comment <n> --body-file …`,
      then write `COMMENT=posted` or `COMMENT=failed` to the output), when the
      comment is factual and posting is within the approved scope; or

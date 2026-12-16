@@ -106,10 +106,20 @@ Usage::
                               [--expect 90m | --until "YYYY-MM-DD HH:MM"] [--no-wait] [--user]
     detached_jobs.py schedule --unit U --at "<systemd calendar>" --log P
                               [--summary S] [--workdir W] [--tier T] [--fail-tier T]
-                              [--result-file P] [--user] [--durable] [--print] -- <cmd…>
+                              [--result-file P] [--issue owner/repo#N] [--user] [--durable] [--print] -- <cmd…>
     detached_jobs.py notify   --unit U --exit N [--summary S] [--log P]
                               [--tier T] [--fail-tier T] [--result-file P]
+                              [--issue owner/repo#N [--scheduled-at S]]
     detached_jobs.py export-timers  [--out FILE]
+
+``--issue`` (#3186): a check that exists to settle an issue posts a fixed-form
+verdict comment there when it ends (EXIT, times, the ``--result-file`` line).
+On a public repository, or one whose visibility cannot be read, the comment
+keeps only EXIT and the times — no summary, result line, unit name or log
+path (fail-closed: they are free text from a node). A failed post is named in the notice
+(and an ``info`` notice is raised to ``notice``); it never costs the notice.
+``register`` launches no wrapper of its own — a registered job that settles an
+issue ends with ``notify --unit U --exit $rc --issue owner/repo#N``.
     detached_jobs.py restore-timers [--from FILE] [--dry-run]
 
 Tiers (#2710) are the fleet-alert tiers ``info|notice|action|critical``.
@@ -179,6 +189,20 @@ SCHEDULE_DEFAULT_TIER = "notice"  # ``schedule`` exists to say "it finished"
 # ``--result-file``: the job's own one-line result, capped like a summary.
 RESULT_MAX_CHARS = 280
 RESULT_READ_BYTES = 8192
+# ``--issue owner/repo#N`` (#3186): a check that exists to settle an issue
+# posts its verdict on that issue when it ends. A spool notice alone is not
+# delivery — the work board reads issue comments, so a check that only
+# notified read as 「결과 없음」 (2026-12-16: two cases, both EXIT=0).
+ISSUE_RE = re.compile(r"^(?P<repo>[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})#(?P<num>[1-9][0-9]{0,9})$")
+GH_ENV = "CCC_DETACHED_GH"  # tests only: the gh binary to call
+GH_TIMEOUT_SECONDS = 60
+# Public-repo guard (#3186), fail-closed: on a public repository — or one whose
+# visibility cannot be read — the comment carries only EXIT and the times. The
+# summary, result line, unit name and log path are free text a job wrote on a
+# node and routinely hold node names or private paths, and no node-local roster
+# exists to filter them by (the topology descriptor, #1451, is not deployed).
+# The board only needs a comment after the due time; the detail stays in the
+# notice.
 SCOPE_USER = "user"
 SCOPE_SYSTEM = "system"
 
@@ -200,7 +224,7 @@ TIMER_UNRESTORABLE = "unrestorable"  # timer gone and no usable launch argv
 # replayed exactly like the registry row it was copied from.
 _EXPORT_KEYS = (
     "unit", "log", "log_offset", "started_at", "scheduled_at", "scheduled_epoch",
-    "scope", "summary", "workdir", "tier", LAUNCH_KEY, DURABLE_KEY, "unit_files",
+    "scope", "summary", "workdir", "tier", LAUNCH_KEY, DURABLE_KEY, "unit_files", "issue",
 )
 # Unit-file settings compared by value between a snapshot and the live unit.
 _LIVE_KEYS = ("OnCalendar", "Environment", "WorkingDirectory", "ExecStart")
@@ -790,9 +814,85 @@ def read_result_line(path: str) -> str:
     return lines[-1][:RESULT_MAX_CHARS] if lines else ""
 
 
+def parse_issue(raw: str) -> Optional[Tuple[str, int]]:
+    """``owner/repo#N`` -> ``(owner/repo, N)``, or None when it is not that shape."""
+    match = ISSUE_RE.match((raw or "").strip())
+    if not match:
+        return None
+    return match.group("repo"), int(match.group("num"))
+
+
+def _gh(args: List[str], *, stdin: str = "") -> Tuple[bool, str, str]:
+    """Run gh once: ``(ok, stdout, stderr-tail)``. Never raises."""
+    argv = [os.environ.get(GH_ENV, "").strip() or "gh"] + args
+    try:
+        proc = subprocess.run(
+            argv, input=stdin.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=GH_TIMEOUT_SECONDS, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, "", str(exc)[:160]
+    err = proc.stderr.decode("utf-8", "ignore").strip().splitlines()
+    return proc.returncode == 0, proc.stdout.decode("utf-8", "ignore").strip(), (err[-1] if err else "")[:160]
+
+
+def repo_is_private(repo: str) -> Optional[bool]:
+    """True/False from the GitHub API, None when it cannot be read (treated as public)."""
+    ok, out, _ = _gh(["api", f"repos/{repo}", "--jq", ".private"])
+    if not ok:
+        return None
+    return {"true": True, "false": False}.get(out.strip().lower())
+
+
+def issue_result_body(
+    *, unit: str, exit_code: int, private: bool, scheduled_at: str = "", summary: str = "",
+    result: str = "", log_path: str = "", now: Optional[float] = None,
+) -> str:
+    """The fixed-form verdict comment (#3186). Body-free beyond the job's own lines.
+
+    ``private=False`` (public, or visibility unknown) keeps only EXIT and the
+    times: see the public-repo guard note at ``GH_TIMEOUT_SECONDS``.
+    """
+    kst = timezone(timedelta(hours=9))
+    ended = datetime.fromtimestamp(time.time() if now is None else now, kst).strftime("%Y-%m-%d %H:%M:%S KST")
+    mark = "✅" if exit_code == 0 else "❌"
+    lines = [f"**예약 확인 결과** {mark} EXIT={exit_code}", ""]
+    scheduled_at = " ".join((scheduled_at or "").split())[:80]
+    lines.append(f"- 예정: {scheduled_at} · 종료: {ended}" if scheduled_at else f"- 종료: {ended}")
+    if not private:
+        lines.append("- 결과: 담당 노드 알림 참조(공개 저장소라 요약 · 결과 줄 · 작업 이름 · 로그 경로를 싣지 않음)")
+    else:
+        summary = " ".join((summary or "").split())[:200]
+        result = " ".join((result or "").split())[:RESULT_MAX_CHARS]
+        if summary:
+            lines.append(f"- 요약: {summary}")
+        lines.append(f"- 결과: {result}" if result else "- 결과: (결과 한 줄 없음 — `--result-file` 미지정 또는 빈 파일)")
+        lines.append(f"- 작업: `{unit}`" + (f" · 로그: `{log_path}`" if log_path else ""))
+    lines += [
+        "",
+        "<sub>예약 작업이 끝날 때 `detached_jobs.py --issue`(#3186)가 자동으로 남긴 코멘트입니다. "
+        "상태 표식은 바꾸지 않습니다 — 담당이 결과를 보고 닫거나 표식을 고칩니다.</sub>",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def post_issue_result(issue: str, **body_kwargs: Any) -> Tuple[bool, str]:
+    """Post the verdict on ``issue``: ``(True, comment-url)`` or ``(False, reason)``. Never raises."""
+    parsed = parse_issue(issue)
+    if parsed is None:
+        return False, f"--issue 형식 오류({issue[:60]!r}, owner/repo#N)"
+    repo, number = parsed
+    private = repo_is_private(repo) is True
+    body = issue_result_body(private=private, **body_kwargs)
+    ok, out, err = _gh(["issue", "comment", str(number), "--repo", repo, "--body-file", "-"], stdin=body)
+    if not ok:
+        return False, err or "gh issue comment 실패"
+    return True, out.splitlines()[-1] if out else f"https://github.com/{repo}/issues/{number}"
+
+
 def write_notice(
     unit: str, exit_code: int, *, summary: str = "", log_path: str = "", spool: str = "",
-    tier: str = NOTIFY_DEFAULT_TIER, result: str = "",
+    tier: str = NOTIFY_DEFAULT_TIER, result: str = "", issue_note: str = "",
 ) -> str:
     """Queue one body-free completion notice for the bridge PushNotifier (#2636).
 
@@ -814,6 +914,8 @@ def write_notice(
         text += f" · 결과: {result}"
     if log_path:
         text += f" · 로그 {log_path}"
+    if issue_note:
+        text += f" · {issue_note}"
     ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     node = _node_name()
     record = {
@@ -842,9 +944,11 @@ def write_notice(
 
 _NOTIFY_USAGE = (
     "usage: detached_jobs.py notify --unit U --exit N [--summary S] [--log P]"
-    " [--tier info|notice|action|critical] [--fail-tier T] [--result-file P]\n"
+    " [--tier info|notice|action|critical] [--fail-tier T] [--result-file P]"
+    " [--issue owner/repo#N [--scheduled-at S]]\n"
     "  default --tier info: held for the next 09:00 KST digest, not sent at once;"
     " use --tier notice for an immediate notice (schedule's default)\n"
+    "  --issue: also post the verdict on that issue (#3186); a failed post is named in the notice\n"
 )
 
 
@@ -873,10 +977,32 @@ def cmd_notify(argv: List[str]) -> int:
     if err or fail_err:
         sys.stderr.write(f"detached_jobs: {err or fail_err}\n")
         return 2
+    summary = _opt(argv, "summary")
+    log_path = _opt(argv, "log").strip()
+    result = read_result_line(_opt(argv, "result-file").strip())
+    tier = tier if exit_code == 0 else fail_tier
+    issue = _opt(argv, "issue").strip()
+    issue_note = ""
+    if issue:
+        # Posted before the notice so the notice can say whether it landed. A
+        # bad --issue never costs the notice: notify runs inside the job's
+        # wrapper, where a usage error would silence the only other signal.
+        posted, detail = post_issue_result(
+            issue, unit=unit, exit_code=exit_code, scheduled_at=_opt(argv, "scheduled-at"),
+            summary=summary, result=result, log_path=log_path,
+        )
+        if posted:
+            issue_note = f"이슈 {issue} 게시됨"
+            sys.stdout.write(f"issue comment: posted {detail}\n")
+        else:
+            parsed = parse_issue(issue)
+            where = f"https://github.com/{parsed[0]}/issues/{parsed[1]}" if parsed else issue[:80]
+            issue_note = f"⚠ 이슈 게시 실패({detail}) — 손으로 게시 필요 {where}"
+            sys.stdout.write(f"issue comment: failed {detail}\n")
+            if tier == "info":
+                tier = "notice"  # a lost verdict must not wait for the morning digest
     path = write_notice(
-        unit, exit_code, summary=_opt(argv, "summary"), log_path=_opt(argv, "log").strip(),
-        tier=tier if exit_code == 0 else fail_tier,
-        result=read_result_line(_opt(argv, "result-file").strip()),
+        unit, exit_code, summary=summary, log_path=log_path, tier=tier, result=result, issue_note=issue_note,
     )
     if path:
         sys.stdout.write(f"notice queued: {path}\n")
@@ -886,7 +1012,9 @@ def cmd_notify(argv: List[str]) -> int:
 _SCHEDULE_USAGE = (
     "usage: detached_jobs.py schedule --unit U --at \"<systemd calendar>\" --log PATH"
     " [--summary S] [--workdir W] [--tier T (default notice)] [--fail-tier T]"
-    " [--result-file P] [--user] [--durable] [--print] -- <command…>\n"
+    " [--result-file P] [--issue owner/repo#N] [--user] [--durable] [--print] -- <command…>\n"
+    "--issue: a check that settles an issue posts its verdict there when it ends (#3186);\n"
+    "pair it with --result-file so the comment carries the job's own result line.\n"
     "note: the timer is transient and a reboot erases it (#2827) — for a wait that\n"
     "spans nights or days add --durable (persistent unit files, Persistent=true,\n"
     "removed after the run; needs an absolute future --at). Around a reboot:\n"
@@ -902,11 +1030,13 @@ def _job_env() -> Tuple[str, str]:
 def _wrapper_script(
     *, unit: str, log_path: str, command: List[str], summary: str = "", module: str = "",
     tier: str = SCHEDULE_DEFAULT_TIER, fail_tier: str = "", result_file: str = "", cleanup: str = "",
+    issue: str = "", scheduled_at: str = "",
 ) -> str:
     """The bash body shared by transient and durable schedules.
 
-    Output appended to the log, ``EXIT=<rc>`` as the last line, then ``notify``;
-    ``cleanup`` (durable only) runs after the notice and before the exit.
+    Output appended to the log, ``EXIT=<rc>`` as the last line, then ``notify``
+    (which also posts the verdict on ``issue`` when given, #3186); ``cleanup``
+    (durable only) runs after the notice and before the exit.
     """
     module = module or os.path.abspath(__file__)
     notify = [sys.executable or "python3", module, "notify", "--unit", unit, "--log", log_path, "--tier", tier]
@@ -916,6 +1046,10 @@ def _wrapper_script(
         notify += ["--result-file", result_file]
     if summary:
         notify += ["--summary", summary]
+    if issue:
+        notify += ["--issue", issue]
+        if scheduled_at:
+            notify += ["--scheduled-at", scheduled_at]
     return (
         f"{shlex.join(command)} >> {shlex.quote(log_path)} 2>&1; rc=$?; "
         f"echo \"EXIT=$rc\" >> {shlex.quote(log_path)}; "
@@ -950,7 +1084,7 @@ def _unit_exec_quote(arg: str) -> str:
 def build_durable_units(
     *, unit: str, at: str, log_path: str, command: List[str], summary: str = "", workdir: str = "", module: str = "",
     tier: str = SCHEDULE_DEFAULT_TIER, fail_tier: str = "", result_file: str = "", user: bool = False,
-    unit_dir: str = "",
+    unit_dir: str = "", issue: str = "",
 ) -> Dict[str, str]:
     """``{path: content}`` of the persistent ``.service`` + ``.timer`` pair (#2827 A).
 
@@ -970,6 +1104,7 @@ def build_durable_units(
     script = _wrapper_script(
         unit=unit, log_path=log_path, command=command, summary=summary, module=module,
         tier=tier, fail_tier=fail_tier, result_file=result_file, cleanup=cleanup,
+        issue=issue, scheduled_at=at,
     )
     home, path_env = _job_env()
     header = "# Written by detached_jobs.py schedule --durable (#2827); removes itself after the run.\n"
@@ -1053,6 +1188,7 @@ def _remove_quietly(path: str) -> None:
 def build_schedule_command(
     *, unit: str, at: str, log_path: str, command: List[str], summary: str = "", workdir: str = "", module: str = "",
     tier: str = SCHEDULE_DEFAULT_TIER, fail_tier: str = "", result_file: str = "", user: bool = False,
+    issue: str = "",
 ) -> List[str]:
     """The exact ``systemd-run`` argv for a scheduled, self-announcing job.
 
@@ -1067,7 +1203,7 @@ def build_schedule_command(
     home, path_env = _job_env()
     script = _wrapper_script(
         unit=unit, log_path=log_path, command=command, summary=summary, module=module,
-        tier=tier, fail_tier=fail_tier, result_file=result_file,
+        tier=tier, fail_tier=fail_tier, result_file=result_file, issue=issue, scheduled_at=at,
     )
     argv = ["systemd-run"] + (["--user"] if user else []) + [
         "--unit", unit, "--collect",
@@ -1079,6 +1215,26 @@ def build_schedule_command(
         argv.append(f"--property=WorkingDirectory={workdir}")
     argv += ["/bin/bash", "-c", script]
     return argv
+
+
+def _schedule_extras(opts: List[str]) -> Tuple[Dict[str, str], str]:
+    """``schedule``'s optional settings, validated: ``(values, '')`` or ``({}, why)``."""
+    tier, err = _tier_opt(opts, "tier", SCHEDULE_DEFAULT_TIER)
+    fail_tier, fail_err = _tier_opt(opts, "fail-tier", "")
+    if err or fail_err:
+        return {}, err or fail_err or ""
+    result_file = _opt(opts, "result-file").strip()
+    issue = _opt(opts, "issue").strip()
+    if issue and parse_issue(issue) is None:
+        # Refused here, before anything is armed: inside the wrapper a bad value
+        # could only be reported after the run (#3186).
+        return {}, f"--issue must be owner/repo#N (got {issue[:80]!r})"
+    return {
+        "tier": tier,
+        "fail_tier": fail_tier,
+        "result_file": os.path.abspath(os.path.expanduser(result_file)) if result_file else "",
+        "issue": issue,
+    }, ""
 
 
 def cmd_schedule(argv: List[str]) -> int:
@@ -1099,23 +1255,21 @@ def cmd_schedule(argv: List[str]) -> int:
     log_path = os.path.abspath(os.path.expanduser(log_path))
     summary = " ".join(_opt(opts, "summary").split())[:200]
     workdir = _opt(opts, "workdir").strip()
-    tier, err = _tier_opt(opts, "tier", SCHEDULE_DEFAULT_TIER)
-    fail_tier, fail_err = _tier_opt(opts, "fail-tier", "")
-    if err or fail_err:
-        sys.stderr.write(f"detached_jobs: {err or fail_err}\n")
+    extras, problem = _schedule_extras(opts)
+    if problem:
+        sys.stderr.write(f"detached_jobs: {problem}\n")
         return 2
-    result_file = _opt(opts, "result-file").strip()
-    if result_file:
-        result_file = os.path.abspath(os.path.expanduser(result_file))
+    tier, fail_tier = extras["tier"], extras["fail_tier"]
+    result_file, issue = extras["result_file"], extras["issue"]
     user = "--user" in opts
     if "--durable" in opts:
         return _schedule_durable(
             opts, unit=unit, at=at, log_path=log_path, command=command, summary=summary,
-            workdir=workdir, tier=tier, fail_tier=fail_tier, result_file=result_file, user=user,
+            workdir=workdir, tier=tier, fail_tier=fail_tier, result_file=result_file, user=user, issue=issue,
         )
     cmd = build_schedule_command(
         unit=unit, at=at, log_path=log_path, command=command, summary=summary, workdir=workdir,
-        tier=tier, fail_tier=fail_tier, result_file=result_file, user=user,
+        tier=tier, fail_tier=fail_tier, result_file=result_file, user=user, issue=issue,
     )
     if "--print" in opts or "--dry-run" in opts:
         sys.stdout.write(shlex.join(cmd) + "\n")
@@ -1149,18 +1303,21 @@ def cmd_schedule(argv: List[str]) -> int:
         rec["summary"] = summary
     if workdir:
         rec["workdir"] = workdir
+    if issue:
+        rec["issue"] = issue
     rc = _append(registry_path(_opt(opts, "registry")), rec)
     if rc == 0:
         sys.stdout.write(
             f"scheduled: unit={unit} at={at!r} scope={SCOPE_USER if user else SCOPE_SYSTEM} tier={tier}"
-            " (no ⏳ wait; completion arrives as a spool notice)\n"
+            + (f" issue={issue}" if issue else "")
+            + " (no ⏳ wait; completion arrives as a spool notice)\n"
         )
     return rc
 
 
 def _schedule_durable(
     opts: List[str], *, unit: str, at: str, log_path: str, command: List[str], summary: str, workdir: str,
-    tier: str, fail_tier: str, result_file: str, user: bool,
+    tier: str, fail_tier: str, result_file: str, user: bool, issue: str = "",
 ) -> int:
     """``schedule --durable``: persistent unit files that survive a reboot (#2827 A)."""
     if "\n" in at or "\r" in at:
@@ -1178,7 +1335,7 @@ def _schedule_durable(
         return 2
     files = build_durable_units(
         unit=unit, at=at, log_path=log_path, command=command, summary=summary, workdir=workdir,
-        tier=tier, fail_tier=fail_tier, result_file=result_file, user=user,
+        tier=tier, fail_tier=fail_tier, result_file=result_file, user=user, issue=issue,
     )
     ctl = "systemctl --user" if user else "systemctl"
     if "--print" in opts or "--dry-run" in opts:
@@ -1210,11 +1367,14 @@ def _schedule_durable(
         rec["summary"] = summary
     if workdir:
         rec["workdir"] = workdir
+    if issue:
+        rec["issue"] = issue
     rc = _append(registry_path(_opt(opts, "registry")), rec)
     if rc == 0:
         sys.stdout.write(
             f"scheduled (durable): unit={unit} at={at!r} scope={SCOPE_USER if user else SCOPE_SYSTEM} tier={tier}"
-            f" files={','.join(sorted(files))} (survives reboot; removed after the run)\n"
+            + (f" issue={issue}" if issue else "")
+            + f" files={','.join(sorted(files))} (survives reboot; removed after the run)\n"
         )
     return rc
 
