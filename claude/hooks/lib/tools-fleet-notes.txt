@@ -1,2 +1,3 @@
 ## 플릿 공통 안내 (ccc-node 관리 — 노드 치트시트 파일이 아니라 load-tools.sh가 뒤에 붙임)
 - **자기 노드 스팬 일일 요약**: `~/.claude/state/spans-rollup/YYYY-MM-DD.json` (`CCC_STATE_DIR`를 쓰는 노드는 그 아래. KST 날짜, 새벽 롤업이 전날분을 만들고 90일 보관). 턴 수·도구 호출·도구 오류율·도구별 p50/p95·모델별 토큰·비용이 숫자로만 들어 있다(대화·명령 본문 없음). 예: `jq '.totals, .tools' ~/.claude/state/spans-rollup/$(date -d yesterday +%F).json`. 다른 노드 것은 여기 없다 — 스팬 원본은 노드 밖으로 내보내지 않는다.
+- **공용 폰 원격 조작**: 다른 노드의 폰은 `~/.claude/hooks/phone-adb.sh <host> <adb 인자…>`로 쓴다(폰 자체 adb 서버로 SSH 터널, 새 키 허용 불필요). 직접 `adb connect <원격>:5555`를 썼으면 끝나기 전에 같은 serial로 `adb disconnect` — 남은 연결은 끊길 때마다 재연결돼 폰 adbd에 반쯤 열린 소켓이 쌓인다. `<ccc-node 체크아웃>/scripts/device_lease.py --target <host> run --adb-serial <원격>:5555 …`는 끝날 때 자동으로 끊는다.

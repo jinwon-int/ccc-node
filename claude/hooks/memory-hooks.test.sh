@@ -717,6 +717,10 @@ ok "fleet notes: the shipped file is in the deployed hook tree" \
   'ccc_hook_tree_files "$ROOT" | qgrep -x "lib/tools-fleet-notes.txt"'
 ok "fleet notes: the shipped file is small and names the span summary path" \
   '[ "$(wc -c < "$ROOT/claude/hooks/lib/tools-fleet-notes.txt")" -le 1500 ] && grep -q "spans-rollup/YYYY-MM-DD.json" "$ROOT/claude/hooks/lib/tools-fleet-notes.txt"'
+# #3183: the shared-phone rule reaches existing nodes only through these notes
+# (the cheatsheet is seeded once): phone-adb first, a direct link disconnected.
+ok "fleet notes: the shipped file names phone-adb and the disconnect rule for a direct link" \
+  'grep -q "hooks/phone-adb.sh <host>" "$ROOT/claude/hooks/lib/tools-fleet-notes.txt" && grep -q "adb disconnect" "$ROOT/claude/hooks/lib/tools-fleet-notes.txt"'
 
 # --- #2884: character ceiling on the whole injection --------------------------
 # Claude Code caps a hook output string at 10,000 characters and replaces a

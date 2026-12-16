@@ -20,6 +20,17 @@ the home activity when the run started on the launcher or asleep, the screen
 off again when it was off — and release, even when the command fails. Exit:
 the command's code, or 3/5 when the lease was not taken (the command never ran).
 
+A direct adb TCP link (``--adb-serial <host>:5555``, host not loopback) is
+dropped when ``run`` ends (#3183): once the lease was taken, success, failure
+and interruption (Ctrl-C, SIGTERM, SIGHUP) all end with ``adb disconnect
+<serial>`` on this host. A link left behind is reconnected by this host's adb
+server whenever it drops, and a phone's adbd has no keepalive, so every drop
+leaves one more half-open socket on the phone. With ``--target`` such a serial
+is this host's link to the device, so the screen ops on the device use the
+device's own serial instead. Local, loopback, USB and mDNS serials are never
+disconnected. ``phone-adb.sh <host> …`` (#2517) needs no direct link at all
+and stays the default way to reach a shared phone.
+
 ``--target HOST`` runs this same file on the device (``ssh HOST python3 - …``);
 ``--local`` runs it here (on the device, or in tests with ``--state-file``).
 Holder identity is ``--node`` (default ``$CCC_NODE`` or the short hostname) plus
@@ -32,10 +43,12 @@ Exit codes: 0 ok (acquired / renewed / released / status printed) · 2 usage ·
 state error.
 """
 import argparse
+import ipaddress
 import json
 import os
 import re
 import shlex
+import signal
 import socket
 import subprocess
 import sys
@@ -231,6 +244,77 @@ def screen_op(op, serial, start=None, own_apps=()):
         return EXIT_ERROR, {"op": op, "ok": False, "error": str(exc)}
 
 
+# ------------------------------------------------------- direct TCP link (#3183)
+# `host:port` or `[v6]:port`. USB (`R5CT…`), emulator (`emulator-5554`) and
+# mDNS (`adb-….__adb-tls-connect._tcp`) serials carry no port and never match.
+_TCP_SERIAL = re.compile(r"(?:\[(?P<v6>[0-9A-Fa-f:.]+)\]|(?P<host>[A-Za-z0-9_.-]+)):(?P<port>\d{1,5})")
+
+
+def remote_tcp_serial(serial):
+    """True when ``serial`` is an adb TCP serial whose host is not this machine."""
+    m = _TCP_SERIAL.fullmatch((serial or "").strip())
+    if not m:
+        return False
+    host = (m.group("v6") or m.group("host")).lower()
+    if host == "localhost":
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True  # a host name (ssh alias, MagicDNS): another machine
+    return not (ip.is_loopback or ip.is_unspecified)
+
+
+def adb_disconnect(serial):
+    """`adb disconnect <serial>` on this host (`CCC_DEVICE_ADB`). Never raises."""
+    argv = shlex.split(os.environ.get("CCC_DEVICE_ADB", "adb")) + ["disconnect", serial]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"op": "disconnect", "ok": False, "serial": serial, "error": str(exc)}
+    out = (proc.stdout + proc.stderr).strip()[-200:]
+    return {"op": "disconnect", "ok": proc.returncode == 0, "serial": serial, "output": out}
+
+
+def _device_serial(args):
+    """The serial the screen ops use on the device host.
+
+    With ``--target`` a remote TCP ``--adb-serial`` is this host's link to the
+    device; the device does not list itself under that address (it uses its
+    self-loop), so the device picks its own serial.
+    """
+    if args.target and remote_tcp_serial(args.adb_serial):
+        return ""
+    return args.adb_serial
+
+
+def _stop_on_signals():
+    """SIGTERM/SIGHUP end `run` the way Ctrl-C does, once, so cleanup is not cut short.
+
+    Returns the previous handlers for `_restore_signals`.
+    """
+    fired = []
+
+    def handler(signum, _frame):
+        if fired:
+            return  # a second signal must not interrupt the restore / release / disconnect
+        fired.append(signum)
+        raise KeyboardInterrupt
+
+    old = {}
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        try:
+            old[sig] = signal.signal(sig, handler)
+        except (ValueError, OSError):  # not the main thread: keep the defaults
+            pass
+    return old
+
+
+def _restore_signals(old):
+    for sig, prev in old.items():
+        signal.signal(sig, prev)
+
+
 def _default_node():
     return os.environ.get("CCC_NODE", "").strip() or socket.gethostname().split(".")[0]
 
@@ -251,7 +335,9 @@ def build_parser():
     p.add_argument("--wait", type=int, default=0, help="acquire/run: poll up to N seconds while busy")
     p.add_argument("--own-app", action="append", default=[],
                    help="run: an app the command may bring to the front (repeatable)")
-    p.add_argument("--adb-serial", default="", help="run: adb serial of the device, seen from the device host")
+    p.add_argument("--adb-serial", default="",
+                   help="run: adb serial of the device, seen from the device host; a remote TCP serial "
+                        "(host:port, not loopback) is this host's direct link and is disconnected when run ends")
     p.add_argument("--start-json", default="", help=argparse.SUPPRESS)  # restore: the run's starting screen
     return p
 
@@ -285,7 +371,7 @@ def _call(args, node, session, op, ttl, *, wait=0, start=None):
     """One lease or screen op, here (`--local`) or on the device (`--target`). Returns (rc, result)."""
     if args.target:
         rest = ["--state-file", args.state_file, "--node", node, "--session", session, "--purpose", args.purpose,
-                "--ttl", args.ttl, "--wait", str(wait), "--adb-serial", args.adb_serial,
+                "--ttl", args.ttl, "--wait", str(wait), "--adb-serial", _device_serial(args),
                 "--start-json", json.dumps(start or {}), *[a for app in args.own_app for a in ("--own-app", app)], op]
         rc, out, err = _remote(args, rest)
         try:
@@ -311,12 +397,16 @@ def cmd_run(args, node, session, ttl, command):
 
     Returns the command's exit code; 3/5 when the lease could not be taken (the
     command never ran). Lease and screen notes go to stderr; the command's own
-    output is untouched.
+    output is untouched. Once the lease is taken, a remote TCP ``--adb-serial``
+    is disconnected on the way out, whatever ended the run (#3183). A busy lease
+    leaves it alone: the holder may be another session on this host using it.
     """
     rc, out = _call(args, node, session, "acquire", ttl, wait=args.wait)
     _note(out)
     if rc != EXIT_OK:
         return rc
+    direct = args.adb_serial.strip() if remote_tcp_serial(args.adb_serial) else ""
+    old_signals = _stop_on_signals()
     try:
         src, snap = _call(args, node, session, "screen", ttl)
         _note(snap)
@@ -331,8 +421,13 @@ def cmd_run(args, node, session, ttl, command):
                 return_code = proc.wait(timeout=max(30, ttl // 3))
                 break
             except subprocess.TimeoutExpired:
-                _note(_call(args, node, session, "renew", ttl)[1])
+                pass
             except KeyboardInterrupt:
+                proc.terminate()
+                continue
+            try:
+                _note(_call(args, node, session, "renew", ttl)[1])
+            except KeyboardInterrupt:  # stopped while renewing: still end the command first
                 proc.terminate()
         if start is None:
             _note({"op": "restore", "ok": False, "error": "no starting screen recorded; screen left as is"})
@@ -340,7 +435,12 @@ def cmd_run(args, node, session, ttl, command):
             _note(_call(args, node, session, "restore", ttl, start=start)[1])
         return return_code
     finally:
-        _note(_call(args, node, session, "release", ttl)[1])
+        try:
+            _note(_call(args, node, session, "release", ttl)[1])
+        finally:
+            if direct:
+                _note(adb_disconnect(direct))
+            _restore_signals(old_signals)
 
 
 def main(argv=None):
