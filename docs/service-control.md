@@ -351,6 +351,57 @@ reconciliation the agent account still needs Docker
 access, which remains a host-root-equivalent grant (see the note above); the
 wrapper does not change that boundary.
 
+### Relay gate: `ccc-relay-gate` (#3070 P1)
+
+The gh-pr-flow relay helpers used to run `ssh <relay> bash -s -- … <<'REMOTE'`:
+the agent account's key could run **any** command as root on the relay, and the
+relay root can log into the agent's node as root (recovery, approval window).
+That two-step path gave a non-root agent root on its own node without sudo.
+`scripts/relay/ccc-relay-gate.sh` closes the first step. The key is pinned to
+the gate, and the gate accepts only:
+
+| Request | Runs |
+|---|---|
+| `ccc-relay-gate version` | prints `ccc-relay-gate 1` (helpers probe this first) |
+| `ccc-relay-gate approve-pr …` · `approve-deployment …` · `merge-pr …` · `repo-hygiene …` | `bash /usr/local/libexec/ccc-relay/<verb>.sh …` — the relay half of `approve-via-relay.sh` · `approve-deployment-via-relay.sh` · `merge-via-relay.sh` · `repo-hygiene-via-relay.sh`, unchanged |
+| `rsync --server --sender … . <wiki_dir>` (forced command only) | `rsync …` — wiki-agent's read-only cache sync of the configured Wiki source |
+
+Every argument must match `[A-Za-z0-9@._:/=+,-]+` without `..`; an empty
+argument travels as `@empty@`. Anything else — an empty command, `bash`,
+`sh -c`, an unknown verb, shell metacharacters, a newline, a receiving rsync, a
+second path, `--remove-source-files` — is refused with a message and nothing
+runs. A relay half that is a symlink, not owned by root, or group/world-writable
+is refused too. The gate logs the verb and the argument count (not the
+arguments) with `logger -t ccc-relay-gate`. `CCC_RELAY_GATE_*` overrides exist
+for tests and are ignored for any call that arrived over ssh.
+
+**Install on the relay node** (operator, under approval — the helpers refuse
+with exit `69` and a pointer here until this is done, so install it right after
+the merge and before nodes self-update):
+
+1. `scripts/relay/ccc-relay-gate.sh` → `/usr/local/sbin/ccc-relay-gate`,
+   `root:root 0755`.
+2. `scripts/relay/{approve-pr,approve-deployment,merge-pr,repo-hygiene}.sh` →
+   `/usr/local/libexec/ccc-relay/`, directory and files `root:root 0755`.
+3. If the relay serves wiki-agent's cache: `/etc/ccc-node/relay-gate.conf`,
+   `root:root 0644`, one line `wiki_dir <absolute path of the Wiki source>`.
+4. From an agent node: `ssh <relay> ccc-relay-gate version` prints
+   `ccc-relay-gate 1`; a helper with `--dry-run` passes.
+5. Pin the key — back up the relay root's `authorized_keys`, then prefix that
+   agent account's key line with
+   `restrict,command="/usr/local/sbin/ccc-relay-gate"`. Leave the keys used for
+   recovery and for opening approval windows alone.
+6. Verify from the agent node: `ssh <relay> true` and `ssh <relay> bash -s`
+   are refused (`unknown verb`); `--dry-run` of each helper and
+   `wiki-agent sync-cache` still work. Roll back by restoring the backed-up
+   line.
+
+The helpers and the relay halves are one interface: after a merge that touches
+`scripts/relay/`, reinstall step 2 before the nodes pick up the new helpers.
+Out of scope here: the relay root → agent node path itself (it is how windows
+open and how the node is recovered), and keys of other nodes that can log into
+the agent's node as root (#3070 P2).
+
 ## Verification
 
 ```bash
