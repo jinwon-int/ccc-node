@@ -95,6 +95,16 @@ FAKEBIN="$TMP/bin"; mkdir -p "$FAKEBIN"
 cat > "$FAKEBIN/fakesystemctl" <<SH
 #!/usr/bin/env bash
 echo "\$*" >> "$TMP/systemctl.calls"
+# #3185: with $TMP/gate3185.bad present, restarting the hande unit fails while
+# the checkout's bridge/venv points at a target matching one of its glob lines.
+if [ "\$*" = "restart ccc-hande-bridge.service" ] && [ -f "$TMP/gate3185.bad" ]; then
+  t="\$(readlink "$REPO/bridge/venv" 2>/dev/null)"
+  while IFS= read -r g; do
+    [ -n "\$g" ] || continue
+    # shellcheck disable=SC2254  # the line is a glob on purpose
+    case "\$t" in \$g) exit 1 ;; esac
+  done < "$TMP/gate3185.bad"
+fi
 case "\$*" in
   "show -p MainPID --value user@"*)
     [ -f "$TMP/fake-user-manager.pid" ] && cat "$TMP/fake-user-manager.pid"
@@ -2934,6 +2944,164 @@ ok "opt-in: another checkout's stale supervise loop is only warned about" \
 kill -KILL "$NWOTHER_PID" 2>/dev/null || true; wait "$NWOTHER_PID" 2>/dev/null || true
 kill -KILL "$NW2791_PID" 2>/dev/null || true; wait "$NW2791_PID" 2>/dev/null || true
 rm -f "$CLAUDE/self-update.services"
+
+# --- #3185: a failed restart rolls back the venv generation the prepare switched
+# The prepare-cmd is the real scripts/bridge-venv-generation.sh (#3069) with its
+# test seams (no-op bootstrap, `pass` smoke, no pip check), so the switch, the
+# venv.prev record and `--rollback` are the shipped code. Every bump changes the
+# lock, so each changed tick builds a new generation and moves bridge/venv. The
+# fake systemctl fails `restart ccc-hande-bridge.service` while bridge/venv
+# points at a target matching a line of $TMP/gate3185.bad.
+# The settings-load preflight runs bridge/venv/bin/python once that exists; the
+# fixture venv is a bare interpreter, so keep that check (covered above) out.
+export CCC_SELF_UPDATE_BRIDGE_SETTINGS_CHECK=0
+unset REPO_OVERRIDE
+rm -f "$CLAUDE/self-update.restart-cmd" "$CLAUDE/self-update.health-cmd" "$CLAUDE/self-update.prepare-cmd"
+mkdir -p "$TMP/seed/bridge" "$TMP/seed/scripts"
+cp "$ROOT/bridge/.gitignore" "$TMP/seed/bridge/.gitignore"
+cp "$ROOT/scripts/bridge-venv-generation.sh" "$TMP/seed/scripts/bridge-venv-generation.sh"
+printf 'import sys\nsys.exit(0)\n' > "$TMP/noop-bootstrap-3185.py"
+bump3185() { # <tag>: a new commit whose lock differs, so the next prepare builds a generation
+  echo "$1" > "$TMP/seed/v3185-$1.txt"
+  printf 'pkg==%s\n' "$1" > "$TMP/seed/bridge/requirements.lock.txt"
+  git -C "$TMP/seed" add -A && git -C "$TMP/seed" commit -qm "v3185-$1" && git -C "$TMP/seed" push -q origin main
+}
+reset3185() {
+  : > "$TMP/systemctl.calls"; : > "$STATE/self-update.log"; rm -f "$TMP/spool"/*.json
+  rm -f "$STATE/self-update.pending-activation.json" "$STATE/self-update.activation-notified"
+  rm -rf "$STATE"/self-update-install-rollback.*
+}
+prep3185() { printf 'CCC_BRIDGE_VENV_BOOTSTRAP=%s CCC_BRIDGE_VENV_SMOKE=pass CCC_BRIDGE_VENV_PIP_CHECK=0 exec bash "$CCC_SELF_UPDATE_REPO_DIR/scripts/bridge-venv-generation.sh"\n' "$TMP/noop-bootstrap-3185.py" > "$CLAUDE/self-update.prepare-cmd"; }
+venv3185() { readlink "$REPO/bridge/venv"; }
+prev3185() { basename "$(head -n 1 "$REPO/bridge/venv.prev" 2>/dev/null)"; }
+hande3185() { grep -c "^restart ccc-hande-bridge.service" "$TMP/systemctl.calls"; }
+audit3185() { grep "^{" "$STATE/self-update.log" | tail -1; }
+notice3185() { jq -r .text "$TMP/spool"/*SelfUpdate*.json 2>/dev/null; }
+printf '%s\n' 'system:ccc-hande-bridge.service' > "$CLAUDE/self-update.services"
+rm -f "$TMP/gate3185.bad"
+bump3185 base; reset3185
+run_selfup run >/dev/null 2>&1; rc=$?
+# The checkout now ignores the venv paths; the node's in-place venv appears.
+mkdir -p "$REPO/bridge/venv/bin"; ln -s "$(command -v python3)" "$REPO/bridge/venv/bin/python"
+ok "#3185 fixture: base tick ok and the in-place venv leaves the tree clean" \
+  '[ "$rc" = 0 ] && [ -z "$(git -C "$REPO" status --porcelain)" ] && [ -d "$REPO/bridge/venv" ] && [ ! -L "$REPO/bridge/venv" ]'
+
+# (a) first switch (in-place dir -> venvs/<key>) fails at the restart: rolled back
+# to venvs/legacy-*, the hande unit comes back, the update still counts as failed.
+prep3185; printf '%s\n' 'venvs/[0-9a-f]*' > "$TMP/gate3185.bad"
+bump3185 first; reset3185
+run_selfup run >/dev/null 2>&1; rc=$?
+ok "#3185 switched venv + failed restart: exit 7, prepare switch logged" \
+  '[ "$rc" = 7 ] && grep -q "prepare venv-switched from=in-place to=[0-9a-f]\{12\} (#3185)" "$STATE/self-update.log"'
+ok "#3185 bridge/venv points back at the moved in-place venv, the new generation is venv.prev" \
+  '[[ "$(venv3185)" == venvs/legacy-* ]] && [[ "$(prev3185)" =~ ^[0-9a-f]{12}$ ]] && [ -f "$REPO/bridge/venvs/$(prev3185)/.ready" ]'
+ok "#3185 failed units restarted once more after the rollback (2 failed attempts + 1)" '[ "$(hande3185)" = 3 ]'
+ok "#3185 log says recovery=venv-rollback-ok" \
+  'grep -q "recovery=venv-rollback-ok restored=legacy-.* failed=[0-9a-f]\{12\} (#3185)" "$STATE/self-update.log"'
+ok "#3185 audit: restart-failures with venv_rollback ok and the retried unit marked" \
+  'audit3185 | jq -e ".result == \"restart-failures\" and .venv_rollback.result == \"venv-rollback-ok\" and .venv_rollback.previous == \"in-place\" and (.venv_rollback.venv | startswith(\"legacy-\")) and (.venv_rollback.new | test(\"^[0-9a-f]{12}$\")) and ([.services[] | select(.name == \"ccc-hande-bridge.service\")] == [{name:\"ccc-hande-bridge.service\", ok:true, scope:\"system\", venv_rollback:true}])" >/dev/null'
+ok "#3185 notice names the rollback and the previous generation serving" \
+  'notice3185 | qgrep -F "서비스 1개 재시작 실패" && notice3185 | qgrep -F "직전 세대(legacy-" && notice3185 | qgrep -F "다시 재시작해 복구됨"'
+ok "#3185 still a failed activation: pending restart-failed, switch record dropped" \
+  '[ "$(jq -r .outcome "$STATE/self-update.pending-activation.json")" = restart-failed ] && [ ! -e "$STATE/self-update.venv-switch" ]'
+ok "#3185 the tree stays clean after switch and rollback" '[ -z "$(git -C "$REPO" status --porcelain)" ]'
+
+# (b) a restart failure on a tick whose prepare did not move the venv is not ours.
+rm -f "$CLAUDE/self-update.prepare-cmd"; printf '%s\n' '*' > "$TMP/gate3185.bad"
+# shellcheck disable=SC2034  # read via eval inside ok()
+venv_b="$(venv3185)"
+bump3185 noswitch; reset3185
+run_selfup run >/dev/null 2>&1; rc=$?
+ok "#3185 restart failure without a venv switch: no rollback, nothing recorded" \
+  '[ "$rc" = 7 ] && [ "$(venv3185)" = "$venv_b" ] && [ "$(hande3185)" = 2 ] && ! grep -q "venv-rollback\|venv-switched" "$STATE/self-update.log" && audit3185 | jq -e "has(\"venv_rollback\") | not" >/dev/null && ! notice3185 | qgrep -F "venv"'
+
+# (c) rolled back, but the previous generation fails too: left there, reported.
+prep3185
+bump3185 bothfail; reset3185
+run_selfup run >/dev/null 2>&1; rc=$?
+ok "#3185 both generations fail: venv-rollback-failed reason=restart, left on the previous one" \
+  '[ "$rc" = 7 ] && [ "$(venv3185)" = "$venv_b" ] && [ "$(hande3185)" = 4 ] && grep -q "recovery=venv-rollback-failed reason=restart restored=legacy-" "$STATE/self-update.log" && audit3185 | jq -e ".venv_rollback.result == \"venv-rollback-failed\" and .venv_rollback.reason == \"restart\"" >/dev/null'
+ok "#3185 notice says the rollback did not help" 'notice3185 | qgrep -F "되돌렸으나 다시 재시작해도 실패(ccc-hande-bridge.service)"'
+
+# (d) operator switch off: skipped, the new generation stays.
+bump3185 disabled; reset3185
+CCC_SELF_UPDATE_VENV_ROLLBACK=0 run_selfup run >/dev/null 2>&1; rc=$?
+ok "#3185 CCC_SELF_UPDATE_VENV_ROLLBACK=0: skipped reason=disabled, venv stays on the new generation" \
+  '[ "$rc" = 7 ] && [[ "$(venv3185)" =~ ^venvs/[0-9a-f]{12}$ ]] && [ "$(hande3185)" = 2 ] && grep -q "recovery=venv-rollback-skipped reason=disabled" "$STATE/self-update.log" && audit3185 | jq -e ".venv_rollback.result == \"venv-rollback-skipped\" and .venv_rollback.reason == \"disabled\"" >/dev/null && notice3185 | qgrep -F "되돌림 건너뜀(꺼짐"'
+ok "#3185 status shows the switch" \
+  'o="$(CCC_SELF_UPDATE_VENV_ROLLBACK=0 run_selfup status 2>&1)"; grep -q "bridge venv auto-rollback after a failed restart: off" <<<"$o" && o="$(run_selfup status 2>&1)" && grep -q "bridge venv auto-rollback after a failed restart: on" <<<"$o"'
+
+# (e) another bridge frontend came back on the new generation: leave the venv.
+printf '%s\n' 'system:ccc-hande-bridge.service' 'system:ccc-telegram-bridge.service' > "$CLAUDE/self-update.services"
+bump3185 serving; reset3185
+run_selfup run >/dev/null 2>&1; rc=$?
+# shellcheck disable=SC2034  # read via eval inside ok()
+venv_e="$(venv3185)"
+ok "#3185 a frontend serving on the new generation: skipped reason=frontend-serving, no retry" \
+  '[ "$rc" = 7 ] && [[ "$venv_e" =~ ^venvs/[0-9a-f]{12}$ ]] && [ "$(hande3185)" = 2 ] && grep -q "recovery=venv-rollback-skipped reason=frontend-serving" "$STATE/self-update.log"'
+# A failed unit that is not a bridge frontend does not touch the venv either.
+printf '%s\n' 'system:ccc-hande-bridge.service' 'bad-sidecar' > "$CLAUDE/self-update.services"
+: > "$TMP/gate3185.bad"
+bump3185 sidecar; reset3185
+run_selfup run >/dev/null 2>&1; rc=$?
+ok "#3185 only a non-bridge unit failed: skipped reason=no-bridge-failed" \
+  '[ "$rc" = 7 ] && [ "$(venv3185)" != "$venv_e" ] && grep -q "recovery=venv-rollback-skipped reason=no-bridge-failed" "$STATE/self-update.log" && [ "$(grep -c "^restart bad-sidecar" "$TMP/systemctl.calls")" = 2 ]'
+printf '%s\n' 'system:ccc-hande-bridge.service' > "$CLAUDE/self-update.services"
+
+# (f) the switch survives a pre-restart deferral (#2667): the tick that resumes the
+# restart rolls back the generation the deferring tick switched to.
+HH3185="$TMP/hande-health-3185.json"
+export CCC_SELF_UPDATE_HANDE_HEALTH_FILE="$HH3185"
+printf '{"updated_at":"%s","workload":{"active_requests":0,"oldest_request_age_seconds":0}}' "$(now_iso)" > "$HH3185"
+cat > "$TMP/prep-busy-3185.sh" <<SH
+#!/usr/bin/env bash
+CCC_BRIDGE_VENV_BOOTSTRAP="$TMP/noop-bootstrap-3185.py" CCC_BRIDGE_VENV_SMOKE=pass CCC_BRIDGE_VENV_PIP_CHECK=0 \
+  bash "\$CCC_SELF_UPDATE_REPO_DIR/scripts/bridge-venv-generation.sh" || exit
+printf '{"updated_at":"%s","workload":{"active_requests":1,"oldest_request_age_seconds":5}}' "\$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$HH3185"
+SH
+printf 'bash %s\n' "$TMP/prep-busy-3185.sh" > "$CLAUDE/self-update.prepare-cmd"
+# shellcheck disable=SC2034  # read via eval inside ok()
+venv_f0="$(venv3185)"
+bump3185 deferred; reset3185
+run_selfup run >/dev/null 2>&1; rc=$?
+venv_f1="$(venv3185)"
+ok "#3185 deferring tick: switched, nothing restarted, switch kept for the resume" \
+  '[ "$rc" = 8 ] && [ "$venv_f1" != "$venv_f0" ] && [ "$(hande3185)" = 0 ] && [ "$(sed -n "s/^to=//p" "$STATE/self-update.venv-switch")" = "link:$venv_f1" ]'
+printf '%s\n' "$venv_f1" > "$TMP/gate3185.bad"
+prep3185
+printf '{"updated_at":"%s","workload":{"active_requests":0,"oldest_request_age_seconds":0}}' "$(now_iso)" > "$HH3185"
+: > "$TMP/systemctl.calls"; : > "$STATE/self-update.log"; rm -f "$TMP/spool"/*.json
+run_selfup run >/dev/null 2>&1; rc=$?
+ok "#3185 resumed tick: carried switch, rolled back to the deferring tick's previous venv, hande back" \
+  '[ "$rc" = 7 ] && grep -q "venv-switch carried from the deferred tick" "$STATE/self-update.log" && [ "$(venv3185)" = "$venv_f0" ] && [ "$(hande3185)" = 3 ] && grep -q "recovery=venv-rollback-ok" "$STATE/self-update.log" && [ ! -e "$STATE/self-update.venv-switch" ]'
+rm -f "$HH3185"; export CCC_SELF_UPDATE_HANDE_HEALTH_FILE="$TMP/no-such-hande-health.json"
+
+# (g) external restart command path. A command that already tried the pointer
+# rollback (#2935 B) wins: the venv is left alone. Otherwise the venv goes back
+# and the command runs once more.
+rm -f "$CLAUDE/self-update.services" "$TMP/gate3185.bad"
+cat > "$TMP/ext-3185.sh" <<SH
+#!/usr/bin/env bash
+echo ext >> "$TMP/ext-3185.calls"
+t="\$(readlink "$REPO/bridge/venv")"
+[ "\$t" = "\$(cat "$TMP/ext-3185.good")" ] && exit 0
+[ -f "$TMP/ext-3185.pointer" ] && printf 'ccc-restart-outcome: {"schema":"ccc.restart-outcome.v1","candidate":"start-error","recovery":"pointer-rollback-ok","serving":"available"}\n'
+exit 3
+SH
+printf 'bash %s\n' "$TMP/ext-3185.sh" > "$CLAUDE/self-update.restart-cmd"
+venv3185 > "$TMP/ext-3185.good"; : > "$TMP/ext-3185.pointer"; : > "$TMP/ext-3185.calls"
+bump3185 ext-pointer; reset3185
+run_selfup run >/dev/null 2>&1; rc=$?
+ok "#3185 external path after a pointer rollback: skipped reason=pointer-rollback, one command run" \
+  '[ "$rc" = 7 ] && [ "$(wc -l < "$TMP/ext-3185.calls")" = 1 ] && grep -q "recovery=venv-rollback-skipped reason=pointer-rollback" "$STATE/self-update.log" && audit3185 | jq -e ".restart_outcome.recovery == \"pointer-rollback-ok\" and .venv_rollback.reason == \"pointer-rollback\"" >/dev/null'
+rm -f "$TMP/ext-3185.pointer"; venv3185 > "$TMP/ext-3185.good"; : > "$TMP/ext-3185.calls"
+bump3185 ext-retry; reset3185
+run_selfup run >/dev/null 2>&1; rc=$?
+ok "#3185 external path: rolled back, the command ran again and succeeded" \
+  '[ "$rc" = 7 ] && [ "$(wc -l < "$TMP/ext-3185.calls")" = 2 ] && [ "$(venv3185)" = "$(cat "$TMP/ext-3185.good")" ] && audit3185 | jq -e ".failure_kind == \"command-failed\" and .venv_rollback.result == \"venv-rollback-ok\" and ([.services[] | select(.name == \"external-restart\") | .ok] == [false, true])" >/dev/null && notice3185 | qgrep -F "외부 재시작 명령이 실패했습니다" && notice3185 | qgrep -F "다시 재시작해 복구됨"'
+rm -f "$CLAUDE/self-update.restart-cmd" "$CLAUDE/self-update.prepare-cmd" "$STATE/self-update.pending-activation.json"
+rm -rf "$STATE"/self-update-install-rollback.*
+unset CCC_SELF_UPDATE_BRIDGE_SETTINGS_CHECK
 
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

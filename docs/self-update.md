@@ -142,7 +142,10 @@ rather than composing the steps ad hoc.
    unchanged; a property systemd does not report is skipped). A unit that
    fails the window is a restart failure — exit 7, pending-activation record
    and recovery snapshot kept, the audit entry carries `"unstable":true` and
-   the notice says how it fell over — and it is not restarted a second time
+   the notice says how it fell over — and it is not restarted a second time,
+   except once after the automatic bridge venv rollback when this activation's
+   prepare switched the venv and no bridge frontend came back (#3185, see
+   "Automatic venv rollback after a failed restart")
 7. appends a JSONL audit record (`~/.claude/state/self-update.log`) and queues
    an owner Telegram notification via the push spool (token never touched;
    delivery needs the bridge `CCC_PUSH_ENABLED=true` opt-in)
@@ -344,9 +347,65 @@ printf 'exec bash %s/scripts/bridge-venv-generation.sh\n' "<checkout>" \
   (one venv is about 0.5 GB).
 - `--status` prints the wanted key, the serving generation and the previous
   one. `--rollback` points `bridge/venv` back at `venv.prev`; restart the
-  bridge afterwards. A failed restart is not rolled back automatically yet.
+  bridge afterwards. Self-update does this by itself when the restart that
+  follows a switch fails — see the next section (#3185).
 - Termux nodes are refused: they run prepared generations
   (`scripts/termux-prepare-generation.sh`).
+
+### Automatic venv rollback after a failed restart (#3185)
+
+A generation that passed the checks above can still fail at the real start
+or the health check. Self-update then points `bridge/venv` back once and
+restarts again, under these conditions:
+
+- **Only when this activation's prepare moved `bridge/venv`.** Self-update
+  reads the state of `bridge/venv` (symlink target, in-place directory, or
+  missing) before and after the prepare command. A failed restart on a tick
+  whose prepare left the venv alone (lock unchanged, no prepare-cmd) is not a
+  venv problem and nothing is touched or reported. A restart that the
+  pre-restart recheck deferred (#2667) belongs to the same activation: the
+  switch is kept in `~/.claude/state/self-update.venv-switch` (keyed by the
+  target commit) for the tick that resumes it, and only that tick uses it.
+- **Only when no bridge frontend serves on the new generation.** If an
+  allowlisted `ccc-telegram-bridge`, `ccc-matrix-bridge` or `ccc-hande-bridge`
+  unit came back, the venv stays where it is (`reason=frontend-serving`):
+  moving the shared venv under a working bridge could break it. Failures of
+  non-bridge units alone do not move it either (`reason=no-bridge-failed`). On
+  the external restart path it is skipped when the restart outcome says a
+  bridge is still `available` (`reason=bridge-available`). This is the same
+  "nothing left serving" rule as the Termux pointer rollback (#2935 B).
+- **Order with the pointer rollback (#2935 B): pointer first.** The pointer
+  rollback runs inside the restart command (`termux-restart-frontends.sh`),
+  before self-update gets the result back, and it replaces the whole prepared
+  generation — code and its own venv. When the outcome reports
+  `pointer-rollback-ok` or `pointer-rollback-failed`, the venv is left alone
+  (`reason=pointer-rollback`): one rollback per tick, so the two never compound.
+  The two do not meet on one node today — the generation script refuses
+  Termux, and systemd nodes have no `bridge-current` pointer — so this is a
+  guard, not a common path.
+- **What happens:** `bridge-venv-generation.sh --rollback` points `bridge/venv`
+  at `venv.prev` (the generation the prepare switched away from; on the first
+  switch the moved `venvs/legacy-*` directory). The result must be exactly that
+  target. Then the units that failed are restarted **once** more (on the
+  external path the restart command runs once more). The failed generation stays
+  on disk as the new `venv.prev`.
+- **Result:** the log gets `recovery=venv-rollback-ok`, `venv-rollback-failed
+  reason=repoint|restart` or `venv-rollback-skipped reason=…`; the audit record
+  of the tick (`restart-failures`) carries a `venv_rollback` object (`result`,
+  `reason`, `previous`, `new`, `venv`), the retried units' entries are replaced
+  by their second result with `venv_rollback: true`, and the failure notice gets
+  one sentence. A rolled-back venv whose restart fails again is left there
+  (operator decision), like `pointer-rollback-failed`.
+- **The update still counts as not activated** (exit 7, pending record kept,
+  failure notice), as with `pointer-rollback-ok`. After a successful rollback the
+  new code serves on the previous dependency set; `bridge-venv-generation.sh
+  --status` then shows `wanted` ≠ `serving`. The next changed tick builds or
+  re-selects the wanted generation and tries again, so a lock that keeps
+  failing is reported once per new commit until the lock (or the code) is fixed.
+- `CCC_SELF_UPDATE_VENV_ROLLBACK=0` turns it off (logged as
+  `venv-rollback-skipped reason=disabled`); `self-update status` shows the
+  setting. `CCC_SELF_UPDATE_VENV_ROLLBACK_TIMEOUT_SECONDS` bounds the
+  `--rollback` command (default 120).
 
 The doctor's `bridge deps lock` row compares the serving venv's `*.dist-info`
 names with the lock (read-only) and warns when they differ, so a node that has

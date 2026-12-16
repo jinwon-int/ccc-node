@@ -18,7 +18,11 @@
 #      hand-chained cron `... ; exit 0` discarded it on daegyo (#971).)
 #   ~/.claude/self-update.prepare-cmd (optional: one runtime-preparation command
 #       run after setup.sh and before any restart on a changed tick — #2207 ③;
-#       env CCC_SELF_UPDATE_TARGET_SHA/PREVIOUS_SHA/REPO_DIR are passed to it)
+#       env CCC_SELF_UPDATE_TARGET_SHA/PREVIOUS_SHA/REPO_DIR are passed to it.
+#       When it moved `bridge/venv` (bridge-venv-generation.sh, #3069) and the
+#       restart then fails with no bridge left serving, the venv is pointed
+#       back once and the failed units restarted again — #3185, see "bridge
+#       venv rollback" below; CCC_SELF_UPDATE_VENV_ROLLBACK=0 disables.)
 #   ~/.claude/self-update.health-cmd  (optional: one runtime health probe, exit
 #      0 = healthy. With both files present, an up-to-date tick that finds the
 #      runtime DOWN attempts one recovery restart — so the second daily slot
@@ -1288,6 +1292,7 @@ if [ "$MODE" = "status" ]; then
   say "external restart command timeout: ${RESTART_COMMAND_TIMEOUT_SECONDS}s"
   say "prepare command: $(resolve_prepare_cmd >/dev/null 2>&1 && echo "configured (timeout ${PREPARE_COMMAND_TIMEOUT_SECONDS}s, source=${PREPARE_BUDGET_SOURCE}${PREPARE_BUDGET_NOTE:+, $PREPARE_BUDGET_NOTE})" || echo none)"
   for _w in "${PREPARE_BUDGET_WARNINGS[@]}"; do say "prepare budget warning: $_w (budget stays ${PREPARE_COMMAND_TIMEOUT_SECONDS}s)"; done
+  say "bridge venv auto-rollback after a failed restart: $([ "${CCC_SELF_UPDATE_VENV_ROLLBACK:-1}" = 1 ] && echo "on (only when this activation's prepare moved bridge/venv, #3185)" || echo "off (CCC_SELF_UPDATE_VENV_ROLLBACK=${CCC_SELF_UPDATE_VENV_ROLLBACK})")"
   say "post-restart health budget: ${RESTART_WAIT_SECONDS}s"
   say "post-restart stability window: ${RESTART_STABLE_SECONDS}s per allowlisted service"
   say "busy deferral: cap ${CCC_SELF_UPDATE_MAX_DEFER_SECONDS:-3600}s, at least ${CCC_SELF_UPDATE_MIN_DEFER_TICKS:-2} deferred tick(s) before the cap forces a run"
@@ -2508,6 +2513,151 @@ fi
 # Defined above the up-to-date block (#1460), which runs the same step.
 a2a_handlers_tick changed
 
+# --- bridge venv rollback (#3185) ----------------------------------------------
+# On a systemd node the prepare-cmd is scripts/bridge-venv-generation.sh (#3069):
+# it builds the bridge venv for the new lock next to the serving one, verifies
+# it (no distribution lost, pip check, import smoke) and points `bridge/venv`
+# at it. A generation that passes those checks can still fail at the real start
+# or the health check, and the bridge then stayed down until someone ran
+# `bridge-venv-generation.sh --rollback` by hand. Now, when a restart fails:
+#   - only if THIS activation's prepare moved `bridge/venv` — its state (link
+#     target / in-place directory / none) is compared before and after the
+#     prepare command. A restart the pre-restart recheck deferred (#2667) is the
+#     same activation: the switch is kept in self-update.venv-switch (keyed by
+#     target) for the tick that resumes it, and only for that tick;
+#   - only if no bridge frontend serves on the new generation: an allowlisted
+#     ccc-{telegram,matrix,hande}-bridge unit that came back stays as it is
+#     (moving the shared venv under it could break a working bridge), and the
+#     external restart path is skipped when its outcome says a bridge is still
+#     `available`. Same rule as the Termux pointer rollback (#2935 B);
+#   - order with #2935 B: the pointer rollback runs first, inside the restart
+#     command; when its outcome reports pointer-rollback-ok/-failed the pointer
+#     (code + its own venv) was already moved, so the venv is left alone (one
+#     rollback per tick). The two do not meet on one node today: the generation
+#     script refuses Termux, and systemd nodes have no bridge-current pointer;
+#   - `--rollback` points `bridge/venv` back at venv.prev, then the failed units
+#     (or the external restart command) are restarted ONCE more. A rolled-back
+#     generation is never rolled back again in the same tick, and a second
+#     failure leaves it there (operator decision, like pointer-rollback-failed).
+# The result is logged as `recovery=venv-rollback-ok|venv-rollback-failed|
+# venv-rollback-skipped reason=…`, added to the audit record as `venv_rollback`
+# and to the failure notice. The update still counts as NOT activated (exit 7,
+# pending record kept), as with pointer-rollback-ok: the new code then serves on
+# the previous dependency set, and the next changed tick builds/switches again.
+#   CCC_SELF_UPDATE_VENV_ROLLBACK (1; 0 = off, logged as skipped reason=disabled)
+#   CCC_SELF_UPDATE_VENV_ROLLBACK_TIMEOUT_SECONDS (120; the --rollback command)
+VENV_SWITCH_FILE="$STATE_DIR/self-update.venv-switch"
+VENV_ROLLBACK_TIMEOUT_SECONDS="${CCC_SELF_UPDATE_VENV_ROLLBACK_TIMEOUT_SECONDS:-120}"
+case "$VENV_ROLLBACK_TIMEOUT_SECONDS" in ''|*[!0-9]*|0) VENV_ROLLBACK_TIMEOUT_SECONDS=120 ;; esac
+VENV_SWITCHED=0; VENV_SWITCH_FROM=""; VENV_SWITCH_TO=""
+VENV_ROLLBACK_RESULT=""; VENV_ROLLBACK_REASON=""; VENV_ROLLBACK_NOW=""; VENV_ROLLBACK_FAILED_NAMES=""
+bridge_venv_state() { # link:<target> | dir | none
+  local v="$REPO/bridge/venv"
+  if [ -L "$v" ]; then printf 'link:%s' "$(readlink "$v" 2>/dev/null)"
+  elif [ -d "$v" ]; then printf 'dir'
+  else printf 'none'; fi
+}
+venv_label() { # <state> — short name for logs and notices
+  case "$1" in
+    link:*) local t="${1#link:}"; printf '%s' "${t##*/}" ;;
+    dir) printf 'in-place' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+venv_switch_forget() { rm -f "$VENV_SWITCH_FILE" 2>/dev/null || :; }
+venv_switch_note() { # <state before the prepare command>
+  local before="$1" after
+  after="$(bridge_venv_state)"
+  [ "$after" != "$before" ] && [ "${after#link:}" != "$after" ] || return 0
+  VENV_SWITCHED=1; VENV_SWITCH_FROM="$before"; VENV_SWITCH_TO="$after"
+  printf 'target=%s\nfrom=%s\nto=%s\n' "$NEW_SHA" "$before" "$after" > "$VENV_SWITCH_FILE" 2>/dev/null || :
+  log "prepare venv-switched from=$(venv_label "$before") to=$(venv_label "$after") (#3185)"
+}
+venv_switch_carry() { # resumed deferred restart (#2667): the deferring tick moved the venv
+  local t f to
+  [ "$VENV_SWITCHED" = 0 ] && [ "$RESUME_DEFERRED_RESTART" = 1 ] && [ -f "$VENV_SWITCH_FILE" ] || return 0
+  t="$(sed -n 's/^target=//p' "$VENV_SWITCH_FILE" 2>/dev/null | head -n 1)"
+  f="$(sed -n 's/^from=//p' "$VENV_SWITCH_FILE" 2>/dev/null | head -n 1)"
+  to="$(sed -n 's/^to=//p' "$VENV_SWITCH_FILE" 2>/dev/null | head -n 1)"
+  [ "$t" = "$NEW_SHA" ] && [ -n "$f" ] && [ -n "$to" ] && [ "$(bridge_venv_state)" = "$to" ] || return 0
+  VENV_SWITCHED=1; VENV_SWITCH_FROM="$f"; VENV_SWITCH_TO="$to"
+  log "venv-switch carried from the deferred tick from=$(venv_label "$f") to=$(venv_label "$to") (#3185)"
+}
+is_bridge_frontend() { case "${1%.service}" in ccc-telegram-bridge|ccc-matrix-bridge|ccc-hande-bridge) return 0 ;; esac; return 1; }
+# venv_rollback_repoint <skip-reason or empty> → 0 repointed (caller restarts
+# once more and calls venv_rollback_finish) · 1 not (skipped, failed, or this
+# activation did not move the venv — then nothing is recorded at all).
+venv_rollback_repoint() {
+  local skip="$1" tool="$REPO/scripts/bridge-venv-generation.sh" now after rc
+  [ "$VENV_SWITCHED" = 1 ] || return 1
+  if [ -z "$skip" ] && [ "${CCC_SELF_UPDATE_VENV_ROLLBACK:-1}" != 1 ]; then skip=disabled; fi
+  if [ -z "$skip" ] && [ ! -f "$tool" ]; then skip=no-tool; fi
+  now="$(bridge_venv_state)"
+  if [ -z "$skip" ] && [ "$now" != "$VENV_SWITCH_TO" ]; then skip=venv-moved; fi
+  VENV_ROLLBACK_NOW="$now"
+  if [ -n "$skip" ]; then
+    VENV_ROLLBACK_RESULT=venv-rollback-skipped; VENV_ROLLBACK_REASON="$skip"
+    log "recovery=venv-rollback-skipped reason=$skip venv=$(venv_label "$now") (#3185)"
+    return 1
+  fi
+  lock_lease "$VENV_ROLLBACK_TIMEOUT_SECONDS"
+  run_bounded_operator_cmd "$VENV_ROLLBACK_TIMEOUT_SECONDS" "$(printf 'bash %q --rollback --repo %q' "$tool" "$REPO")"; rc=$?
+  lock_lease
+  after="$(bridge_venv_state)"
+  VENV_ROLLBACK_NOW="$after"
+  # The previous target must be what the prepare left behind: the old link
+  # target, or (first switch) the in-place directory moved to venvs/legacy-*.
+  if [ "$rc" -ne 0 ] || [ "$after" = "$now" ] || [ "${after#link:}" = "$after" ] \
+     || { [ "${VENV_SWITCH_FROM#link:}" != "$VENV_SWITCH_FROM" ] && [ "$after" != "$VENV_SWITCH_FROM" ]; }; then
+    VENV_ROLLBACK_RESULT=venv-rollback-failed; VENV_ROLLBACK_REASON=repoint
+    log "recovery=venv-rollback-failed reason=repoint rc=$rc venv=$(venv_label "$after") expected=$(venv_label "$VENV_SWITCH_FROM"): operator decision (#3185)"
+    return 1
+  fi
+  log "venv rolled back $(venv_label "$now") -> $(venv_label "$after"): restarting once more (#3185)"
+  return 0
+}
+venv_rollback_finish() { # <0 = the restart after the rollback succeeded> [failed names]
+  if [ "$1" = 0 ]; then
+    VENV_ROLLBACK_RESULT=venv-rollback-ok; VENV_ROLLBACK_REASON=""
+    log "recovery=venv-rollback-ok restored=$(venv_label "$VENV_ROLLBACK_NOW") failed=$(venv_label "$VENV_SWITCH_TO") (#3185)"
+  else
+    VENV_ROLLBACK_RESULT=venv-rollback-failed; VENV_ROLLBACK_REASON=restart; VENV_ROLLBACK_FAILED_NAMES="${2:-}"
+    log "recovery=venv-rollback-failed reason=restart restored=$(venv_label "$VENV_ROLLBACK_NOW") failed=$(venv_label "$VENV_SWITCH_TO"): left on $(venv_label "$VENV_ROLLBACK_NOW"), operator decision (#3185)"
+  fi
+}
+venv_rollback_json() { # audit extra object ({} when nothing was decided)
+  [ -n "$VENV_ROLLBACK_RESULT" ] || { printf '{}'; return 0; }
+  jq -nc --arg r "$VENV_ROLLBACK_RESULT" --arg why "$VENV_ROLLBACK_REASON" \
+    --arg prev "$(venv_label "$VENV_SWITCH_FROM")" --arg new "$(venv_label "$VENV_SWITCH_TO")" \
+    --arg now "$(venv_label "$VENV_ROLLBACK_NOW")" \
+    '{venv_rollback: ({result: $r, previous: $prev, new: $new, venv: $now}
+       + (if $why == "" then {} else {reason: $why} end))}' 2>/dev/null || printf '{}'
+}
+venv_rollback_summary() { # Korean phrase for the failure notice (empty when nothing was decided)
+  local new now why
+  new="$(venv_label "$VENV_SWITCH_TO")"; now="$(venv_label "$VENV_ROLLBACK_NOW")"
+  case "$VENV_ROLLBACK_REASON" in
+    disabled) why="꺼짐(CCC_SELF_UPDATE_VENV_ROLLBACK=0)" ;;
+    no-tool) why="세대 스크립트 없음" ;;
+    venv-moved) why="prepare 뒤 venv가 다시 바뀜" ;;
+    frontend-serving) why="새 세대로 떠 있는 브리지가 있음" ;;
+    bridge-available) why="브리지가 아직 서빙 중" ;;
+    no-bridge-failed) why="실패한 유닛이 브리지가 아님" ;;
+    pointer-rollback) why="재시작 명령이 포인터 되돌리기를 이미 시도함" ;;
+    *) why="$VENV_ROLLBACK_REASON" ;;
+  esac
+  case "$VENV_ROLLBACK_RESULT" in
+    venv-rollback-ok) printf '브리지 venv를 이번에 바뀐 세대(%s)에서 직전 세대(%s)로 되돌려 다시 재시작해 복구됨 — 새 코드가 직전 의존성으로 서빙 중' "$new" "$now" ;;
+    venv-rollback-failed)
+      if [ "$VENV_ROLLBACK_REASON" = restart ]; then
+        printf '브리지 venv를 직전 세대(%s)로 되돌렸으나 다시 재시작해도 실패%s — 직전 세대에 둔 채 멈춤' "$now" "${VENV_ROLLBACK_FAILED_NAMES:+(${VENV_ROLLBACK_FAILED_NAMES})}"
+      else
+        printf '브리지 venv 되돌리기 실패 — venv는 %s' "$now"
+      fi ;;
+    venv-rollback-skipped) printf '브리지 venv 되돌림 건너뜀(%s) — venv는 %s 그대로' "$why" "$now" ;;
+  esac
+}
+
 # --- runtime preparation (#2207 ③) --------------------------------------------
 # Termux serves a prepared generation (~/.ccc-node/preparations/<gen>), so a
 # fast-forward of the checkout changes nothing until a generation for the new
@@ -2516,7 +2666,10 @@ a2a_handlers_tick changed
 # succeed before anything is restarted, or the restart would re-launch the OLD
 # generation and the tick would end `activation incomplete (serving-mismatch)`.
 PREPARE_JSON='[]'
+# #3185: only the tick that resumes a deferred restart may use a recorded switch.
+[ "$RESUME_DEFERRED_RESTART" = 1 ] || venv_switch_forget
 if { [ "$CHANGED" = "true" ] || [ "$FORCE" = "1" ]; } && pcmd="$(resolve_prepare_cmd)"; then
+  venv_before="$(bridge_venv_state)"
   prepare_started=$SECONDS
   for _w in "${PREPARE_BUDGET_WARNINGS[@]}"; do log "prepare budget warning: $_w (budget stays ${PREPARE_COMMAND_TIMEOUT_SECONDS}s)"; done
   log "prepare begin timeout=${PREPARE_COMMAND_TIMEOUT_SECONDS}s source=${PREPARE_BUDGET_SOURCE}${PREPARE_BUDGET_NOTE:+ $PREPARE_BUDGET_NOTE} target=$NEW_SHA"
@@ -2541,7 +2694,9 @@ if { [ "$CHANGED" = "true" ] || [ "$FORCE" = "1" ]; } && pcmd="$(resolve_prepare
     exit 15
   fi
   PREPARE_JSON='[{"name":"prepare","ok":true,"scope":"external"}]'
+  venv_switch_note "$venv_before"
 fi
+venv_switch_carry
 
 # --- failed-restart reason (#2570) ---------------------------------------------
 # A restart-failure notice that only says "1 service failed" left the owner
@@ -2755,67 +2910,97 @@ SERVICES_JSON="$PREPARE_JSON"
 FAILED_NAMES=""
 FAILED=0
 RESTARTED=0
+FAILED_ENTRIES=()      # "<scope>:<unit>" of each failed unit (#3185 restarts them again)
+OK_FRONTENDS=""; FAILED_FRONTENDS=""
+restart_service_entry() { # <allowlist line> — restart one unit and record the result
+  local svc="$1" scope=system ok attempt restart_since i unstable reason
+  local -a systemctl_scope_args=()
+  svc="${svc%%#*}"; svc="$(printf '%s' "$svc" | tr -d '[:space:]')"
+  [ -n "$svc" ] || return 0
+  case "$svc" in
+    user:*) scope=user; svc="${svc#user:}" ;;
+    system:*) svc="${svc#system:}" ;;
+  esac
+  if [ -z "$svc" ] || ! printf '%s' "$svc" | grep -Eq '^[A-Za-z0-9@._:-]+$'; then
+    log "service skipped reason=invalid-name name=$svc"
+    return 0
+  fi
+  [ "$scope" = user ] && systemctl_scope_args+=(--user)
+  ok=false
+  attempt=0
+  restart_since="$(date +%s)"
+  while [ "$attempt" -lt 2 ]; do
+    attempt=$((attempt + 1))
+    if "$SYSTEMCTL" "${systemctl_scope_args[@]}" restart "$svc" >>"$LOG" 2>&1; then
+      ok=true
+      i=0
+      until "$SYSTEMCTL" "${systemctl_scope_args[@]}" is-active --quiet "$svc" 2>/dev/null; do
+        i=$((i + 1)); [ "$i" -ge 10 ] && { ok=false; break; }
+        sleep 1
+      done
+    fi
+    [ "$ok" = "true" ] && break
+    [ "$attempt" -lt 2 ] && log "service retry name=$svc attempt=$attempt scope=$scope"
+  done
+  # Active once is not active for good (#2742). A unit that falls over inside
+  # the window is not restarted again: a second restart of a crash-looping
+  # unit only repeats the outage.
+  unstable=""
+  if [ "$ok" = "true" ] && ! service_restart_stable "$svc" "$scope"; then
+    ok=false
+    unstable="$RESTART_UNSTABLE_REASON"
+    log "service unstable name=$svc scope=$scope window=${RESTART_STABLE_SECONDS}s detail=$unstable"
+  fi
+  if [ "$ok" = "true" ]; then
+    RESTARTED=$((RESTARTED + 1))
+    is_bridge_frontend "$svc" && OK_FRONTENDS="${OK_FRONTENDS:+$OK_FRONTENDS }$svc"
+    SERVICES_JSON="$(printf '%s' "$SERVICES_JSON" | jq -c --arg n "$svc" --arg s "$scope" --argjson ok "$ok" '. + [{name:$n, ok:$ok, scope:$s}]')"
+    log "service name=$svc ok=$ok scope=$scope"
+  else
+    FAILED=$((FAILED + 1))
+    FAILED_ENTRIES+=("$scope:$svc")
+    is_bridge_frontend "$svc" && FAILED_FRONTENDS="${FAILED_FRONTENDS:+$FAILED_FRONTENDS }$svc"
+    reason="$(service_failure_reason "$svc" "$scope" "$restart_since")"
+    if [ -n "$unstable" ]; then
+      # The unit may be up again at this instant, so the Result/ExecMainStatus
+      # fallback can read "success" — that is not the cause; keep the journal
+      # line when there is one.
+      case "$reason" in result=success*) reason="" ;; esac
+      reason="${unstable}${reason:+; $reason}"
+    fi
+    SERVICES_JSON="$(printf '%s' "$SERVICES_JSON" | jq -c --arg n "$svc" --arg s "$scope" --argjson ok "$ok" --arg r "$reason" --arg u "$unstable" '. + [{name:$n, ok:$ok, scope:$s} + (if $r == "" then {} else {reason:$r} end) + (if $u == "" then {} else {unstable:true} end)]')"
+    log "service name=$svc ok=$ok scope=$scope reason=${reason:-unknown}"
+    FAILED_NAMES="${FAILED_NAMES:+$FAILED_NAMES, }${svc} (${reason:-사유 미확인})"
+  fi
+}
 if [ -f "$SERVICES_FILE" ]; then
   while IFS= read -r svc; do
-    svc="${svc%%#*}"; svc="$(printf '%s' "$svc" | tr -d '[:space:]')"
-    [ -n "$svc" ] || continue
-    scope=system
-    case "$svc" in
-      user:*) scope=user; svc="${svc#user:}" ;;
-      system:*) svc="${svc#system:}" ;;
-    esac
-    if [ -z "$svc" ] || ! printf '%s' "$svc" | grep -Eq '^[A-Za-z0-9@._:-]+$'; then
-      log "service skipped reason=invalid-name name=$svc"
-      continue
-    fi
-    ok=false
-    attempt=0
-    restart_since="$(date +%s)"
-    while [ "$attempt" -lt 2 ]; do
-      attempt=$((attempt + 1))
-      systemctl_scope_args=()
-      [ "$scope" = user ] && systemctl_scope_args+=(--user)
-      if "$SYSTEMCTL" "${systemctl_scope_args[@]}" restart "$svc" >>"$LOG" 2>&1; then
-        ok=true
-        i=0
-        until "$SYSTEMCTL" "${systemctl_scope_args[@]}" is-active --quiet "$svc" 2>/dev/null; do
-          i=$((i + 1)); [ "$i" -ge 10 ] && { ok=false; break; }
-          sleep 1
-        done
-      fi
-      [ "$ok" = "true" ] && break
-      [ "$attempt" -lt 2 ] && log "service retry name=$svc attempt=$attempt scope=$scope"
-    done
-    # Active once is not active for good (#2742). A unit that falls over inside
-    # the window is not restarted again: a second restart of a crash-looping
-    # unit only repeats the outage.
-    unstable=""
-    if [ "$ok" = "true" ] && ! service_restart_stable "$svc" "$scope"; then
-      ok=false
-      unstable="$RESTART_UNSTABLE_REASON"
-      log "service unstable name=$svc scope=$scope window=${RESTART_STABLE_SECONDS}s detail=$unstable"
-    fi
-    if [ "$ok" = "true" ]; then
-      RESTARTED=$((RESTARTED + 1))
-      SERVICES_JSON="$(printf '%s' "$SERVICES_JSON" | jq -c --arg n "$svc" --arg s "$scope" --argjson ok "$ok" '. + [{name:$n, ok:$ok, scope:$s}]')"
-      log "service name=$svc ok=$ok scope=$scope"
-    else
-      FAILED=$((FAILED + 1))
-      reason="$(service_failure_reason "$svc" "$scope" "$restart_since")"
-      if [ -n "$unstable" ]; then
-        # The unit may be up again at this instant, so the Result/ExecMainStatus
-        # fallback can read "success" — that is not the cause; keep the journal
-        # line when there is one.
-        case "$reason" in result=success*) reason="" ;; esac
-        reason="${unstable}${reason:+; $reason}"
-      fi
-      SERVICES_JSON="$(printf '%s' "$SERVICES_JSON" | jq -c --arg n "$svc" --arg s "$scope" --argjson ok "$ok" --arg r "$reason" --arg u "$unstable" '. + [{name:$n, ok:$ok, scope:$s} + (if $r == "" then {} else {reason:$r} end) + (if $u == "" then {} else {unstable:true} end)]')"
-      log "service name=$svc ok=$ok scope=$scope reason=${reason:-unknown}"
-      FAILED_NAMES="${FAILED_NAMES:+$FAILED_NAMES, }${svc} (${reason:-사유 미확인})"
-    fi
+    restart_service_entry "$svc"
   done < "$SERVICES_FILE"
 else
   log "restart skipped reason=no-services-file path=$SERVICES_FILE"
+fi
+
+# #3185: this activation moved bridge/venv and a unit did not come back. With no
+# bridge frontend serving, point the venv back once and restart the failed units
+# once more. The first pass decides the outcome (still a failed activation); the
+# retried units' audit entries are replaced by their second-pass result.
+if [ "$FAILED" -gt 0 ] && [ "$VENV_SWITCHED" = 1 ]; then
+  venv_skip=""
+  if [ -z "$FAILED_FRONTENDS" ]; then venv_skip=no-bridge-failed
+  elif [ -n "$OK_FRONTENDS" ]; then venv_skip=frontend-serving
+  fi
+  if venv_rollback_repoint "$venv_skip"; then
+    first_json="$SERVICES_JSON"; first_failed=$FAILED; first_names="$FAILED_NAMES"; first_restarted=$RESTARTED
+    retry_entries=("${FAILED_ENTRIES[@]}")
+    SERVICES_JSON='[]'; FAILED=0; FAILED_NAMES=""; FAILED_ENTRIES=()
+    for entry in "${retry_entries[@]}"; do restart_service_entry "$entry"; done
+    venv_rollback_finish "$FAILED" "$(printf '%s' "$FAILED_NAMES" | sed 's/ ([^)]*)//g')"
+    SERVICES_JSON="$(jq -nc --argjson a "$first_json" --argjson b "$SERVICES_JSON" \
+      '($b | map(.name)) as $r | ($a | map(select(.ok or ((.name as $n | $r | index($n)) == null)))) + ($b | map(. + {venv_rollback: true}))' 2>/dev/null)" \
+      || SERVICES_JSON="$first_json"
+    FAILED=$first_failed; FAILED_NAMES="$first_names"; RESTARTED=$first_restarted
+  fi
 fi
 
 SHORT_NEW="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null)"
@@ -2824,12 +3009,15 @@ if [ "$FAILED" -gt 0 ]; then
   # Rolling the fleet back automatically is an operator policy decision, not
   # this script's to make, so keep the recovery snapshot and name it — the
   # previous code deleted it before the restarts ran, leaving nothing to
-  # recover from.
+  # recover from. The one automatic step is the bridge venv generation this
+  # activation switched (#3185, above); the code stays on NEW_SHA either way.
   KEEP_INSTALL_SNAPSHOT=1
+  venv_switch_forget
   write_pending_activation "restart-failed" "$SERVICES_JSON" "$INSTALL_SNAPSHOT_DIR" || exit 14
-  audit "restart-failures" "$OLD_SHA" "$NEW_SHA" "$CHANGED" "$SETUP_OK" "$SERVICES_JSON"
+  audit "restart-failures" "$OLD_SHA" "$NEW_SHA" "$CHANGED" "$SETUP_OK" "$SERVICES_JSON" "$(venv_rollback_json)"
   log "recovery snapshot=$INSTALL_SNAPSHOT_DIR oldSha=$OLD_SHA reason=restart-failure"
-  notify_activation_incomplete "$NEW_SHA" "self-update ${SHORT_NEW}: 서비스 ${FAILED}개 재시작 실패 — ${FAILED_NAMES} (${RESTARTED}개 성공, 재시도 후). 롤백 자료 보존: ${INSTALL_SNAPSHOT_DIR}. ~/.claude/state/self-update.log 확인 필요." "fail-$NEW_SHA"
+  VENV_SUMMARY="$(venv_rollback_summary)"
+  notify_activation_incomplete "$NEW_SHA" "self-update ${SHORT_NEW}: 서비스 ${FAILED}개 재시작 실패 — ${FAILED_NAMES} (${RESTARTED}개 성공, 재시도 후).${VENV_SUMMARY:+ ${VENV_SUMMARY}.} 롤백 자료 보존: ${INSTALL_SNAPSHOT_DIR}. ~/.claude/state/self-update.log 확인 필요." "fail-$NEW_SHA"
   say "self-update: updated to $SHORT_NEW but $FAILED service(s) failed to restart; recovery snapshot retained at $INSTALL_SNAPSHOT_DIR" >&2
   exit 7
 fi
@@ -2880,10 +3068,36 @@ if { [ "$CHANGED" = "true" ] || [ "$FORCE" = "1" ]; } && [ "$RESTARTED" -eq 0 ];
     else
       KEEP_INSTALL_SNAPSHOT=1
       SERVICES_JSON="$(printf '%s' "$SERVICES_JSON" | jq -c '. + [{"name":"external-restart","ok":false,"scope":"external"}]')"
+      # #3185: the restart command's own recovery (#2935 B pointer rollback)
+      # ran first; leave the venv alone when it moved the pointer or a bridge
+      # still answers, otherwise point the venv back and run the command once more.
+      if [ "$VENV_SWITCHED" = 1 ]; then
+        first_failure_json="$RESTART_FAILURE_JSON"
+        venv_skip=""
+        case "$(printf '%s' "$RESTART_FAILURE_JSON" | jq -r '.restart_outcome.recovery // ""' 2>/dev/null)" in
+          pointer-rollback-ok|pointer-rollback-failed) venv_skip=pointer-rollback ;;
+        esac
+        if [ -z "$venv_skip" ] && [ "$(printf '%s' "$RESTART_FAILURE_JSON" | jq -r '.restart_outcome.serving // ""' 2>/dev/null)" = available ]; then
+          venv_skip=bridge-available
+        fi
+        if venv_rollback_repoint "$venv_skip"; then
+          run_external_restart; retry_rc=$?
+          venv_rollback_finish "$retry_rc" "external-restart rc=$retry_rc"
+          SERVICES_JSON="$(printf '%s' "$SERVICES_JSON" | jq -c --argjson ok "$([ "$retry_rc" = 0 ] && echo true || echo false)" '. + [{"name":"external-restart","ok":$ok,"scope":"external","venv_rollback":true}]')"
+        fi
+        RESTART_FAILURE_JSON="$first_failure_json"
+      fi
+      venv_switch_forget
       write_pending_activation "external-restart-failed" "$SERVICES_JSON" "$INSTALL_SNAPSHOT_DIR" || exit 14
-      audit "restart-failures" "$OLD_SHA" "$NEW_SHA" "$CHANGED" "$SETUP_OK" "$SERVICES_JSON" "$RESTART_FAILURE_JSON"
+      failure_extra="$RESTART_FAILURE_JSON"
+      [ -n "$failure_extra" ] || failure_extra='{}'
+      failure_extra="$(jq -nc --argjson a "$failure_extra" --argjson b "$(venv_rollback_json)" '$a + $b' 2>/dev/null)" \
+        || failure_extra="$RESTART_FAILURE_JSON"
+      audit "restart-failures" "$OLD_SHA" "$NEW_SHA" "$CHANGED" "$SETUP_OK" "$SERVICES_JSON" "$failure_extra"
       log "recovery snapshot=$INSTALL_SNAPSHOT_DIR oldSha=$OLD_SHA reason=external-restart-failure"
       FAILURE_SUMMARY="$(restart_failure_summary)"
+      VENV_SUMMARY="$(venv_rollback_summary)"
+      FAILURE_SUMMARY="${FAILURE_SUMMARY}${FAILURE_SUMMARY:+${VENV_SUMMARY:+; }}${VENV_SUMMARY}"
       notify_activation_incomplete "$NEW_SHA" "self-update ${SHORT_NEW}: 코드 갱신 후 외부 재시작 명령이 실패했습니다${FAILURE_SUMMARY:+ (${FAILURE_SUMMARY})} — 브리지가 남아있는지 즉시 확인 필요. 롤백 자료 보존: ${INSTALL_SNAPSHOT_DIR}. ~/.claude/state/self-update.log" "fail-$NEW_SHA"
       say "self-update: updated to $SHORT_NEW but the external restart command failed; recovery snapshot retained at $INSTALL_SNAPSHOT_DIR" >&2
       exit 7
@@ -2904,6 +3118,7 @@ fi
 # failed clear is fail-closed — the next unchanged tick would otherwise
 # re-report an activation that actually completed.
 clear_recovery_failed
+venv_switch_forget
 if ! clear_pending_activation; then
   KEEP_INSTALL_SNAPSHOT=1
   audit "activation-clear-failed" "$OLD_SHA" "$NEW_SHA" "$CHANGED" "$SETUP_OK" "$SERVICES_JSON"
