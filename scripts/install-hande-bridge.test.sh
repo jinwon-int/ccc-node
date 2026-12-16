@@ -162,5 +162,31 @@ out3="$(run_install --node nodeb --room agent --no-start 2>&1)"; rc=$?
 ok "--no-start reloads but does not enable" '[ "$rc" = 0 ] && grep -q daemon-reload "$CALLS" && ! grep -q "enable --now" "$CALLS"'
 ok "--room overrides the room name" 'python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d[\"rooms\"]==[\"agent\"] and d[\"account\"]==\"@nodeb:hande\"" "$CFG"'
 
+# ---- #3185 c: self-update prepare-cmd only when the node has none ---------------------
+PC="$CLAUDE/self-update.prepare-cmd"
+ok "no generation script in the checkout: prepare-cmd skipped, nothing written" \
+  '[ ! -e "$PC" ] && grep -q "prepare-cmd: skipped (.*bridge-venv-generation.sh missing" <<<"$out3"'
+mkdir -p "$CCCNODE/scripts"; : > "$CCCNODE/scripts/bridge-venv-generation.sh"
+out4="$(run_install --node nodea --no-start --dry-run 2>&1)"; rc=$?
+ok "dry-run only says it would write the prepare-cmd" '[ "$rc" = 0 ] && grep -qF "would write $PC (0600)" <<<"$out4" && [ ! -e "$PC" ]'
+out4="$(run_install --node nodea --no-start --no-prepare-cmd 2>&1)"; rc=$?
+ok "--no-prepare-cmd skips the step" '[ "$rc" = 0 ] && grep -q "prepare-cmd: skipped (--no-prepare-cmd)" <<<"$out4" && [ ! -e "$PC" ]'
+out4="$(TERMUX_VERSION=0.118 run_install --node nodea --no-start 2>&1)"; rc=$?
+ok "Termux is left to prepared generations" '[ "$rc" = 0 ] && grep -q "prepare-cmd: skipped (Termux" <<<"$out4" && [ ! -e "$PC" ]'
+out4="$(run_install --node nodea 2>&1)"; rc=$?
+ok "missing prepare-cmd is written 0600 with the checkout's generation script" \
+  '[ "$rc" = 0 ] && [ "$(stat -c %a "$PC")" = 600 ] && [ "$(grep -v "^#" "$PC")" = "exec bash $CCCNODE/scripts/bridge-venv-generation.sh" ] && grep -qF "wrote $PC (0600)" <<<"$out4"'
+ok "rollback line names the prepare-cmd this run wrote" 'grep -qF "remove $PC (written by this run)" <<<"$out4"'
+printf '# operator line\nexec bash /somewhere/else.sh\n' > "$PC"; chmod 600 "$PC"
+pc_before="$(sha256sum "$PC")"
+out4="$(run_install --node nodea --no-start 2>&1)"; rc=$?
+ok "an existing prepare-cmd is the operator's: left byte-identical" \
+  '[ "$rc" = 0 ] && [ "$(sha256sum "$PC")" = "$pc_before" ] && grep -qF "ok  $PC already exists — left unchanged" <<<"$out4" && ! grep -qF "written by this run" <<<"$out4"'
+rm -f "$PC"
+sed -i 's|^ExecStart=.*|ExecStart=/usr/bin/python3 -m telegram_bot --path /root|' "$ROOT/etc/systemd/system/ccc-matrix-bridge.service"
+out4="$(run_install --node nodea --no-start 2>&1)"; rc=$?
+ok "a unit that does not run <checkout>/bridge/venv gets no prepare-cmd" \
+  '[ "$rc" = 0 ] && grep -q "prepare-cmd: skipped (ccc-matrix-bridge.service does not start" <<<"$out4" && [ ! -e "$PC" ]'
+
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

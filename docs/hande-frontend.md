@@ -442,6 +442,15 @@ its own approval where marked):
    `/etc/tmpfiles.d/ccc-hande.conf`, `/etc/ccc-hande/config.json`, registers `hande` in
    `~/.claude/frontends` and the unit in `~/.claude/self-update.services`, enables it.
    Requires the hande code on the node (self-update first) and the bot's group (step 2).
+   When the node has **no** `~/.claude/self-update.prepare-cmd` yet, it also writes one
+   (0600, a dated comment plus `exec bash <checkout>/scripts/bridge-venv-generation.sh`):
+   the unit starts `<checkout>/bridge/venv/bin/python` directly and never syncs the venv,
+   so a changed `bridge/requirements.lock.txt` reaches it only through that self-update
+   prepare step (#3069, docs/self-update.md "Bridge dependencies on systemd nodes"). An
+   existing file is the operator's and stays byte-identical; `--no-prepare-cmd` skips the
+   step, and it is skipped when the checkout has no generation script or the unit does
+   not run `<checkout>/bridge/venv`. The first changed self-update tick after that moves
+   the in-place venv to `bridge/venvs/legacy-<date>` and serves a generation (#3185).
    The checkout is read off the cloned unit (`WorkingDirectory=<checkout>/bridge`, else the
    `ExecStart` interpreter path), so `/root/ccc-node` nodes need no override (#2526).
    Nodes whose Matrix frontend is a *user* unit are set up by hand per #2380's plan v2

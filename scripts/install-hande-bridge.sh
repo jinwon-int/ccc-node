@@ -17,13 +17,18 @@
 #      EXCEPT push / fleet-alert relay / webhook nudge, plus a last drop-in pinning
 #      CCC_PUSH_ENABLED=false. So the hande bridge gets exactly the provider,
 #      model, effort, execution profile and allowlist the Matrix bridge has.
-#   4. ~/.claude/frontends += hande; ~/.claude/self-update.services += unit
+#   4. ~/.claude/frontends += hande; ~/.claude/self-update.services += unit;
+#      ~/.claude/self-update.prepare-cmd = `exec bash <checkout>/scripts/
+#      bridge-venv-generation.sh` ONLY when that file does not exist yet (#3185 c):
+#      the unit runs <checkout>/bridge/venv directly, so a lock change reaches it
+#      only through that self-update prepare step (#3069). An existing file is the
+#      operator's and stays as it is; --no-prepare-cmd skips the step.
 #   5. daemon-reload, enable --now, then a short readiness report
 #
 # Usage: install-hande-bridge.sh --node <name> [--room <room>] [--owner-actor owner]
 #          [--family-user @actor:hande]... [--clone-from ccc-matrix-bridge.service]
 #          [--bot-group native-relay-bot] [--approval-timeout 600] [--tool-timeout 90]
-#          [--no-start] [--dry-run]
+#          [--no-start] [--no-prepare-cmd] [--dry-run]
 # The checkout is read off the cloned unit (WorkingDirectory=<checkout>/bridge, else
 # the ExecStart interpreter path), so /root/ccc-node nodes work unaided (#2526).
 # Termux (runit, no root) nodes use install-hande-bridge-termux.sh instead.
@@ -33,10 +38,10 @@
 set -euo pipefail
 
 NODE="" ROOM="" OWNER_ACTOR="owner" CLONE="ccc-matrix-bridge.service" BOT_GROUP="native-relay-bot"
-APPROVAL_TIMEOUT=600 TOOL_TIMEOUT=90 NO_START=0 DRY_RUN=0
+APPROVAL_TIMEOUT=600 TOOL_TIMEOUT=90 NO_START=0 DRY_RUN=0 NO_PREPARE_CMD=0
 FAMILY_USERS=()
 
-usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 die() { echo "install-hande-bridge: $*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
@@ -50,6 +55,7 @@ while [ $# -gt 0 ]; do
     --approval-timeout) APPROVAL_TIMEOUT="${2:-}"; shift 2 ;;
     --tool-timeout) TOOL_TIMEOUT="${2:-}"; shift 2 ;;
     --no-start) NO_START=1; shift ;;
+    --no-prepare-cmd) NO_PREPARE_CMD=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1" ;;
@@ -216,6 +222,35 @@ say "drop-ins: copied=$copied skipped=$skipped (+ hande pin)"
 append_once "$CLAUDE_DIR/frontends" "hande" "# $(date +%F) hande frontend (ccc-node #2380, install-hande-bridge.sh)"
 append_once "$CLAUDE_DIR/self-update.services" "$UNIT_NAME" "# $(date +%F) hande frontend unit (ccc-node #2380, install-hande-bridge.sh)"
 
+# Bridge venv generations (#3069, #3185 c): this unit (like the Matrix unit it
+# clones) starts <checkout>/bridge/venv/bin/python directly and never syncs the
+# venv, so a changed lock reaches it only through the self-update prepare step.
+# Write that one line when the node has none; never replace an existing file.
+PREPARE_CMD_FILE="$CLAUDE_DIR/self-update.prepare-cmd"
+GEN_SCRIPT="$CCC_NODE/scripts/bridge-venv-generation.sh"
+PREPARE_CMD_WRITTEN=0
+if [ "$NO_PREPARE_CMD" = 1 ]; then
+  say "prepare-cmd: skipped (--no-prepare-cmd)"
+elif [ -n "${TERMUX_VERSION:-}" ] || [[ "${PREFIX:-}" == *"/com.termux/"* ]]; then
+  say "prepare-cmd: skipped (Termux runs prepared generations)"
+elif [ -e "$PREPARE_CMD_FILE" ] || [ -L "$PREPARE_CMD_FILE" ]; then
+  say "ok  $PREPARE_CMD_FILE already exists — left unchanged"
+elif [ ! -f "$GEN_SCRIPT" ]; then
+  say "prepare-cmd: skipped ($GEN_SCRIPT missing — run self-update first)"
+elif ! grep -Eq '^ExecStart=[^ ]*/bridge/venv/bin/python' "$CLONE_PATH"; then
+  say "prepare-cmd: skipped ($CLONE does not start <checkout>/bridge/venv/bin/python)"
+else
+  {
+    printf '# %s bridge venv generations (ccc-node #3069, #3185; install-hande-bridge.sh):\n' "$(date +%F)"
+    printf '# self-update builds the venv for a changed lock next to the serving one before restarting.\n'
+    printf 'exec bash %q\n' "$GEN_SCRIPT"
+  } | write_file "$PREPARE_CMD_FILE" 0600
+  if [ "$DRY_RUN" = 0 ]; then
+    chown --reference="$CLAUDE_DIR" "$PREPARE_CMD_FILE" 2>/dev/null || true
+    PREPARE_CMD_WRITTEN=1
+  fi
+fi
+
 # ---- 5. start + report ---------------------------------------------------------------
 if [ "$DRY_RUN" = 1 ]; then say "dry-run: not reloading/starting"; exit 0; fi
 "$SYSTEMCTL" daemon-reload
@@ -239,4 +274,4 @@ else
   say "health: $hande_data/health.json not written yet"
 fi
 say "next: step 5 (separate approval) — point the bot at $SOCKET_REAL via native-relay-bot.service.d/30-agent.conf and restart it"
-say "rollback: $SYSTEMCTL disable --now $UNIT_NAME; remove $UNIT_NAME(.d), $TMPFILES_CONF, $CONF_DIR; drop the two appended list lines (backups *.bak-hande-*)"
+say "rollback: $SYSTEMCTL disable --now $UNIT_NAME; remove $UNIT_NAME(.d), $TMPFILES_CONF, $CONF_DIR; drop the two appended list lines (backups *.bak-hande-*)$([ "$PREPARE_CMD_WRITTEN" = 1 ] && printf '; remove %s (written by this run)' "$PREPARE_CMD_FILE")"

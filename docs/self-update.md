@@ -411,6 +411,38 @@ The doctor's `bridge deps lock` row compares the serving venv's `*.dist-info`
 names with the lock (read-only) and warns when they differ, so a node that has
 no `prepare-cmd` yet is visible.
 
+### `start.sh` and a generation venv (#3185)
+
+On a node where a bridge started by `bridge/start.sh` shares `bridge/venv`
+with a systemd bridge unit, `start.sh` would otherwise sync dependencies **in
+place** through the symlink — into the generation the other bridge is serving.
+Once `bridge/venv` is a symlink, `start.sh` no longer installs anything:
+
+- it runs `bridge-venv-generation.sh --status` and prints
+  `✓ bridge venv generation <key> matches the lock` when the serving generation
+  is the one the checkout's lock wants (the normal case: prepare ran before the
+  restart);
+- otherwise it warns that the generation does not match (naming the wanted
+  key) and how to apply the lock — `bash scripts/bridge-venv-generation.sh`,
+  then restart every bridge that uses the venv; self-update does both on its
+  next changed tick — and starts on the current generation. That is the case of
+  a bridge restarted by hand on a checkout whose lock changed without a
+  prepare;
+- a symlink whose target is gone stops start-up with the repair commands
+  instead of creating a fresh venv through it.
+
+Why not install in place, or build a generation from `start.sh`: an in-place
+install modifies a generation another bridge is running (a failed or
+interrupted install breaks that bridge too) and leaves a directory whose
+contents no longer match its key, which the automatic venv rollback (#3185) relies
+on; building and switching from `start.sh` would move the shared venv under
+the systemd bridge without restarting it, and add a minutes-long build to a
+manual start. The switch belongs to the self-update prepare step, which every
+restart follows. A real `bridge/venv` directory keeps the in-place sync.
+
+New systemd nodes get the prepare-cmd from `scripts/install-hande-bridge.sh`
+when they have none (see `docs/hande-frontend.md`, deployment step 4).
+
 ## Idle gate (don't restart mid-task)
 
 `systemctl restart` SIGTERMs the whole service cgroup. For the telegram bridge

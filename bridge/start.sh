@@ -22,6 +22,14 @@ RED='\033[0;31m'
 NC='\033[0m'
 
 ensure_venv() {
+    if [ -L "$VENV_DIR" ] && [ ! -d "$VENV_DIR" ]; then
+        # A generation symlink whose target is gone (#3185): never create a
+        # fresh venv through it — repair it with the generation script.
+        echo "❌ $VENV_DIR points at a missing venv generation ($(readlink "$VENV_DIR"))."
+        echo "   Repair: bash $REPO_ROOT/scripts/bridge-venv-generation.sh --rollback (previous generation)"
+        echo "   or bash $REPO_ROOT/scripts/bridge-venv-generation.sh (build for the current lock)."
+        exit 1
+    fi
     if [ ! -d "$VENV_DIR" ]; then
         echo "📦 Virtual environment not found, creating..."
         if ! python3 -m venv "$VENV_DIR"; then
@@ -31,7 +39,38 @@ ensure_venv() {
     fi
 }
 
+# bridge/venv as a symlink is a generation managed by
+# scripts/bridge-venv-generation.sh (#3069): on a node where a systemd bridge
+# unit runs the same venv, self-update builds the generation for a changed lock
+# next to the serving one and switches before it restarts every bridge. An
+# in-place sync here would install into the generation another bridge is
+# serving — a failed or interrupted install breaks that bridge too, and the
+# directory would no longer hold what its key says, which the automatic venv
+# rollback (#3185) relies on. So start.sh never installs into a generation; it
+# only reports whether the generation matches this checkout's lock.
+report_venv_generation() {
+    local gen="$REPO_ROOT/scripts/bridge-venv-generation.sh" status wanted serving_line serving
+    status=""
+    [ -f "$gen" ] && status="$(bash "$gen" --repo "$REPO_ROOT" --status 2>/dev/null)"
+    wanted="$(printf '%s\n' "$status" | sed -n 's/^bridge-venv-generation: wanted //p' | head -n 1)"
+    serving_line="$(printf '%s\n' "$status" | sed -n 's/^bridge-venv-generation: serving //p' | head -n 1)"
+    serving="${serving_line%% *}"
+    if [ -n "$wanted" ] && [ "$serving" = "$wanted" ] && [ "$serving_line" = "$serving (ready)" ]; then
+        echo -e "\033[90m✓ bridge venv generation $wanted matches the lock (managed by scripts/bridge-venv-generation.sh)\033[0m"
+        return 0
+    fi
+    echo "⚠️  bridge/venv is a managed generation (${serving:-$(basename "$(readlink "$VENV_DIR")")}) that does not match this checkout's lock${wanted:+ (wants $wanted)}."
+    echo "   start.sh does not install into a generation another bridge may be serving (#3185)."
+    echo "   Apply the lock: bash $REPO_ROOT/scripts/bridge-venv-generation.sh, then restart every bridge"
+    echo "   that uses this venv (self-update does both on its next changed tick). Starting on the current one."
+    return 0
+}
+
 sync_dependencies() {
+    if [ -L "$VENV_DIR" ]; then
+        report_venv_generation
+        return 0
+    fi
     "$VENV_DIR/bin/python" "$SCRIPT_DIR/dependency_bootstrap.py" \
         --bridge-dir "$SCRIPT_DIR" \
         --venv-dir "$VENV_DIR" \
