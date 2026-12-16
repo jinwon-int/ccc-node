@@ -246,6 +246,29 @@ exposure as before. The cap, the reason and the tmpfs directory shrink that
 exposure in time; they do not remove it. Work that keeps needing a window is a
 candidate for its own fixed wrapper.
 
+### Self-update systemctl front: `ccc-selfupdate-systemctl` (#3070)
+
+`scripts/ccc-self-update.sh` calls its service manager as one executable
+(`CCC_SELF_UPDATE_SYSTEMCTL`), so a node whose agent account has only the
+wrapper lines above cannot point it at `sudo systemctl`. Before #3070 a
+node-local wrapper did exactly that for non-`--user` calls; after the B2 sudo
+cut that branch simply fails. `scripts/ccc-selfupdate-systemctl.sh` replaces it:
+
+| Call | Goes to |
+|---|---|
+| `--user …` | `systemctl --user …`, no privilege (fills `XDG_RUNTIME_DIR`, which cron does not set) |
+| `show` · `is-active` · `is-failed` · `is-enabled` · `status` · `cat` · `list-units` · `list-timers` | `systemctl …`, read-only, no privilege |
+| `restart` · `start` · `stop` + exactly one unit | `sudo -n /usr/local/libexec/ccc-service-control <verb> <unit>` (a bare name gets `.service`) |
+| anything else (`daemon-reload`, `enable`, `mask`, a second unit, a non-`.service` unit, metacharacters) | refused with exit 2 and a message pointing to the approval window — never `sudo systemctl` |
+
+It grants nothing by itself: it runs as the calling account, and the only
+privileged path is `ccc-service-control`, which rechecks its own allowlist per
+unit and verb. Install it like the other wrappers — copy to
+`/usr/local/sbin/ccc-selfupdate-systemctl`, `root:root 0755`, and set
+`CCC_SELF_UPDATE_SYSTEMCTL` to that path in the self-update job. Units the
+self-update allowlist restarts as `system:` must also be listed for `restart`
+in `/etc/ccc-node/service-control.allow`.
+
 ### Token lock lifetime
 
 The token PID file under `~/.telegram-bot-locks/` also carries the kernel
