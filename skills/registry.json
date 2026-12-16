@@ -131,7 +131,7 @@
       "name": "bridge-safe-detached-run",
       "source": "skills/bridge-safe-detached-run",
       "status": "active",
-      "tree_sha256": "cae876752b36ab5396752153996aa3d9325acaecd4ad037c0fed49f897f0a108"
+      "tree_sha256": "a9cc3a291315b97ad4c721fa134620bb28a38e3c82f0033a501dc10b1ed6d4ff"
     },
     {
       "audience": "claude",
@@ -395,7 +395,7 @@
       "name": "scheduled-verification-with-session-fallback",
       "source": "skills/scheduled-verification-with-session-fallback",
       "status": "active",
-      "tree_sha256": "129094085590bf001a4b53f65faf92cd29b800e04c48f75ab47e3d4b34ef4595"
+      "tree_sha256": "f02e2b3d770b34f85ebb5cf370e577601963aa26a9fa764ff4848c27c6ac2e3c"
     },
     {
       "audience": "shared",

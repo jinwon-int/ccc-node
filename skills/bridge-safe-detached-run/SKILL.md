@@ -276,6 +276,15 @@ issue too, so the fleet work board lists it under "waiting for a date" (#2914):
 --issue <n> --waiting date --due <YYYY-MM-DDTHH:MM> --node <this node> --next
 "<what the check confirms, in Korean>"`.
 
+**Default: a check that settles an issue is scheduled with `--issue
+<owner/repo>#<n>` (#3186)** — the board reads issue comments, not notices, so a
+check that only notified shows as 「결과 없음」 even when it passed. When the job
+ends, `notify` posts a fixed-form verdict on that issue (EXIT, scheduled/actual
+time, the `--result-file` line; on a public repo only EXIT and the times) and
+the notice says whether it landed. A `register`ed job has no wrapper:
+end it with `detached_jobs.py notify --unit <U> --exit $rc --issue <owner/repo>#<n>`.
+Leaving `--issue` off a check that settles an issue needs a stated reason.
+
 To put the job's actual outcome in the notice ("7일 중 6일 통과", "설치 완료",
 the abort reason), have it write one line to a file and pass
 `--result-file <path>`: the last non-empty line is appended as `· 결과: …`,

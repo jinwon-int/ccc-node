@@ -922,6 +922,100 @@ ok "#2827A: --durable --user targets the user manager in the steps and the clean
   'grep -q "systemctl --user daemon-reload && systemctl --user enable --now dur-u.timer" <<<"$out" && grep -q "systemctl --user disable" <<<"$out"'
 unset CCC_DETACHED_UNIT_DIR DURABLE_CTL_LOG
 
+# ---- #3186: --issue posts the verdict where the check is tracked -------------
+# A fake gh: `api repos/<r> --jq .private` answers from FAKE_GH_PRIVATE
+# (true|false|anything else = lookup fails); `issue comment` stores the body
+# and fails when FAKE_GH_COMMENT=fail. Every call is logged.
+GHD="$TMP/gh3186"; mkdir -p "$GHD" || exit 1
+write_exec_stub "$GHD/gh" <<'SH'
+echo "$*" >> "$FAKE_GH_DIR/calls"
+if [ "$1" = api ]; then
+  case "${FAKE_GH_PRIVATE:-}" in true) echo true ;; false) echo false ;; *) echo "HTTP 404" >&2; exit 1 ;; esac
+  exit 0
+fi
+if [ "$1" = issue ] && [ "$2" = comment ]; then
+  if [ "${FAKE_GH_COMMENT:-}" = fail ]; then echo "HTTP 403: Resource not accessible" >&2; exit 1; fi
+  cat > "$FAKE_GH_DIR/body"
+  echo "https://github.com/o/r/issues/$3#issuecomment-1"
+  exit 0
+fi
+exit 9
+SH
+export CCC_DETACHED_GH="$GHD/gh" FAKE_GH_DIR="$GHD"
+gh_reset() { rm -f "$GHD/calls" "$GHD/body"; rm -f "$CCC_PUSH_SPOOL"/*.json; }
+printf 'header\n12/12 PASS\n' > "$TMP/r3186.txt"
+
+gh_reset
+out="$(FAKE_GH_PRIVATE=true python3 "$MOD" notify --unit unit-a-278-check --exit 0 --tier notice \
+  --summary "first brief check" --log /srv/state/x/run.log --result-file "$TMP/r3186.txt" \
+  --issue o/r#5 --scheduled-at "2026-12-16 07:15:00 Asia/Seoul"; echo "rc=$?")"
+ok "#3186: private repo — verdict posted with unit, log path, times and result line" \
+  'grep -q "rc=0" <<<"$out" && grep -q "issue comment: posted" <<<"$out" \
+   && grep -q "예약 확인 결과" "$GHD/body" && grep -q "EXIT=0" "$GHD/body" && grep -q "12/12 PASS" "$GHD/body" \
+   && grep -q "요약: first brief check" "$GHD/body" && grep -q "unit-a-278-check" "$GHD/body" \
+   && grep -q "/srv/state/x/run.log" "$GHD/body" \
+   && grep -q "예정: 2026-12-16 07:15:00 Asia/Seoul" "$GHD/body" && grep -q "issue comment 5 --repo o/r --body-file -" "$GHD/calls"'
+ok "#3186: the notice says the verdict landed on the issue" \
+  'spool_rec unit-a-278-check | qgrep "^notice|" && spool_rec unit-a-278-check | qgrep "이슈 o/r#5 게시됨"'
+
+gh_reset
+printf 'leaky-result-token 3/3\n' > "$TMP/r3186-leak.txt"
+out="$(FAKE_GH_PRIVATE=false python3 "$MOD" notify --unit leaky-unit-token --exit 0 --tier notice \
+  --summary "leaky-summary-token" --log /srv/leaky-log-token/run.log --result-file "$TMP/r3186-leak.txt" \
+  --issue o/r#6 --scheduled-at "2026-12-16 07:15:00 Asia/Seoul")"
+ok "#3186: public repo — only EXIT and times; no summary, result, unit name or log path" \
+  'grep -q "예약 확인 결과" "$GHD/body" && grep -q "EXIT=0" "$GHD/body" && grep -q "예정: 2026-12-16 07:15:00" "$GHD/body" \
+   && ! grep -q "leaky-" "$GHD/body" && grep -q "담당 노드 알림 참조" "$GHD/body" \
+   && spool_rec leaky-unit-token | qgrep "leaky-result-token"'
+
+gh_reset
+out="$(FAKE_GH_PRIVATE=lookup-fails python3 "$MOD" notify --unit leaky-unit-x --exit 2 --issue o/r#8)"
+ok "#3186: unreadable visibility is treated as public (no unit name)" \
+  'grep -q "❌ EXIT=2" "$GHD/body" && ! grep -q "leaky-unit-x" "$GHD/body"'
+
+gh_reset
+out="$(FAKE_GH_PRIVATE=true FAKE_GH_COMMENT=fail python3 "$MOD" notify --unit failpost --exit 0 --issue o/r#9; echo "rc=$?")"
+ok "#3186: a failed post still queues the notice, names the issue and lifts info to notice" \
+  'grep -q "rc=0" <<<"$out" && grep -q "issue comment: failed" <<<"$out" \
+   && spool_rec failpost | qgrep "^notice|" && spool_rec failpost | qgrep "이슈 게시 실패" \
+   && spool_rec failpost | qgrep "https://github.com/o/r/issues/9"'
+
+gh_reset
+out="$(python3 "$MOD" notify --unit badissue --exit 0 --issue "not-an-issue"; echo "rc=$?")"
+ok "#3186: a malformed --issue in notify never costs the notice and calls no gh" \
+  'grep -q "rc=0" <<<"$out" && [ ! -e "$GHD/calls" ] && spool_rec badissue | qgrep "형식 오류"'
+
+gh_reset
+out="$(python3 "$MOD" notify --unit plain3186 --exit 0)"
+ok "#3186: without --issue gh is never called" '[ ! -e "$GHD/calls" ] && ls "$CCC_PUSH_SPOOL"/*DetachedJob-plain3186-*.json >/dev/null 2>&1'
+
+out="$(python3 "$MOD" schedule --unit s3186 --at "2026-12-20 10:00:00 Asia/Seoul" --log "$TMP/s3186.log" --issue "o/r" --print -- true 2>&1; echo "rc=$?")"
+ok "#3186: schedule refuses a malformed --issue before arming anything" 'grep -q "rc=2" <<<"$out" && grep -q "owner/repo#N" <<<"$out"'
+
+out="$(python3 "$MOD" schedule --unit s3186 --at "2026-12-20 10:00:00 Asia/Seoul" --log "$TMP/s3186.log" \
+  --result-file "$TMP/r3186.txt" --issue "o/r#12" --print -- true)"
+ok "#3186: schedule hands --issue and the scheduled time to the wrapper's notify" \
+  'grep -qE -- "--issue [^ ]*o/r#12" <<<"$out" && grep -q -- "--scheduled-at" <<<"$out"'
+
+# The printed wrapper, run for real: job -> EXIT marker -> verdict on the issue -> notice.
+gh_reset; : > "$TMP/s3186.log"
+out="$(python3 "$MOD" schedule --unit w3186 --at "2026-12-20 10:00:00 Asia/Seoul" --log "$TMP/s3186.log" \
+  --result-file "$TMP/r3186.txt" --issue "o/r#14" --print -- bash -c 'echo checked')"
+wrapper="$(printf '%s' "$out" | sed -E 's/^.* \/bin\/bash -c //')"
+FAKE_GH_PRIVATE=true eval "/bin/bash -c $wrapper"
+# shellcheck disable=SC2034  # wrc3186 is read via eval inside ok()
+wrc3186=$?
+ok "#3186: the wrapper runs the job, keeps EXIT= last, posts the verdict and queues the notice" \
+  '[ "$wrc3186" = 0 ] && [ "$(tail -1 "$TMP/s3186.log")" = "EXIT=0" ] && grep -q "12/12 PASS" "$GHD/body" \
+   && grep -q "예정: 2026-12-20 10:00:00 Asia/Seoul" "$GHD/body" && spool_rec w3186 | qgrep "이슈 o/r#14 게시됨"'
+
+future="$(date -d "+3 days" "+%Y-%m-%d 10:00:00")"
+out="$(CCC_DETACHED_UNIT_DIR="$TMP/units3186" python3 "$MOD" schedule --unit d3186 --at "$future" --log "$TMP/d3186.log" \
+  --issue "o/r#13" --durable --print -- true)"
+# shellcheck disable=SC2034  # exec3186 is read via eval inside ok()
+exec3186="$(grep "^ExecStart=" <<<"$out")"
+ok "#3186: the durable unit's ExecStart carries --issue too" 'grep -qE -- "--issue [^ ]*o/r#13" <<<"$exec3186"'
+
 # The summary line format is load-bearing: validate-harness.sh's
 # suite_summary() greps for exactly ^PASS=<n> FAIL=<n>$, so a lowercase variant
 # reads as a suite that asserted nothing.
