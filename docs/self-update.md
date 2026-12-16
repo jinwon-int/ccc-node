@@ -639,7 +639,7 @@ still does not include a complete previous dependency environment.
 | `CCC_SELF_UPDATE_REPO` | auto | repo path override (or `~/.claude/self-update.repo`, operator-owned; recorded automatically by setup.sh since #958, existing different values are preserved) |
 | `CCC_SELF_UPDATE_BRANCH` | `main` | branch the node must be on |
 | `CCC_SELF_UPDATE_SERVICES` | `~/.claude/self-update.services` | allowlist path |
-| `CCC_SELF_UPDATE_SYSTEMCTL` | `systemctl` | service manager command (tests inject a fake) |
+| `CCC_SELF_UPDATE_SYSTEMCTL` | `systemctl` | service manager command (tests inject a fake). A node whose agent account has only the `ccc-service-control` sudo lines points this at the installed `ccc-selfupdate-systemctl` front ([service-control.md](service-control.md#self-update-systemctl-front-ccc-selfupdate-systemctl-3070)) |
 | `CCC_SELF_UPDATE_RESTART_CMD` | `~/.claude/self-update.restart-cmd` | external restart command for hosts where systemd cannot reach the bridge (Termux, user-scoped). Runs inside the audit/notify boundary (#971) |
 | `CCC_SELF_UPDATE_HEALTH_CMD` | `~/.claude/self-update.health-cmd` | runtime health probe (exit 0 = healthy); with a restart command configured, an up-to-date tick that finds the runtime down attempts one recovery restart |
 | `CCC_SELF_UPDATE_RESTART_COMMAND_TIMEOUT_SECONDS` | `180` | complete external restart command budget (integer 1..900 seconds), shared by update and recovery; timeout remains a failure |
