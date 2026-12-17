@@ -1,0 +1,1 @@
+- **settings: pre-allow the phone search tool (`mcp__phone-search__*`) (#3206).** Nodes that register the phone-search MCP no longer need a hand-made allow entry in `~/.claude/settings.json`, which setup re-renders from the template and so would drop. Nodes without the server are unaffected.

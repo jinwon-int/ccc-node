@@ -41,6 +41,10 @@ remote command. It needs a non-interactive ssh login to that host and `AllowTcpF
 and it adds an ssh handshake (about 1–4 s) to the 10–40 s search. A running master connection is
 reused; none is started. `PHONE_SEARCH_TIMEOUT_MS` (default 90000) bounds a call either way.
 
+The tool permission `mcp__phone-search__*` is pre-allowed in `claude/settings.base.json`, so a node
+needs only the `claude mcp add` line. Root nodes drop `bypassPermissions`, and an allow entry added to
+`~/.claude/settings.json` by hand is lost at the next re-render.
+
 ## How a query runs
 
 1. Pick a device. `pick: "lru"` (default): every configured device is probed in parallel and the
