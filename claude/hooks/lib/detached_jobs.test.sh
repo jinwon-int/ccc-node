@@ -1031,8 +1031,11 @@ for sub in register notify schedule ack; do
       '[ "$hrc" = 0 ] && grep -q "^usage: detached_jobs.py $sub " <<<"$hout" && [ ! -s "$TMP/help.err" ]'
   done
 done
-# shellcheck disable=SC2034  # prc is read via eval inside ok()
-prc="$(set -o pipefail; python3 "$MOD" schedule --help 2>&1 | grep -q -- "--issue"; echo $?)"
+# The field line itself, run in its own pipefail shell (qgrep does not exist
+# there). The usage is well under PIPE_BUF and written at once, so grep -q
+# cannot race the producer here.
+# shellcheck disable=SC2034,SC2016  # prc is read via eval inside ok(); $MOD expands in the child
+prc="$(MOD="$MOD" bash -c 'set -o pipefail; python3 "$MOD" schedule --help 2>&1 | grep -q -- "--issue"'; echo $?)"  # qgrep-exempt: the field line, run in a bash -c string
 ok "#3197: the pipefail capability check from the incident now passes" '[ "$prc" = 0 ]'
 HREG="$TMP/reg3197.jsonl"
 printf '%s\n' '{"unit": "h3197-open", "log": "/nonexistent/h.log"}' > "$HREG"
