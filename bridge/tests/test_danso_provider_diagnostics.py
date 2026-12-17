@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from telegram_bot.core.danso_worker import _failure
+from telegram_bot.core.danso_worker import _failure, provider_rate_limit_retry_after
 
 
 class ProviderDiagnostics(unittest.TestCase):
@@ -144,3 +144,80 @@ class ProviderDiagnostics(unittest.TestCase):
                 result = message(code)
                 self.assertNotIn('zai_hint=', result)
                 self.assertIn('No automatic replay.', result)
+
+
+class HttpLimitsDiagnostics(unittest.TestCase):
+    """danso #252: DANSO_HTTP_LIMITS tells our key's 429 from provider overload."""
+
+    LIMITS = {'version': 1, 'provider': 'glm-compatible', 'http_status': 429,
+              'rate_limit_scope': 'provider', 'remaining_requests': 195,
+              'remaining_tokens': 3900000, 'reset_requests': 1797470497865,
+              'remaining_error_budget': 48}
+    HTTP = {'version': 1, 'provider': 'zai', 'http_status': 429,
+            'provider_code': None, 'retry_after_seconds': 30}
+
+    def message(self, limits, status=429, http=None, category='provider', code=3, extra=''):
+        lines = ['DANSO_ERROR=' + json.dumps({'version': 1, 'category': category, 'exit_code': code}),
+                 'DANSO_PROVIDER=' + json.dumps({'version': 1, 'reason': 'http_status',
+                                                 'http_status': status, 'output_tokens_max': None}),
+                 'DANSO_HTTP=' + json.dumps(http or {**self.HTTP, 'http_status': status})]
+        if limits is not None:
+            lines.append('DANSO_HTTP_LIMITS=' + json.dumps(limits))
+        lines += [extra, 'PRIVATE_BODY https://private.invalid']
+        return _failure('\n'.join(lines).encode(), code).message
+
+    def test_provider_scope_renders_counters_and_keeps_retry_parsing(self):
+        message = self.message(self.LIMITS)
+        self.assertIn(
+            'http_status=429, retry_after_seconds=30, glm_host=glm-compatible, '
+            'rate_limit_scope=provider, remaining_requests=195, remaining_tokens=3900000, '
+            'remaining_error_budget=48, rate_limit_hint=the provider refused while our key '
+            'still had room; provider overload and not our limit. ', message)
+        # The uninterpreted provider timestamp is validated but never shown.
+        self.assertNotIn('1797470497865', message)
+        self.assertNotIn('PRIVATE', message)
+        # #3194 still reads the provider's wait from the same message.
+        self.assertEqual(provider_rate_limit_retry_after(message), 30)
+
+    def test_key_and_unknown_scopes(self):
+        key = self.message({**self.LIMITS, 'rate_limit_scope': 'key', 'remaining_requests': 0})
+        self.assertIn('rate_limit_scope=key, remaining_requests=0, ', key)
+        self.assertIn('rate_limit_hint=our key or account limit is used up', key)
+        bare = {**self.LIMITS, 'provider': 'zai', 'rate_limit_scope': 'unknown',
+                'remaining_requests': None, 'remaining_tokens': None,
+                'reset_requests': None, 'remaining_error_budget': None}
+        unknown = self.message(bare)
+        self.assertIn('glm_host=zai, rate_limit_scope=unknown. ', unknown)
+        self.assertNotIn('rate_limit_hint=', unknown)
+
+    def test_non_429_carries_counters_without_scope(self):
+        message = self.message({**self.LIMITS, 'http_status': 503, 'rate_limit_scope': None},
+                               status=503)
+        self.assertIn('http_status=503, retry_after_seconds=30, glm_host=glm-compatible, '
+                      'remaining_requests=195, ', message)
+        self.assertNotIn('rate_limit_scope=', message)
+        # A scope on anything but a 429 breaks the danso contract.
+        self.assertNotIn('glm_host=', self.message({**self.LIMITS, 'http_status': 503}, status=503))
+
+    def test_malformed_or_mismatched_records_are_ignored(self):
+        bad = [{**self.LIMITS, 'version': True}, {**self.LIMITS, 'version': 2},
+               {**self.LIMITS, 'provider': 'PRIVATE'}, {**self.LIMITS, 'provider': ['zai']},
+               {**self.LIMITS, 'http_status': 503}, {**self.LIMITS, 'http_status': '429'},
+               {**self.LIMITS, 'rate_limit_scope': 'PRIVATE'}, {**self.LIMITS, 'rate_limit_scope': None},
+               {**self.LIMITS, 'rate_limit_scope': ['key']}, {**self.LIMITS, 'rate_limit_scope': True},
+               {**self.LIMITS, 'remaining_requests': True}, {**self.LIMITS, 'remaining_requests': -1},
+               {**self.LIMITS, 'remaining_tokens': 10**12 + 1}, {**self.LIMITS, 'remaining_error_budget': '48'},
+               {**self.LIMITS, 'reset_requests': 10**14 + 1}, {**self.LIMITS, 'reset_requests': 1.5},
+               {**self.LIMITS, 'extra': 'PRIVATE'},
+               {k: v for k, v in self.LIMITS.items() if k != 'reset_requests'}]
+        for value in bad:
+            with self.subTest(value=value):
+                message = self.message(value)
+                self.assertIn('http_status=429, retry_after_seconds=30. ', message)
+                self.assertNotIn('glm_host=', message)
+                self.assertNotIn('PRIVATE', message)
+        line = 'DANSO_HTTP_LIMITS=' + json.dumps(self.LIMITS)
+        self.assertNotIn('glm_host=', self.message(self.LIMITS, extra=line))
+        self.assertNotIn('glm_host=', self.message(None, extra='DANSO_HTTP_LIMITS={'))
+        for category, code in [('provider', 2), ('provider_timeout', 3), ('session', 3)]:
+            self.assertNotIn('glm_host=', self.message(self.LIMITS, category=category, code=code))
