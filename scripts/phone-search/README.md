@@ -37,6 +37,8 @@ one rate limit and one cache).
    freezer, and then its DevTools socket queues connections without accepting them.
 4. `adb forward tcp:0 localabstract:chrome_devtools_remote` on the phone (its own adb,
    self-loop `127.0.0.1:5555`), then an ssh `-L` tunnel — the same path as `phone-browser-mcp`.
+   With `via`, the tunnel is chained: this node → via host (random port, retried on collision)
+   → phone; the outer session runs with `-tt` so the inner hop ends with it.
 5. CDP: new **isolated browser context** (no cookies, no profile), mobile user agent, open the
    results page, read it with a DOM-only extractor, dispose the context.
 6. Clean up whatever happened: remove the forward, give the screen back (home screen, or off
@@ -62,6 +64,8 @@ Start from `devices.example.json`. Real device names and network names do not be
 | `home_ssids` | Wi-Fi names that count as "home" for `home_only` devices |
 | `devices[].name`, `.ssh` | label and ssh host (Termux sshd with adb) |
 | `.serial` | adb serial on the phone (default `127.0.0.1:5555`) |
+| `.via` | reach the phone **through this fleet host** (its ssh key and network): commands and the DevTools tunnel take two hops. For a phone that trusts only one node. Not combinable with `lease` |
+| `.ssh_port` | ssh port of the phone (e.g. Termux `8022`) when `.ssh` is `user@host` rather than an alias |
 | `.enabled` | `false` = never used |
 | `.consent` | if present it must be `"granted"` — for a device that belongs to someone else |
 | `.lease` | `true` = shared screen: hold `device_lease.py` while the query runs |
