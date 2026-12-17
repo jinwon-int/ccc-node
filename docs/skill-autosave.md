@@ -359,7 +359,10 @@ now surfaces the change until it is migrated explicitly:
 - `ccc-skill-autosave.sh status` prints `mode: auto (source: …)` followed by an
   `advisory:` line with the migration command;
 - every sweep logs `mode-advisory mode=auto source=<env|state-file>
-  recommended=review` to `~/.claude/state/skill-autosave.log`.
+  prescreen=off recommended=review` to `~/.claude/state/skill-autosave.log`.
+
+Since #2631 (below) both fire only for auto **with the prescreen reviewer gate
+switched off** (`CCC_SKILL_AUTOINSTALL_REQUIRE_PRESCREEN=0`).
 
 Migrate with the explicit, idempotent one-shot command:
 
@@ -388,6 +391,19 @@ mode itself. The `status` advisory and the sweep's `mode-advisory` log line are
 the hint to act on. The effect of both measures on the staging backlog is
 re-measured two weeks after the default change (2026-10-13) to decide whether
 #1647 can close.
+
+**Superseded for gated auto (#2631, owner decision 2026-11-03).** #2631 put a
+machine reviewer in front of every auto install: the prescreen (#2183, rubric
+A–H) must return `approve`; `revise`/`reject` drafts move to a restorable
+archive (`pending-restore`); installs stay under the daily cap
+(`CCC_SKILL_AUTOSAVE_DAILY_CAP`, default 3). On that basis the owner approved
+`set-mode auto` on every node (Family Wiki operations log, 2026-11-03), which reverses
+#2011's "migrate auto nodes back to review" for gated auto. So an auto node
+with the gate on (the default) shows a factual `gate:` line in `status` and no
+advisory, and the sweep logs none; the advisory and its log line remain for
+auto with `CCC_SKILL_AUTOINSTALL_REQUIRE_PRESCREEN=0`, which is the #2011
+situation (no reviewer before install). The built-in default stays `approve`:
+a node with no mode file still starts at the human gate.
 
 ## Draft-time gates (#2239)
 

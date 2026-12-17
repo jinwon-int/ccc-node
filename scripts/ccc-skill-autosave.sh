@@ -21,8 +21,12 @@
 #     ~/.claude/state/skill-autosave.mode): after drafting, the machine-gated
 #     installer (hooks/skill-review/autoinstall.sh) installs passing drafts and
 #     queues a post-hoc Telegram notice; gate failures stay pending for humans.
-#     No longer recommended (#2011): `set-mode review` moves a node back to the
-#     human gate — explicitly, never silently.
+#     Since #2631 an auto install needs the prescreen reviewer's `approve`
+#     (revise/reject are archived, restorable), and the owner set every node
+#     to auto on that basis (2026-11-03). The #2011 advisory ("migrate back to
+#     review") now fires only when that reviewer gate is switched off
+#     (CCC_SKILL_AUTOINSTALL_REQUIRE_PRESCREEN=0); `set-mode review` still
+#     moves a node back to the human gate — explicitly, never silently.
 #   - Off-switch: touch ~/.claude/state/skill-autosave.disabled
 #     (skill-review's own skill-review.disabled off-switch is honored too).
 #   - Cost-bounded: at most CCC_SKILL_AUTOSAVE_MAX_SESSIONS transcripts are
@@ -276,11 +280,23 @@ mode_source() {
   fi
 }
 
-# #2011: auto installs LLM-drafted skills with no human review before install.
-# The owner moved the fleet default to review, but switching an existing node
-# stays an explicit operator action (never silently flipped by an update) — so
-# auto nodes get a visible, actionable advisory instead.
-AUTO_ADVISORY="auto mode installs LLM-drafted skills without pre-install human review; the fleet default is review (#2011). Migrate explicitly: ccc-skill-autosave.sh set-mode review"
+# #2011 advised auto nodes back to review because auto installed LLM-drafted
+# skills with no reviewer before install. #2631 put the prescreen reviewer in
+# front of every auto install (approve only; revise/reject archived; daily
+# cap), and the owner then set every node to auto (2026-11-03, #2631 item 4).
+# So an auto node with that gate gets a factual `gate:` line; the advisory is
+# kept for auto with the gate switched off, which is the #2011 case again.
+# Same switch and parsing as skill-review/autoinstall.sh, which the sweep runs
+# as a child with this environment.
+auto_prescreen_gate() { # 0 when auto installs need a prescreen `approve`
+  case "${CCC_SKILL_AUTOINSTALL_REQUIRE_PRESCREEN:-1}" in 0|false|no|off) return 1 ;; *) return 0 ;; esac
+}
+auto_gate_info() {
+  local cap="${CCC_SKILL_AUTOSAVE_DAILY_CAP:-3}"
+  case "$cap" in ''|*[!0-9]*) cap=3 ;; esac
+  printf 'auto installs only prescreen-approved drafts (revise/reject archived, restorable via pending-restore; daily cap %s) — fleet setting since 2026-11-03 (#2631)' "$cap"
+}
+AUTO_ADVISORY="auto mode with CCC_SKILL_AUTOINSTALL_REQUIRE_PRESCREEN=0 installs LLM-drafted skills with no reviewer before install (#2011). Restore the prescreen gate, or migrate explicitly: ccc-skill-autosave.sh set-mode review"
 
 # Run the central promoter with the publisher edge env loaded (#1766). Sourced
 # inside a subshell so A2A_EDGE_SECRET reaches exactly the child that dispatches
@@ -487,7 +503,9 @@ fi
 
 if [ "$MODE" = "status" ]; then
   echo "mode: $(resolve_mode) (source: $(mode_source); approve/review = human review before install [default], auto = machine gate + post-hoc notify)"
-  [ "$(resolve_mode)" = "auto" ] && echo "advisory: $AUTO_ADVISORY"
+  if [ "$(resolve_mode)" = "auto" ]; then
+    if auto_prescreen_gate; then echo "gate: $(auto_gate_info)"; else echo "advisory: $AUTO_ADVISORY"; fi
+  fi
   echo "off-switch: $([ -f "$STATE_DIR/skill-autosave.disabled" ] && echo ON || echo off)"
   echo "autonomy: $(declare -f ccc_autonomy_state >/dev/null 2>&1 && ccc_autonomy_state || echo active) (kill = skip whole sweep, dry-run = draft/report only)"
   if curator_enabled; then
@@ -1062,7 +1080,9 @@ fi
 # marked `approve`; revise/reject leave the queue into a restorable archive.
 EFFECTIVE_MODE="$(resolve_mode)"
 if [ "$EFFECTIVE_MODE" = "auto" ]; then
-  log "mode-advisory mode=auto source=$(mode_source) recommended=review (#2011) migrate='ccc-skill-autosave.sh set-mode review'"
+  # #2631: only auto without the prescreen reviewer gate is advised back.
+  auto_prescreen_gate \
+    || log "mode-advisory mode=auto source=$(mode_source) prescreen=off recommended=review (#2011) migrate='ccc-skill-autosave.sh set-mode review'"
   if [ -f "$AUTOINSTALL" ]; then
     # autoinstall.sh anchors its queue to CCC_SKILL_REVIEW_STATE_DIR, never to
     # CCC_STATE_DIR (which the bridge scopes per memory audience). Hand it the
