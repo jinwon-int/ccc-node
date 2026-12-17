@@ -159,3 +159,25 @@ test("loadConfig validates via / ssh_port and refuses lease through via", () => 
   assert.throws(() => loadConfig(write([{ name: "p", ssh: "x", via: "a b" }])), /bad via/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("pickDevice order mode: first eligible in config order, later ones take over", () => {
+  const a = { name: "a" }, b = { name: "b" }, c = { name: "c" };
+  const st = { a: { lastUsed: 900 }, b: { lastUsed: 100 }, c: {} };
+  const all = [{ dev: a, verdict: { ok: true } }, { dev: b, verdict: { ok: true } }, { dev: c, verdict: { ok: true } }];
+  assert.equal(pickDevice(all, st, "order"), a, "order ignores recency");
+  assert.equal(pickDevice(all, st, "lru"), c);
+  const aBusy = [{ dev: a, verdict: { ok: false, reason: "rate-limit" } }, { dev: b, verdict: { ok: true } }];
+  assert.equal(pickDevice(aBusy, st, "order"), b);
+});
+
+test("loadConfig: pick defaults to lru and rejects unknown modes", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-pick-"));
+  const f = path.join(dir, "d.json");
+  fs.writeFileSync(f, JSON.stringify({ devices: [{ name: "p", ssh: "p" }] }));
+  assert.equal(loadConfig(f).pick, "lru");
+  fs.writeFileSync(f, JSON.stringify({ pick: "order", devices: [{ name: "p", ssh: "p" }] }));
+  assert.equal(loadConfig(f).pick, "order");
+  fs.writeFileSync(f, JSON.stringify({ pick: "random", devices: [] }));
+  assert.throws(() => loadConfig(f), /pick must be one of/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
