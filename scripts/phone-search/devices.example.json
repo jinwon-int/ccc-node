@@ -1,0 +1,11 @@
+{
+  "home_ssids": ["<home-wifi-name>"],
+  "min_interval_sec": 10,
+  "cache_ttl_sec": 3600,
+  "devices": [
+    { "name": "phone-a", "ssh": "phone-a" },
+    { "name": "shared-phone", "ssh": "shared-phone", "lease": true, "blackout": ["09:30-10:05"] },
+    { "name": "carried-tablet", "ssh": "carried-tablet", "home_only": true, "idle_only": true },
+    { "name": "family-phone", "ssh": "family-phone", "enabled": false, "consent": "pending" }
+  ]
+}
