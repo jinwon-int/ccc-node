@@ -82,6 +82,7 @@ class ClaudeSessionFrameRoutingMixin:
     _session_id: str | None
     _session_ready: asyncio.Event
     _unsolicited_discard: bool
+    _unsolicited_discarded_chars: int
     _unsolicited_handler: Callable[[str, str | None], Awaitable[None]] | None
     _unsolicited_inflight: bool
     _unsolicited_started_at: float | None
@@ -207,14 +208,30 @@ class ClaudeSessionFrameRoutingMixin:
             await self._handle_unsolicited_frame(message)
             return
         if isinstance(message, StreamEvent):
+            active.result_pending = True
             self._route_stream_event(active, message)
         elif isinstance(message, AssistantMessage):
+            active.result_pending = True
             if message.parent_tool_use_id is None:
                 self._route_assistant_message(active, message)
         elif isinstance(message, UserMessage):
             if message.parent_tool_use_id is None:
                 self._route_tool_results(active, message)
         elif isinstance(message, ResultMessage):
+            active.result_pending = False
+            if self._unsolicited_discard:
+                # The CLI ends runs in order, so an abandoned turn's own
+                # result can never follow this one: whatever it was owed has
+                # passed (it reached this turn, #2440's merged shape). Keep
+                # the discard armed and the next genuinely new autonomous
+                # answer would be swallowed instead.
+                self._unsolicited_discard = False
+                self._unsolicited_discarded_chars = 0
+                logger.info(
+                    "Cleared abandoned-turn discard: a later run's result "
+                    "reached the active turn (session=%s)",
+                    message.session_id,
+                )
             if active.result_deferring_tasks:
                 # Body-free observability: task count is enough to explain why
                 # the apparent terminal frame did not revoke approval routing;
@@ -255,16 +272,25 @@ class ClaudeSessionFrameRoutingMixin:
             # Late frames of an abandoned send_turn: swallow everything
             # through the abandoned turn's terminal ResultMessage so its
             # answer cannot deliver twice.
+            if isinstance(message, AssistantMessage):
+                self._unsolicited_discarded_chars += sum(
+                    len(block.text)
+                    for block in message.content
+                    if isinstance(block, TextBlock)
+                )
             if isinstance(message, ResultMessage):
+                discarded_chars = self._unsolicited_discarded_chars
                 self._unsolicited_discard = False
+                self._unsolicited_discarded_chars = 0
                 self._unsolicited_inflight = False
                 self._unsolicited_started_at = None
                 self._unsolicited_texts.clear()
                 await self._notify_unsolicited_lifecycle("end", message.session_id)
                 logger.warning(
                     "Swallowed late Claude ResultMessage after an abandoned turn: "
-                    "session=%s",
+                    "session=%s discarded_chars=%d",
                     message.session_id,
+                    discarded_chars,
                 )
             return
         if isinstance(message, StreamEvent):

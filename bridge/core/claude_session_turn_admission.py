@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Callable
 from typing import TYPE_CHECKING, cast
 
@@ -13,6 +14,8 @@ from .agent_runtime import (
     ErrorEvent,
     deny_approval,
 )
+
+logger = logging.getLogger("telegram_bot.core.claude_runtime")
 
 if TYPE_CHECKING:
     from .claude_runtime import ClaudeRuntime, ClaudeSession, SdkClient, _ActiveTurn
@@ -28,6 +31,7 @@ class ClaudeSessionTurnAdmissionMixin:
     _turn_generation: int
     _turn_lock: asyncio.Lock | None
     _unsolicited_discard: bool
+    _unsolicited_discarded_chars: int
     _begin_close: Callable[[], asyncio.Task[None] | None]
 
     if TYPE_CHECKING:
@@ -83,12 +87,26 @@ class ClaudeSessionTurnAdmissionMixin:
                     )
                 finally:
                     if queried and not active.finished:
-                        # Abandoned before its terminal frame (stall release,
-                        # timeout, cancellation) while the provider turn may
-                        # still be running: its late frames must be swallowed
-                        # by the between-turns listener, not re-delivered as
-                        # an unsolicited message.
-                        self._unsolicited_discard = True
+                        if active.result_pending:
+                            # Abandoned before its terminal frame (stall
+                            # release, timeout, cancellation) while the
+                            # provider run may still be going: its late frames
+                            # must be swallowed by the between-turns listener,
+                            # not re-delivered as an unsolicited message.
+                            self._unsolicited_discard = True
+                            self._unsolicited_discarded_chars = 0
+                        else:
+                            # Abandoned while its result was deferred for
+                            # delegated work: that result already arrived, so
+                            # there is no late frame to swallow. The
+                            # continuation the CLI starts when the work ends
+                            # is a new answer and delivers as unsolicited.
+                            logger.info(
+                                "Abandoned a Claude turn after its result "
+                                "(deferred for %d delegated task(s)); later "
+                                "frames deliver as unsolicited",
+                                len(active.result_deferring_tasks),
+                            )
                     active.finished = True
                     if self._active_turn is active:
                         self._active_turn = None
