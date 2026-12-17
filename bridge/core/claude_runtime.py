@@ -187,6 +187,13 @@ class _ActiveTurn:
     # both finite and necessary to prevent a late start from re-opening it.
     result_deferring_terminal_tasks: set[str] = field(default_factory=set)
     completion_deferral_observed: bool = False
+    # Whether a CLI run routed to this turn is still owed its ResultMessage.
+    # A query opens a run; a ResultMessage (completing or deferred) closes it;
+    # a turn-bearing frame after a deferred result opens the continuation run.
+    # Abandoning the turn arms the between-turns discard only while a run is
+    # open: once its result has been seen, nothing late is left to swallow and
+    # a later autonomous run is a new answer that must still deliver.
+    result_pending: bool = True
 
 
 class _LivenessSdkClient:
@@ -327,6 +334,9 @@ class ClaudeSession(
         self._unsolicited_started_at: float | None = None
         self._unsolicited_texts: list[str] = []
         self._unsolicited_discard = False
+        #   * discarded_chars — body-free size of the text swallowed under
+        #     ``discard``, logged with the swallow so a lost answer is visible.
+        self._unsolicited_discarded_chars = 0
         #   * lifecycle — optional start/end seam for the autonomous turn
         #     window; ``route_open`` remembers a delivered "start" so exactly
         #     one "end" follows it (#2122).

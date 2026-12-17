@@ -1486,6 +1486,103 @@ class ClaudeRuntimeUnsolicitedTests(unittest.IsolatedAsyncioTestCase):
             self.delivered, [("fresh background report", client.session_id)]
         )
 
+    async def test_abandon_after_deferred_result_delivers_continuation(self) -> None:
+        """A turn abandoned while its result waits on delegated work owes no
+        late frame: the continuation run is a new answer and must deliver."""
+
+        session, client = await self._start_session()
+        session.set_unsolicited_handler(self._handler)
+
+        client.turn_scripts.append("hang")
+        turn_task = asyncio.create_task(_collect(session.send_turn("orchestrate")))
+        await _wait_until(lambda: client.queries == ["orchestrate"])
+        client.emit_task_started("agent-1", "local_agent")
+        client.emit_assistant("started the background agent")
+        client.emit_result(result="started the background agent")
+        await self._drain(client)
+        active = session._active_turn
+        self.assertIsNotNone(active)
+        assert active is not None
+        self.assertFalse(active.finished)
+
+        # The frontend drops the turn (client reconnect, stall, cancel) while
+        # the result is deferred.
+        turn_task.cancel()
+        await asyncio.gather(turn_task, return_exceptions=True)
+        self.assertFalse(session._unsolicited_discard)
+
+        # The delegated work ends and the CLI runs the continuation: the final
+        # report reaches the owner instead of being swallowed.
+        client.emit_task_notification("agent-1")
+        client.emit_assistant("final report after the background agent")
+        client.emit_result(result=None)
+        await asyncio.wait_for(self.delivered_event.wait(), timeout=2.0)
+        self.assertEqual(
+            self.delivered,
+            [("final report after the background agent", client.session_id)],
+        )
+
+    async def test_abandon_mid_continuation_still_swallows_its_result(self) -> None:
+        """After a deferred result, frames of the continuation reopen the run:
+        abandoning then must still swallow that run's late result."""
+
+        session, client = await self._start_session()
+        session.set_unsolicited_handler(self._handler)
+
+        client.turn_scripts.append("hang")
+        turn_task = asyncio.create_task(_collect(session.send_turn("orchestrate")))
+        await _wait_until(lambda: client.queries == ["orchestrate"])
+        client.emit_task_started("agent-1", "local_agent")
+        client.emit_result(result="waiting on the agent")
+        client.emit_task_notification("agent-1")
+        client.emit_assistant("continuation already streaming")
+        await self._drain(client)
+
+        turn_task.cancel()
+        await asyncio.gather(turn_task, return_exceptions=True)
+        self.assertTrue(session._unsolicited_discard)
+
+        client.emit_assistant("rest of the continuation")
+        client.emit_result(result="continuation already streaming")
+        await self._drain(client)
+        self.assertEqual(self.delivered, [])
+        self.assertFalse(session._unsolicited_discard)
+
+    async def test_discard_clears_when_abandoned_result_reaches_next_turn(self) -> None:
+        """An abandoned run's result that lands on the next user turn ends the
+        discard window, so a later autonomous answer is not swallowed."""
+
+        session, client = await self._start_session()
+        session.set_unsolicited_handler(self._handler)
+
+        client.turn_scripts.append("hang")
+        iterator = session.send_turn("will be abandoned").__aiter__()
+        first_event = asyncio.create_task(iterator.__anext__())
+        await _wait_until(lambda: client.queries == ["will be abandoned"])
+        first_event.cancel()
+        await asyncio.gather(first_event, return_exceptions=True)
+        self.assertTrue(session._unsolicited_discard)
+
+        client.turn_scripts.append("hang")
+        next_turn = asyncio.create_task(_collect(session.send_turn("next question")))
+        await _wait_until(
+            lambda: client.queries == ["will be abandoned", "next question"]
+        )
+        # The CLI merged both prompts into one run; its single result reaches
+        # the active (second) turn and completes it.
+        client.emit_assistant("merged answer")
+        client.emit_result(result="merged answer")
+        events = await asyncio.wait_for(next_turn, timeout=2.0)
+        self.assertIsInstance(events[-1], CompletionEvent)
+        self.assertFalse(session._unsolicited_discard)
+
+        client.emit_assistant("later background report")
+        client.emit_result(result=None)
+        await asyncio.wait_for(self.delivered_event.wait(), timeout=2.0)
+        self.assertEqual(
+            self.delivered, [("later background report", client.session_id)]
+        )
+
     async def test_abort_stalled_waiter_closes_owner_and_rotates_shared_lock(
         self,
     ) -> None:
