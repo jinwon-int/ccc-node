@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# phone-search (#3206) unit tests — pure logic only (no phone, no network).
+# phone-search (#3206) unit tests — no phone and no real ssh (the MCP tests use a fake
+# `ssh` and a local HTTP server).
 # Ends with the harness summary line `PASS=<n> FAIL=<n>` (validate-harness.sh).
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
@@ -15,7 +16,7 @@ fail=0
 for f in phone_search.mjs phone_search_mcp.mjs; do
   if node --check "$f"; then pass=$((pass + 1)); echo "ok syntax $f"; else fail=$((fail + 1)); echo "FAIL syntax $f"; fi
 done
-out="$(node --test --test-reporter=tap phone_search.test.mjs 2>&1)"
+out="$(node --test --test-reporter=tap phone_search.test.mjs phone_search_mcp.test.mjs 2>&1)"
 rc=$?
 printf '%s\n' "$out" | grep -E '^(not )?ok |^# (pass|fail) '
 tp="$(printf '%s\n' "$out" | sed -n 's/^# pass \([0-9]*\)$/\1/p' | tail -1)"

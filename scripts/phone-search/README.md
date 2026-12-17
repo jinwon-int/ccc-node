@@ -29,6 +29,18 @@ MCP: `claude mcp add -s user phone-search -- node <checkout>/scripts/phone-searc
 (the tool forwards to `PHONE_SEARCH_URL`, default `http://127.0.0.1:8791`, so every session shares
 one rate limit and one cache).
 
+From another fleet node, reach that one service over ssh — no new port, no token:
+
+```
+claude mcp add -s user -e PHONE_SEARCH_SSH=<service host> phone-search -- node <checkout>/scripts/phone-search/phone_search_mcp.mjs
+```
+
+Each call runs `ssh -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -W <addr> -- <host>`:
+stdio forwarding to `PHONE_SEARCH_URL` as seen from that host (the default needs no change), no
+remote command. It needs a non-interactive ssh login to that host and `AllowTcpForwarding` there,
+and it adds an ssh handshake (about 1–4 s) to the 10–40 s search. A running master connection is
+reused; none is started. `PHONE_SEARCH_TIMEOUT_MS` (default 90000) bounds a call either way.
+
 ## How a query runs
 
 1. Pick a device. `pick: "lru"` (default): every configured device is probed in parallel and the
@@ -92,4 +104,5 @@ Top-level defaults: `pick` `"lru"` (or `"order"`), `min_interval_sec` 10, `cache
   people browsing from it.
 - Logs: set `PHONE_SEARCH_DEBUG=1` for a per-step trace on stderr.
 
-Tests: `scripts/phone-search/phone-search.test.sh` (pure logic; no phone, no network).
+Tests: `scripts/phone-search/phone-search.test.sh` (no phone and no real ssh; the MCP tests use a
+fake `ssh` and a local HTTP server).
