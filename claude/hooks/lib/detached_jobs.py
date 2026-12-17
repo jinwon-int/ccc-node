@@ -699,6 +699,17 @@ def _opt(argv: List[str], name: str, default: str = "") -> str:
     return default
 
 
+def _wants_help(argv: List[str]) -> bool:
+    """``--help``/``-h`` among the options — never in a ``schedule`` command after ``--``.
+
+    Help goes to stdout with exit 0 (#3197). A usage error stays stderr + exit 2:
+    a script that greps ``schedule --help`` for a capability under
+    ``set -o pipefail`` otherwise reads "missing" even when the option is there.
+    """
+    opts = argv[:argv.index("--")] if "--" in argv else argv
+    return "--help" in opts or "-h" in opts
+
+
 def _max_bytes(argv: List[str]) -> int:
     raw = _opt(argv, "max-bytes")
     if not raw:
@@ -1820,6 +1831,9 @@ def _arm_bridge_wait(unit: str, log_path: str, summary: str, *, timeout_seconds:
         sys.stdout.write(f"bridge wait not armed ({code}); the job registry entry stands on its own\n")
 
 
+_ACK_USAGE = "usage: detached_jobs.py ack --unit U | --all\n"
+
+
 def cmd_ack(argv: List[str]) -> int:
     path = registry_path(_opt(argv, "registry"))
     if "--all" in argv:
@@ -1827,7 +1841,7 @@ def cmd_ack(argv: List[str]) -> int:
     else:
         unit = _opt(argv, "unit").strip()
         if not unit:
-            sys.stderr.write("usage: detached_jobs.py ack --unit U | --all\n")
+            sys.stderr.write(_ACK_USAGE)
             return 2
         units = [unit]
     rc = 0
@@ -1861,10 +1875,24 @@ def cmd_sweep(argv: List[str]) -> int:
     return 0
 
 
+# Subcommands whose --help/-h prints the usage on stdout and exits 0 (#3197);
+# export-timers and restore-timers handle it themselves.
+_HELP_USAGE = {
+    "register": _REGISTER_USAGE,
+    "notify": _NOTIFY_USAGE,
+    "schedule": _SCHEDULE_USAGE,
+    "ack": _ACK_USAGE,
+}
+
+
 def main(argv: List[str]) -> int:
     if not argv:
         return cmd_sweep([])
     cmd, rest = argv[0], argv[1:]
+    usage = _HELP_USAGE.get(cmd)
+    if usage and _wants_help(rest):
+        sys.stdout.write(usage)
+        return 0
     if cmd == "register":
         return cmd_register(rest)
     if cmd == "schedule":
