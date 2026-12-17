@@ -31,7 +31,10 @@ one rate limit and one cache).
 
 ## How a query runs
 
-1. Pick a device: every configured device is checked (below); the least recently used eligible one wins.
+1. Pick a device. `pick: "lru"` (default): every configured device is probed in parallel and the
+   least recently used eligible one wins. `pick: "order"`: the device list is a preference order —
+   devices are probed one at a time and the first eligible one wins, so later devices take over only
+   while earlier ones are busy, resting, rate limited or otherwise ineligible.
 2. Shared-screen devices take the screen lease (`scripts/device_lease.py`) first.
 3. Bring Chrome to the front — a backgrounded Chrome can be frozen by Android's cached-app
    freezer, and then its DevTools socket queues connections without accepting them.
@@ -77,7 +80,7 @@ Start from `devices.example.json`. Real device names and network names do not be
 Live checks, every query: adb reachable, **USB debugging on** (Chrome opens its DevTools socket only
 then), no secure lock screen, not busy, not cooling down.
 
-Top-level defaults: `min_interval_sec` 10, `cache_ttl_sec` 3600, `cooldown_sec` 1800,
+Top-level defaults: `pick` `"lru"` (or `"order"`), `min_interval_sec` 10, `cache_ttl_sec` 3600, `cooldown_sec` 1800,
 `nav_timeout_ms` 15000, `deadline_ms` 60000, `max_results` 10, `lease_ttl` `"3m"`.
 
 ## Limits and care

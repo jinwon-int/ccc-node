@@ -22,6 +22,8 @@
 //   lease=true                   -> shared screen: device_lease.py acquire/release
 //   home_only=true               -> only on one of home_ssids (Wi-Fi)
 //   via="host" [ssh_port=N]      -> reach the phone through that fleet host (its key, its network)
+// Selection (top-level `pick`): "lru" (default) = least recently used eligible
+// device; "order" = devices are a preference list, first eligible one wins.
 //   idle_only=true               -> only while its screen is off; put back to sleep after
 // plus live checks: adb reachable, USB debugging on (Chrome opens its DevTools
 // socket only then), no secure lock screen, per-device min interval, cooldown
@@ -119,10 +121,18 @@ export function eligibility(dev, probe, nowMs, st = {}, cfg = DEFAULTS) {
   return { ok: true };
 }
 
-/** Least recently used among eligible devices; null when none. */
-export function pickDevice(candidates, state) {
+export const PICK_MODES = Object.freeze(["lru", "order"]);
+
+/**
+ * Choose among eligible candidates (kept in config order): "lru" = least
+ * recently used, "order" = the first one in config order (a fixed preference
+ * list; later devices take over while earlier ones are busy, resting or
+ * ineligible). null when none is eligible.
+ */
+export function pickDevice(candidates, state, mode = "lru") {
   const ok = candidates.filter((c) => c.verdict.ok);
   if (!ok.length) return null;
+  if (mode === "order") return ok[0].dev;
   ok.sort((a, b) => (state[a.dev.name]?.lastUsed ?? 0) - (state[b.dev.name]?.lastUsed ?? 0));
   return ok[0].dev;
 }
@@ -229,6 +239,8 @@ export function loadConfig(file) {
     if (d.via && d.lease) throw new Error(`${d.name}: lease is not supported through via (device_lease.py needs a direct ssh target)`);
     cfg.devices.push({ ...d, serial });
   }
+  if (!PICK_MODES.includes(cfg.pick ?? "lru")) throw new Error(`pick must be one of ${PICK_MODES.join(", ")}`);
+  cfg.pick = cfg.pick ?? "lru";
   cfg.lease_script = raw.lease_script || path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "device_lease.py");
   return cfg;
 }
@@ -627,15 +639,26 @@ export class PhoneSearch {
 
     const pool = device ? this.cfg.devices.filter((d) => d.name === device) : this.cfg.devices;
     const now = Date.now();
-    const candidates = [];
-    for (const dev of pool) {
+    const optimistic = { adb: "device", adbEnabled: "1", lockDisabled: "true", ssid: this.cfg.home_ssids?.[0] };
+    const assess = async (dev) => {
       const st = this.state[dev.name];
-      const pre = eligibility(dev, { adb: "device", adbEnabled: "1", lockDisabled: "true", ssid: this.cfg.home_ssids?.[0] }, now, st, this.cfg);
-      if (!pre.ok) { candidates.push({ dev, verdict: pre }); continue; }
+      const pre = eligibility(dev, optimistic, now, st, this.cfg); // config/state refusals: no ssh round trip
+      if (!pre.ok) return { dev, verdict: pre };
       const probe = await probeDevice(dev);
-      candidates.push({ dev, probe, verdict: eligibility(dev, probe, now, st, this.cfg) });
+      return { dev, probe, verdict: eligibility(dev, probe, now, st, this.cfg) };
+    };
+    const candidates = [];
+    if (this.cfg.pick === "order") {
+      // Preference list: probe one device at a time and stop at the first eligible one.
+      for (const dev of pool) {
+        const c = await assess(dev);
+        candidates.push(c);
+        if (c.verdict.ok) break;
+      }
+    } else {
+      candidates.push(...(await Promise.all(pool.map(assess)))); // probes in parallel
     }
-    const dev = pickDevice(candidates, this.state);
+    const dev = pickDevice(candidates, this.state, this.cfg.pick);
     if (!dev) {
       const why = Object.fromEntries(candidates.map((c) => [c.dev.name, c.verdict.reason]));
       throw Object.assign(new Error(`no device available: ${JSON.stringify(why)}`), { http: 503 });
