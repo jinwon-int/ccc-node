@@ -760,8 +760,18 @@ ok "#1766: edge env output never reaches the summary or the log" \
 # install). An unset mode already resolves to the human gate; an existing
 # `auto` node is never flipped silently — it gets an advisory and migrates via
 # the explicit, idempotent `set-mode` command.
-ok "#2011: auto sweep logs the review advisory" \
-  'grep -q "mode-advisory mode=auto source=env recommended=review" "$STATE2/skill-autosave.log"'
+# The suite exports CCC_SKILL_AUTOINSTALL_REQUIRE_PRESCREEN=0 (top), so the
+# section 5 auto sweep ran with the reviewer gate off: the #2011 case.
+ok "#2631: an auto sweep with the prescreen gate off still logs the #2011 advisory" \
+  'grep -q "mode-advisory mode=auto source=env prescreen=off recommended=review" "$STATE2/skill-autosave.log"'
+STATE12B="$TMP/state12b"; mkdir -p "$STATE12B" "$TMP/projects12b"; chmod 700 "$STATE12B"
+CCC_STATE_DIR="$STATE12B" CLAUDE_PROJECTS_DIR="$TMP/projects12b" CCC_PUSH_SPOOL="$TMP/spool12b" \
+  CCC_SKILL_REVIEW_CMD="$REVIEW" CCC_SKILL_SCAN_CMD="$SCAN" SCAN_TOUCH="$TMP/scan12b.touched" \
+  CLAUDE_SKILLS_DIR="$TMP/skills12b" CCC_SKILL_AUTOINSTALL_CMD="$AUTOINSTALL" \
+  CCC_SKILL_AUTOSAVE_MODE=auto CCC_SKILL_AUTOINSTALL_REQUIRE_PRESCREEN=1 \
+  CCC_NODE=testnode bash "$AUTOSAVE" run >/dev/null 2>&1
+ok "#2631: an auto sweep with the prescreen gate logs no review advisory" \
+  '[ -s "$STATE12B/skill-autosave.log" ] && ! grep -q "mode-advisory" "$STATE12B/skill-autosave.log"'
 STATE12="$TMP/state12"; mkdir -p "$STATE12"; chmod 700 "$STATE12"
 out="$(CCC_STATE_DIR="$STATE12" bash "$AUTOSAVE" status 2>&1)"
 ok "#2011: unset mode resolves to the human gate (default source)" \
@@ -772,11 +782,16 @@ out="$(CCC_STATE_DIR="$STATE12" bash "$AUTOSAVE" status 2>&1)"
 ok "#2011: 'review' in the state file is the human gate" \
   'printf "%s" "$out" | qgrep "^mode: approve (source: state-file"'
 printf 'auto\n' > "$STATE12/skill-autosave.mode"
-out="$(CCC_STATE_DIR="$STATE12" bash "$AUTOSAVE" status 2>&1)"
+out="$(CCC_STATE_DIR="$STATE12" CCC_SKILL_AUTOINSTALL_REQUIRE_PRESCREEN=1 bash "$AUTOSAVE" status 2>&1)"
 ok "#2011: an auto node keeps auto until migrated (no silent flip)" \
   'printf "%s" "$out" | qgrep "^mode: auto (source: state-file"'
-ok "#2011: status shows the actionable migration advisory" \
-  'printf "%s" "$out" | qgrep "^advisory: .*set-mode review"'
+ok "#2631: an auto node with the prescreen gate shows the gate, not the advisory" \
+  'printf "%s" "$out" | qgrep "^gate: auto installs only prescreen-approved drafts .*daily cap 3.*(#2631)" && ! printf "%s" "$out" | qgrep "^advisory:"'
+out="$(CCC_STATE_DIR="$STATE12" CCC_SKILL_AUTOINSTALL_REQUIRE_PRESCREEN=1 CCC_SKILL_AUTOSAVE_DAILY_CAP=5 bash "$AUTOSAVE" status 2>&1)"
+ok "#2631: the gate line reports the configured daily cap" 'printf "%s" "$out" | qgrep "daily cap 5"'
+out="$(CCC_STATE_DIR="$STATE12" CCC_SKILL_AUTOINSTALL_REQUIRE_PRESCREEN=0 bash "$AUTOSAVE" status 2>&1)"
+ok "#2011: auto with the prescreen gate off shows the actionable migration advisory" \
+  'printf "%s" "$out" | qgrep "^advisory: .*REQUIRE_PRESCREEN=0.*set-mode review" && ! printf "%s" "$out" | qgrep "^gate:"'
 out="$(CCC_STATE_DIR="$STATE12" bash "$AUTOSAVE" set-mode review 2>&1)"; rc=$?
 ok "#2011: set-mode review migrates an auto node" \
   '[ "$rc" = 0 ] && printf "%s" "$out" | qgrep "auto -> approve" && [ "$(cat "$STATE12/skill-autosave.mode")" = approve ]'
