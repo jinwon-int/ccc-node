@@ -150,8 +150,13 @@ STUB_PID=$!
 for _ in $(seq 1 50); do [ -s "$TMP/ports" ] && break; sleep 0.1; done
 read -r healthy_port blocked_port firecrawl_port _redirect_port < "$TMP/ports"
 
-out="$(FIRECRAWL_API_URL="http://127.0.0.1:$firecrawl_port" python3 "$SEARCH" "hello world" --limit 3 2>/dev/null)"
-ok "default search prints the Firecrawl result" 'grep -q "Firecrawl result for hello world" <<<"$out" && grep -q "engine: firecrawl" <<<"$out"'
+# #3202: the default provider is the fleet SearXNG; Firecrawl is the explicit fallback.
+out="$(SEARXNG_URL="http://127.0.0.1:$healthy_port" FIRECRAWL_API_URL="http://127.0.0.1:$firecrawl_port" python3 "$SEARCH" "hello world" --limit 3 2>/dev/null)"
+ok "default search prints the SearXNG result" 'grep -q "Result for hello world" <<<"$out" && ! grep -q "engine: firecrawl" <<<"$out"'
+out="$(WEB_SEARCH_PROVIDER=firecrawl SEARXNG_URL="http://127.0.0.1:$healthy_port" FIRECRAWL_API_URL="http://127.0.0.1:$firecrawl_port" python3 "$SEARCH" "node default" 2>/dev/null)"
+ok "WEB_SEARCH_PROVIDER=firecrawl makes Firecrawl the node default" 'grep -q "Firecrawl result for node default" <<<"$out"'
+out="$(WEB_SEARCH_PROVIDER=firecrawl SEARXNG_URL="http://127.0.0.1:$healthy_port" python3 "$SEARCH" "flag wins" --provider searxng 2>/dev/null)"
+ok "explicit --provider beats WEB_SEARCH_PROVIDER" 'grep -q "Result for flag wins" <<<"$out"'
 ok "search marks results as untrusted data" 'grep -qi "untrusted data" <<<"$out"'
 
 out="$(SEARXNG_URL="http://127.0.0.1:$healthy_port" python3 "$SEARCH" "hello world" --provider searxng --limit 3 2>/dev/null)"
@@ -185,9 +190,9 @@ set -e
 ok "search reports a bounded SearXNG outage" '[ "$rc" = 69 ] && [ "$(wc -c < "$TMP/err")" -lt 200 ]'
 
 set +e
-SEARXNG_URL="http://127.0.0.1:$healthy_port" FIRECRAWL_API_URL="http://127.0.0.1:1" python3 "$SEARCH" "no-silent" >/dev/null 2>"$TMP/err"; rc=$?
+SEARXNG_URL="http://127.0.0.1:1" FIRECRAWL_API_URL="http://127.0.0.1:$firecrawl_port" python3 "$SEARCH" "no-silent" >"$TMP/out" 2>"$TMP/err"; rc=$?
 set -e
-ok "default search does not silently switch to SearXNG" '[ "$rc" = 69 ] && grep -q "Firecrawl" "$TMP/err"'
+ok "default search does not silently switch to Firecrawl" '[ "$rc" = 69 ] && grep -q "SearXNG" "$TMP/err" && ! grep -q "Firecrawl result" "$TMP/out"'
 
 out="$(FIRECRAWL_API_URL="http://127.0.0.1:$firecrawl_port" python3 "$SEARCH" "hello firecrawl" --provider firecrawl 2>/dev/null)"
 ok "explicit Firecrawl provider prints Firecrawl results" 'grep -q "Firecrawl result for hello firecrawl" <<<"$out" && grep -q "engine: firecrawl" <<<"$out"'
@@ -207,7 +212,7 @@ firecrawl_call() {
   case "$caller" in
     search)
       FIRECRAWL_API_URL="$base" FIRECRAWL_API_KEY="$key" \
-        python3 "$SEARCH" "$marker" >/dev/null
+        python3 "$SEARCH" "$marker" --provider firecrawl >/dev/null
       ;;
     fetch)
       FIRECRAWL_API_URL="$base" FIRECRAWL_API_KEY="$key" \

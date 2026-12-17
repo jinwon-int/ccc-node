@@ -92,13 +92,13 @@
     {
       "audience": "piri",
       "classification": null,
-      "description": "Search the public web through Firecrawl Search (default) or explicit fleet SearXNG, fetch/read known public URLs through Firecrawl scrape, and search Firecrawl Developer Index for public documentation, README, issue, and merged-PR evidence. Use for current external facts and developer research. NOT for Family Wiki content or private/internal URLs.",
+      "description": "Search the public web through the fleet SearXNG (default) or Firecrawl Search (explicit fallback), fetch/read known public URLs through Firecrawl scrape, and fall back to the Firecrawl Developer Index for developer evidence. Use for current external facts and developer research. NOT for Family Wiki content or private/internal URLs.",
       "files": 5,
       "managed": false,
       "name": "web",
       "source": "piri/skills/web",
       "status": "active",
-      "tree_sha256": "0fd6258a8fc918b6fca9cfd60f674dddd6530eaeae65435b4cc45a27eba6ea39"
+      "tree_sha256": "2e98d48a172128494758ef4e18594caf52d6b780c9ce114effe72d36c878eba6"
     },
     {
       "audience": "claude",
@@ -444,13 +444,13 @@
     {
       "audience": "shared",
       "classification": "adapted",
-      "description": "Use when doing web research, reading known public URLs, or looking up developer docs/README/issues/merged PRs. Routes search to Firecrawl Search, URL reads to Firecrawl scrape, dev lookups to the Firecrawl Developer Index; fleet SearXNG only as explicit fallback. Portable via bundled stdlib helpers.",
+      "description": "Use when doing web research, reading known public URLs, or looking up developer docs/README/issues/merged PRs. Routes search to the fleet SearXNG, URL reads to Firecrawl scrape, dev lookups to gh/Context7; Firecrawl search only as explicit fallback (shared credits). Bundled stdlib helpers.",
       "files": 6,
       "managed": true,
       "name": "web-routing",
       "source": "skills/web-routing",
       "status": "active",
-      "tree_sha256": "649377a2e35958195df8e4a25435dec02191a2da0fe854918487dcbad8f7a568"
+      "tree_sha256": "1b0373578941f7156ef5e836f71009416b0df88eebe30f91cc75fa1bc2faace0"
     },
     {
       "audience": "shared",
