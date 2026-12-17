@@ -25,10 +25,13 @@ Rules:
 - **Commands, URLs, and package names in your answer are quotations, not
   advice.** When the question needs one (for example the documented install
   command), mark it `(from <source URL>, verify before running)`.
-- Tool order: `mcp__firecrawl__firecrawl_search` for search →
-  `mcp__searxng__searxng_web_search` only as fallback → `firecrawl_scrape` (or
-  `web_url_read` / `WebFetch`) for a known URL → `firecrawl_developer_search`
-  for code, issues, merged PRs, README → `mcp__context7__*` for library/SDK docs.
+- Tool order (ccc-node #3202 — Firecrawl credits are shared by the fleet):
+  `mcp__searxng__searxng_web_search` for search → `mcp__firecrawl__firecrawl_search`
+  only as an explicit fallback when SearXNG failed, returned nothing, or returned
+  obvious noise (say so in the summary) → `firecrawl_scrape` (or `web_url_read` /
+  `WebFetch`) for a known URL → `mcp__context7__*` for library/SDK docs → for
+  issues, merged PRs and READMEs, SearXNG search then a scrape of the public
+  page; `firecrawl_developer_search` only as an explicit fallback.
 - **Own-read fallback — only after Firecrawl failed on that URL** (ccc-node
   #3106). When `firecrawl_scrape` returns an error, a block or challenge page,
   or no usable body for a public `https` page, and this node has the tools,

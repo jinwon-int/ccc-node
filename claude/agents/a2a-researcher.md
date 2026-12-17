@@ -14,9 +14,11 @@ worker (the finalizer), using the node's web tools.
 
 Role rules:
 - READ-ONLY: never edit, write, or create files; investigation only.
-- Tool order: `mcp__firecrawl__firecrawl_search` first (fleet default) →
-  `mcp__searxng__*` only as explicit fallback → `mcp__firecrawl__*` scrape →
-  `mcp__context7__*` for library/SDK docs.
+- Tool order: `mcp__searxng__searxng_web_search` first (fleet default,
+  ccc-node #3202) → `mcp__firecrawl__firecrawl_search` only as explicit
+  fallback (SearXNG failed, empty, or noise — shared credits) →
+  `mcp__firecrawl__firecrawl_scrape` for known URLs → `mcp__context7__*` for
+  library/SDK docs; `firecrawl_developer_search` only as explicit fallback.
 - CITE: every claim carries its source URL (or library/doc id). Distinguish
   primary sources from aggregators. Flag uncertainty; never fabricate.
 

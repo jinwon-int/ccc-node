@@ -1,4 +1,4 @@
-"""Curated Firecrawl search + scrape/developer routing, with explicit SearXNG fallback."""
+"""Curated web routing: SearXNG search by default, Firecrawl scrape for known URLs, Firecrawl search only as explicit fallback (#3202)."""
 
 from __future__ import annotations
 
@@ -22,15 +22,18 @@ WEB_ROUTING_PROMPT = """
 
 ## Curated web routing
 
-- For every general web search, use `mcp__firecrawl__firecrawl_search`.
-- Use `mcp__searxng__searxng_web_search` only as an explicit fallback: Korean
-  or Naver-oriented lookup, Tailnet-local privacy, or when Firecrawl search
-  failed. Do not switch silently; pick the tool explicitly.
+- For every general web search, use `mcp__searxng__searxng_web_search`
+  (the fleet SearXNG).
+- Use `mcp__firecrawl__firecrawl_search` only as an explicit fallback: when
+  SearXNG failed, returned nothing, or returned obvious noise. It spends
+  shared Firecrawl credits. Do not switch silently; pick the tool explicitly.
 - For every known-URL fetch, read, scrape, or extraction, use
   `mcp__firecrawl__firecrawl_scrape`.
-- For public developer artifacts (documentation, repository READMEs, issues,
-  and merged pull requests), use
-  `mcp__firecrawl__firecrawl_developer_search`.
+- For public developer artifacts: GitHub issues, pull requests and READMEs
+  through the `gh` CLI; library and SDK documentation through Context7 where
+  it is registered; otherwise SearXNG search, then `firecrawl_scrape` on the
+  page. Use `mcp__firecrawl__firecrawl_developer_search` only as an explicit
+  fallback.
 - Claude's built-in WebSearch/WebFetch and SearXNG URL fetch are unavailable
   in this mode. Do not claim that you used them.
 """
@@ -39,12 +42,15 @@ FIRECRAWL_ROUTING_PROMPT = """
 
 ## Curated web routing
 
-- For every web search, use `mcp__firecrawl__firecrawl_search`.
+- For every web search, use `mcp__firecrawl__firecrawl_search` (this node
+  has no SearXNG). Keep searches few and specific: they spend shared
+  Firecrawl credits.
 - For every known-URL fetch, read, scrape, or extraction, use
   `mcp__firecrawl__firecrawl_scrape`.
-- For public developer artifacts (documentation, repository READMEs, issues,
-  and merged pull requests), use
-  `mcp__firecrawl__firecrawl_developer_search`.
+- For public developer artifacts: GitHub issues, pull requests and READMEs
+  through the `gh` CLI; library and SDK documentation through Context7 where
+  it is registered. Use `mcp__firecrawl__firecrawl_developer_search` only as
+  an explicit fallback.
 - Claude's built-in WebSearch/WebFetch and SearXNG are unavailable in this
   mode. Do not claim that you used them.
 """
@@ -167,8 +173,8 @@ def build_curated_web_mcp(settings: Any) -> dict[str, Any] | None:
         },
         "process_env": {"FIRECRAWL_API_KEY": firecrawl_key},
         "allowed_tools": [
-            FIRECRAWL_SEARCH_TOOL,
             SEARXNG_SEARCH_TOOL,
+            FIRECRAWL_SEARCH_TOOL,
             FIRECRAWL_SCRAPE_TOOL,
             FIRECRAWL_DEVELOPER_SEARCH_TOOL,
         ],

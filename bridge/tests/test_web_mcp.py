@@ -46,8 +46,8 @@ def test_curated_web_mcp_builds_search_scrape_and_developer_index(tmp_path: Path
     options = build_curated_web_mcp(_settings(tmp_path))
     assert options is not None
     assert options["allowed_tools"] == [
-        FIRECRAWL_SEARCH_TOOL,
         SEARXNG_SEARCH_TOOL,
+        FIRECRAWL_SEARCH_TOOL,
         FIRECRAWL_SCRAPE_TOOL,
         FIRECRAWL_DEVELOPER_SEARCH_TOOL,
     ]
@@ -63,6 +63,31 @@ def test_curated_web_mcp_builds_search_scrape_and_developer_index(tmp_path: Path
     }
     assert "env" not in options["mcp_servers"]["firecrawl"]
     assert options["process_env"] == {"FIRECRAWL_API_KEY": "fc-test-secret"}
+
+
+def test_curated_routing_searches_with_searxng_and_keeps_firecrawl_as_fallback() -> None:
+    """#3202: search goes to the fleet SearXNG; Firecrawl search and the
+    Developer Index are explicit fallbacks only; known-URL reads stay on
+    Firecrawl scrape (shared credits)."""
+    prompt = web_mcp.WEB_ROUTING_PROMPT
+    lines = [line.strip() for line in prompt.splitlines()]
+    search_rule = next(line for line in lines if line.startswith("- For every general web search"))
+    assert SEARXNG_SEARCH_TOOL in search_rule
+    assert FIRECRAWL_SEARCH_TOOL not in search_rule
+    fallback = prompt[prompt.index(FIRECRAWL_SEARCH_TOOL) - 40:prompt.index(FIRECRAWL_SEARCH_TOOL) + 120]
+    assert "only as an explicit fallback" in fallback
+    assert f"use\n  `{FIRECRAWL_SCRAPE_TOOL}`" in prompt
+    developer = prompt[prompt.index("public developer artifacts"):]
+    assert "`gh` CLI" in developer and "Context7" in developer
+    assert developer.index("`gh` CLI") < developer.index(FIRECRAWL_DEVELOPER_SEARCH_TOOL)
+    assert "only as an explicit\n  fallback" in developer or "only as an explicit fallback" in developer
+
+
+def test_firecrawl_only_mode_prefers_gh_and_context7_for_developer_artifacts() -> None:
+    prompt = web_mcp.FIRECRAWL_ROUTING_PROMPT
+    developer = prompt[prompt.index("public developer artifacts"):]
+    assert developer.index("`gh` CLI") < developer.index(FIRECRAWL_DEVELOPER_SEARCH_TOOL)
+    assert SEARXNG_SEARCH_TOOL not in prompt
 
 
 def test_firecrawl_mode_builds_search_scrape_and_developer_without_searxng(

@@ -1,6 +1,6 @@
 ---
 name: web-routing
-description: Use when doing web research, reading known public URLs, or looking up developer docs/README/issues/merged PRs. Routes search to Firecrawl Search, URL reads to Firecrawl scrape, dev lookups to the Firecrawl Developer Index; fleet SearXNG only as explicit fallback. Portable via bundled stdlib helpers.
+description: Use when doing web research, reading known public URLs, or looking up developer docs/README/issues/merged PRs. Routes search to the fleet SearXNG, URL reads to Firecrawl scrape, dev lookups to gh/Context7; Firecrawl search only as explicit fallback (shared credits). Bundled stdlib helpers.
 ---
 
 # Fleet web routing — all harnesses
@@ -14,9 +14,10 @@ Keep these retrieval surfaces separate. Two equivalent transports exist:
   the Danso state home `$CCC_DANSO_STATE_DIR/home/.pi/agent/skills/`, …). Run
   them with the shell tool on any harness. The Piri lane ships the same helpers
   as its native `web` skill.
-- **MCP tools (where registered).** `mcp__firecrawl__firecrawl_search`,
-  `mcp__firecrawl__firecrawl_scrape`, `mcp__firecrawl__firecrawl_developer_search`,
-  and `mcp__searxng__searxng_web_search` cover the same routes on nodes that
+- **MCP tools (where registered).** `mcp__searxng__searxng_web_search`,
+  `mcp__firecrawl__firecrawl_scrape`, `mcp__firecrawl__firecrawl_search` and
+  `mcp__firecrawl__firecrawl_developer_search` (the last two as explicit
+  fallbacks) cover the same routes on nodes that
   registered them (on Claude lanes via the `mcp-add` skill). If neither
   transport is available, report the gap instead of silently switching
   providers.
@@ -49,36 +50,35 @@ Credentials resolve the same way for the helpers on every lane:
 a key the request carries no `Authorization` header and the configured provider
 decides whether anonymous access is accepted.
 
-## General web search — Firecrawl Search default
+## General web search — fleet SearXNG default (#3202)
 
 ```bash
 python3 <skill-root>/scripts/web_search.py "검색어" [--limit 5]
 ```
 
 - Broad web search, current events, news, comparisons, finding an unknown URL.
-- Prints up to 10 numbered results. Exit 64 = usage/provider error; exit 69 =
-  Firecrawl request failure; exit 70 = unusable response shape. Report the
-  failure instead of silently changing providers.
-- Explicit fallback only: `--provider searxng` for Korean/Naver-oriented
-  lookup, Tailnet-local privacy, or when Firecrawl search failed (exit 69) or
-  returned junk — never an automatic chain. The `mcp__searxng__searxng_web_search`
-  tool follows the same policy on lanes that have it.
-- **Pick the provider by the query, before searching** (it is still a
-  deliberate choice, not a fallback chain):
-
-  | Query | Provider |
-  |---|---|
-  | English, technical, official docs, release notes, error messages | Firecrawl (default) |
-  | Korean-language local/life info (places, shops, Naver blogs) | `--provider searxng` |
-  | Korean law, courts, public agencies, administrative procedure | `--provider searxng` |
-  | Korean query where an English/official source is the goal | Firecrawl first |
-
-  A 7-query side-by-side (2026-10-27) found Firecrawl ahead on English and
-  technical queries (official docs ranked first, less spam), while SearXNG's
-  Naver-backed results ranked Korean government and local sources higher.
-  SearXNG returns titles that may not match the URL (SEO spam); check the URL
-  before citing. Its upstream engines throttle or CAPTCHA under load, so
-  `unresponsive_engines` can shrink a result set without an error.
+  Prints up to 10 numbered results. Exit 64 = usage/provider error (including
+  no `SEARXNG_URL`); exit 69 = request failure (all SearXNG instances, or
+  Firecrawl under `--provider firecrawl`); exit 70 = unusable response shape.
+- **Why SearXNG first (owner decision 2026-12-17, ccc-node #3202):** the whole
+  fleet shares one Firecrawl plan, and it was running out (3,767 of 8,000
+  credits in the first 7 days of the 2026-12 period). The 2026-08-29 decision
+  that made Firecrawl the default search is replaced. Firecrawl stays the
+  known-URL reader (next section).
+- **Explicit fallback only:** `--provider firecrawl` (or
+  `mcp__firecrawl__firecrawl_search`) when SearXNG failed (exit 69), returned
+  nothing, or returned obvious noise for the query — never an automatic chain,
+  and say in the report that you fell back. A node with no SearXNG at all sets
+  `WEB_SEARCH_PROVIDER=firecrawl` (environment, else `~/.hermes/.env`) instead
+  of passing the flag every time.
+- Search quality, measured 2026-10-27 on a 7-query side-by-side: Firecrawl
+  ranked official English docs first with less spam; SearXNG's Naver-backed
+  results ranked Korean government and local sources higher. So for an English
+  technical query, read SearXNG's results critically and fall back to Firecrawl
+  when they are spam. SearXNG returns titles that may not match the URL (SEO
+  spam); check the URL before citing. Its upstream engines throttle or CAPTCHA
+  under load, so `unresponsive_engines` can shrink a result set without an
+  error.
 - SearXNG language: the helper sends `language=ko` for queries containing
   Hangul and `language=en` otherwise (`--lang auto`, the default). Override
   with `--lang all|ko|en|en-US|…` or a node default `SEARXNG_LANGUAGE`
@@ -150,22 +150,32 @@ checked 2026-11-30 from a fleet VPS; the same table lives in
   (X search or timelines, live Reddit search), Instagram/LinkedIn scraping,
   and installing third-party reader CLIs such as rsrc.
 
-## Developer and GitHub artifacts — Firecrawl Developer Index
+## Developer and GitHub artifacts — `gh` and Context7 first (#3202)
 
-```bash
-python3 <skill-root>/scripts/web_developer.py "how was this bug fixed?" \
-  [--limit 5] [--type issue] [--type pull_request] [--repo owner/repo]
-```
+- **GitHub issues, pull requests, READMEs, releases:** the authenticated `gh`
+  CLI (`gh search issues|prs "<query>" --repo owner/repo`, `gh issue view`,
+  `gh pr view`, `gh api repos/<owner>/<repo>/readme`). No Firecrawl credits;
+  general repository state and writes already use `gh` under fleet policy.
+- **Library and SDK documentation:** Context7 (`mcp__context7__resolve-library-id`
+  then `mcp__context7__query-docs`) where it is registered.
+- **Otherwise:** SearXNG search (above), then Firecrawl scrape of the
+  documentation page you picked.
+- **Explicit fallback — Firecrawl Developer Index** (spends shared credits):
 
-- Public developer evidence with matched passages: official documentation and
-  API behavior, repository README passages, error reports in issues, and fixes
-  in merged pull requests. Endpoint contract field-verified 2026-09-18 against
+  ```bash
+  python3 <skill-root>/scripts/web_developer.py "how was this bug fixed?" \
+    [--limit 5] [--type issue] [--type pull_request] [--repo owner/repo]
+  ```
+
+  Public developer evidence with matched passages (official docs, README
+  passages, issue reports, merged-PR fixes) when the routes above found
+  nothing usable. Endpoint contract field-verified 2026-09-18 against
   https://docs.firecrawl.dev/api-reference/endpoint/developer-search. Exits:
   2 = bad usage, 65 = unsupported `--type`, 69 = Firecrawl failure, 70 =
-  unusable response shape.
-- This index does not search source code or private repositories. Use local
-  repo search or authenticated `gh` for those cases. General GitHub repository
-  state and writes continue to use the authenticated `gh` CLI under fleet policy.
+  unusable response shape. `mcp__firecrawl__firecrawl_developer_search` is the
+  same fallback on lanes that have it.
+- None of these search source code in private repositories. Use local repo
+  search or authenticated `gh` for that.
 
 ## Evidence rules
 

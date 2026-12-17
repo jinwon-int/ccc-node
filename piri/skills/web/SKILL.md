@@ -1,51 +1,52 @@
 ---
 name: web
-description: Search the public web through Firecrawl Search (default) or explicit fleet SearXNG, fetch/read known public URLs through Firecrawl scrape, and search Firecrawl Developer Index for public documentation, README, issue, and merged-PR evidence. Use for current external facts and developer research. NOT for Family Wiki content or private/internal URLs.
+description: Search the public web through the fleet SearXNG (default) or Firecrawl Search (explicit fallback), fetch/read known public URLs through Firecrawl scrape, and fall back to the Firecrawl Developer Index for developer evidence. Use for current external facts and developer research. NOT for Family Wiki content or private/internal URLs.
 ---
 
-# web — Firecrawl search + fetch/developer evidence
+# web — SearXNG search + Firecrawl fetch/developer evidence
 
 Three stdlib-only helpers live in this skill directory (next to this
 SKILL.md). Run them with the bash tool; the commands below reference them
 relative to the skill root (`<skill-root>` = the directory containing this
 SKILL.md), so they hold for any install layout — do not hardcode an install
 prefix. `~/.piri/agent/skills/web` is where `setup.sh` installs this skill and
-is still a live path, but it is not the only layout. Keep the routes distinct: general search stays on Firecrawl Search;
-known-URL reads and developer artifact retrieval use Firecrawl scrape / Developer
-Index. Fleet SearXNG is an explicit opt-in only — never a silent fallback.
+is still a live path, but it is not the only layout. Keep the routes distinct
+(ccc-node #3202 — the fleet shares one Firecrawl plan): general search uses the
+fleet SearXNG; known-URL reads use Firecrawl scrape; Firecrawl Search and the
+Developer Index are explicit fallbacks only — never a silent chain.
 
-## General web search — Firecrawl Search default
+## General web search — fleet SearXNG default
 
 ```bash
 python3 <skill-root>/web_search.py "검색어" [--limit 5]
 ```
 
+- Queries the canonical Seoseo SearXNG endpoint (`SEARXNG_URL` can override it
+  with comma-separated fallbacks). Endpoint value field-verified on 2026-09-18;
+  ownership and failover runbook are maintained in the Family Wiki
+  (`pages/services/searxng.md`).
+- Prints up to 10 numbered results: title / URL / snippet. SearXNG titles may
+  not match the URL (SEO spam) — check the URL before citing.
+- Exit 64 = missing/invalid command usage or provider; exit 69 = SearXNG
+  instances unavailable; exit 70 = unusable response shape. Report the failure
+  instead of silently changing providers.
+
+## Explicit fallback search — Firecrawl Search
+
+```bash
+python3 <skill-root>/web_search.py "검색어" --provider firecrawl [--limit 5]
+```
+
+- Use this only when SearXNG failed (exit 69), returned nothing, or returned
+  obvious noise — it spends shared Firecrawl credits. Never chain it
+  automatically inside the helper, and say in the answer that you fell back.
 - Queries Firecrawl Search (`FIRECRAWL_API_URL`, optional `FIRECRAWL_API_KEY`;
   otherwise `~/.hermes/.env` `FIRECRAWL_API_KEY`). Without a resolved key, the
   request has no `Authorization` header; the configured provider determines
   whether anonymous access is accepted.
-- Prints up to 10 numbered results: title / URL / snippet / engine=`firecrawl`.
-- Exit 64 = missing/invalid command usage or provider; exit 69 = Firecrawl
-  request failure or unsuccessful response; exit 70 = unusable response shape.
-  Report the failure instead of silently changing providers. Do not retry the
-  same query on SearXNG unless the user asked or Firecrawl hits are clearly
-  off-topic.
-
-## Explicit fallback search — SearXNG only when requested
-
-```bash
-python3 <skill-root>/web_search.py "검색어" --provider searxng [--limit 5]
-```
-
-- Use this for Korean/Naver-oriented lookup, Tailnet-local privacy, or when
-  Firecrawl search failed (exit 69) / returned junk. Never chain it
-  automatically inside the helper.
-- Queries the canonical Seoseo SearXNG endpoint (`SEARXNG_URL` can override it
-  with comma-separated fallbacks).
-- Endpoint value field-verified on 2026-09-18; ownership and failover runbook
-  are maintained in the Family Wiki (`pages/services/searxng.md`).
-- Exit 69 = SearXNG instances unavailable; exit 64 = missing/invalid command
-  usage or provider.
+- A node with no SearXNG sets `WEB_SEARCH_PROVIDER=firecrawl` instead of
+  passing the flag every time.
+- Exit 69 = Firecrawl request failure or unsuccessful response.
 
 ## Known-URL fetch — Firecrawl only
 
@@ -76,7 +77,12 @@ python3 <skill-root>/web_fetch.py "https://example.com/page" [--max-chars 6000]
   endpoint or credential, Firecrawl request failure, or unsuccessful response; exit 70 = no
   page or extractable markdown.
 
-## Developer/GitHub artifacts — Firecrawl Developer Index
+## Developer/GitHub artifacts — Firecrawl Developer Index (explicit fallback)
+
+First try routes that spend no Firecrawl credits (ccc-node #3202): GitHub
+issues, pull requests and READMEs through the `gh` CLI where it is available,
+then a SearXNG search plus a Firecrawl scrape of the page you picked. Use the
+Developer Index below only when those found nothing usable.
 
 ```bash
 python3 <skill-root>/web_developer.py \
@@ -91,10 +97,9 @@ python3 <skill-root>/web_developer.py \
   https://docs.firecrawl.dev/api-reference/endpoint/developer-search
 - Searches public documentation, repository READMEs, issues, and merged pull
   requests and includes matched passages.
-- Prefer this route for library/API behavior, error messages, known bugs, and
-  fix history. It does not search source code or private repositories.
-- General news, opinion, and broad discovery remain Firecrawl Search unless a
-  second look via `--provider searxng` is justified.
+- Matched passages help for library/API behavior, error messages, known bugs,
+  and fix history. It does not search source code or private repositories.
+- General news, opinion, and broad discovery stay on SearXNG search.
 - Exit 2 = invalid command-line syntax; exit 65 = unsupported artifact type;
   exit 69 = invalid API endpoint or credential, Firecrawl request failure, or
   unsuccessful response; exit 70 = unusable response shape.
