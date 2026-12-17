@@ -144,5 +144,41 @@ printf 'relay node only\n' > "$NROOT/x.sh"; git -C "$NROOT" add -A
 ok "node-named path prefix does not trigger repo-wide" \
   "bash '$SCAN' --repo-wide --root '$NROOT' --update-baseline >'$TMP/out' 2>&1 && ! grep -qvE '^#' '$NROOT/scripts/canon-node-name-baseline.txt'"
 
+# 12. --file: the repo-wide verdict for one file (post-edit hook input). The
+#     fixture lines are copied from make_repo so this file names no new node.
+FR="$TMP/filemode"; make_repo "$FR"
+bash "$SCAN" --repo-wide --root "$FR" --update-baseline >/dev/null 2>&1
+ok "file: a baseline file at its count passes" \
+  "bash '$SCAN' --file src/fleet.sh --root '$FR' >'$TMP/out' 2>&1 && grep -q 'matches the baseline (2 hits)' '$TMP/out'"
+ok "file: a clean file passes" "bash '$SCAN' --file '$FR/src/clean.sh' --root '$FR' >'$TMP/out' 2>&1"
+ok "file: CHANGELOG.md is outside the scan" \
+  "bash '$SCAN' --file CHANGELOG.md --root '$FR' >'$TMP/out' 2>&1 && grep -q 'outside the scan' '$TMP/out'"
+sed -n 1p "$FR/src/fleet.sh" >> "$FR/src/fleet.sh"
+rc=0; bash "$SCAN" --file src/fleet.sh --root "$FR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+ok "file: growth fails with GREW and the hit lines" \
+  "[ $rc = 1 ] && grep -qE '^canon-node-name-scan \(file\): GREW 2 -> 3  src/fleet.sh$' '$TMP/err' && grep -qE '^src/fleet.sh:3: ' '$TMP/err' && grep -q 'do not extend the baseline' '$TMP/err'"
+cp "$FR/src/fleet.sh" "$FR/src/untracked.sh"
+rc=0; bash "$SCAN" --file src/untracked.sh --root "$FR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+ok "file: an untracked new file is checked as NEW" "[ $rc = 1 ] && grep -q 'NEW 3  src/untracked.sh' '$TMP/err'"
+mkdir -p "$FR/skills/demo"; cp "$FR/src/clean.sh" "$FR/skills/demo/SKILL.md"
+ok "file: a clean canon file passes" "bash '$SCAN' --file skills/demo/SKILL.md --root '$FR' >'$TMP/out' 2>&1"
+sed -n 1p "$FR/src/fleet.sh" > "$FR/skills/demo/SKILL.md"
+rc=0; bash "$SCAN" --file skills/demo/SKILL.md --root "$FR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+ok "file: any hit under the canon fails as CANON" "[ $rc = 1 ] && grep -q 'CANON 1  skills/demo/SKILL.md' '$TMP/err' && grep -q '#1446' '$TMP/err'"
+printf 'role wording now\n' > "$FR/src/fleet.sh"
+rc=0; bash "$SCAN" --file src/fleet.sh --root "$FR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+ok "file: a shrink asks to lock the baseline in, without hit lines" \
+  "[ $rc = 1 ] && grep -q 'SHRANK 2 -> 0  src/fleet.sh' '$TMP/err' && grep -q 'update-baseline' '$TMP/err' && ! grep -qE '^src/' '$TMP/err'"
+rc=0; bash "$SCAN" --file /etc/hostname --root "$FR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+ok "file: a path outside the root is a usage error" "[ $rc = 2 ] && grep -q 'outside' '$TMP/err'"
+rc=0; bash "$SCAN" --file src/missing.sh --root "$FR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+ok "file: a missing file is a usage error" "[ $rc = 2 ]"
+rm "$FR/scripts/canon-node-name-baseline.txt"
+rc=0; bash "$SCAN" --file src/clean.sh --root "$FR" >"$TMP/out" 2>"$TMP/err" || rc=$?
+ok "file: a missing baseline is a usage error, as in repo-wide" "[ $rc = 2 ] && grep -q 'baseline not found' '$TMP/err'"
+printf 'relay node only\n' > "$NROOT/y.sh"
+ok "file: a node-named path prefix does not trigger" \
+  "bash '$SCAN' --file y.sh --root '$NROOT' >'$TMP/out' 2>&1"
+
 echo "PASS=$pass FAIL=$fail"
 [ "$fail" -eq 0 ]
