@@ -21,6 +21,7 @@
 //   blackout ["HH:MM-HH:MM"]     -> blackout (KST, e.g. a scheduled job's slot)
 //   lease=true                   -> shared screen: device_lease.py acquire/release
 //   home_only=true               -> only on one of home_ssids (Wi-Fi)
+//   via="host" [ssh_port=N]      -> reach the phone through that fleet host (its key, its network)
 //   idle_only=true               -> only while its screen is off; put back to sleep after
 // plus live checks: adb reachable, USB debugging on (Chrome opens its DevTools
 // socket only then), no secure lock screen, per-device min interval, cooldown
@@ -223,6 +224,9 @@ export function loadConfig(file) {
     if (!/^[A-Za-z0-9._-]+$/.test(d.name) || !/^[A-Za-z0-9._@-]+$/.test(d.ssh)) throw new Error(`bad device name/ssh: ${d.name}`);
     const serial = d.serial ?? cfg.serial;
     if (!/^[A-Za-z0-9._:-]+$/.test(serial)) throw new Error(`bad serial for ${d.name}`);
+    if (d.via !== undefined && (typeof d.via !== "string" || !/^[A-Za-z0-9._@-]+$/.test(d.via))) throw new Error(`bad via for ${d.name}`);
+    if (d.ssh_port !== undefined && !(Number.isInteger(d.ssh_port) && d.ssh_port > 0 && d.ssh_port < 65536)) throw new Error(`bad ssh_port for ${d.name}`);
+    if (d.via && d.lease) throw new Error(`${d.name}: lease is not supported through via (device_lease.py needs a direct ssh target)`);
     cfg.devices.push({ ...d, serial });
   }
   cfg.lease_script = raw.lease_script || path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "device_lease.py");
@@ -258,9 +262,40 @@ const SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "Contro
   "-o", `ControlPath=${path.join(CM_DIR, "cm-%C")}`, "-o", "ControlPersist=120"];
 try { fs.mkdirSync(CM_DIR, { recursive: true, mode: 0o700 }); } catch {}
 
+// Inner hop (run on the via host) and CDP tunnels: plain connections, no multiplexing,
+// so ending the ssh process ends its forwards (and, with -tt, the inner hop).
+const PLAIN_SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8"];
+const TUNNEL_OPTS = [...PLAIN_SSH_OPTS, "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ExitOnForwardFailure=yes"];
+
+/**
+ * ssh argv (without the binary) that runs `words` on the device. A device with
+ * `via` is reached through that host — the via host's own key and network make
+ * the inner hop — so a phone that trusts only one fleet node keeps that
+ * boundary. All words are validated identifiers or fixed strings.
+ */
+export function sshArgv(dev, words) {
+  const port = dev.ssh_port ? ["-p", String(dev.ssh_port)] : [];
+  if (!dev.via) return [...SSH_OPTS, ...port, dev.ssh, ...words];
+  return [...SSH_OPTS, dev.via, "ssh", ...PLAIN_SSH_OPTS, ...port, dev.ssh, ...words];
+}
+
+/**
+ * ssh argv for the CDP tunnel to the phone's forwarded DevTools port. Through
+ * `via` it is two hops: local -> via:viaPort -> phone:phonePort; -tt gives the
+ * outer session a tty so the inner ssh gets SIGHUP (and drops its forward)
+ * when the outer one ends.
+ */
+export function tunnelArgv(dev, local, phonePort, viaPort) {
+  const port = dev.ssh_port ? ["-p", String(dev.ssh_port)] : [];
+  if (!dev.via) return [...TUNNEL_OPTS, "-N", ...port, "-L", `127.0.0.1:${local}:127.0.0.1:${phonePort}`, dev.ssh];
+  return [...TUNNEL_OPTS, "-tt", "-L", `127.0.0.1:${local}:127.0.0.1:${viaPort}`, dev.via,
+    "ssh", ...PLAIN_SSH_OPTS, "-o", "ExitOnForwardFailure=yes", "-N", ...port, "-L", `127.0.0.1:${viaPort}:127.0.0.1:${phonePort}`, dev.ssh];
+}
+
 function sshRun(dev, script, timeoutMs = 20000) {
-  // The remote side reads the script from stdin: no quoting of user data on argv.
-  return run("ssh", [...SSH_OPTS, dev.ssh, "sh", "-s"], { timeoutMs, input: script });
+  // The remote side reads the script from stdin (through both hops with via):
+  // no quoting of user data on argv.
+  return run("ssh", sshArgv(dev, ["sh", "-s"]), { timeoutMs, input: script });
 }
 
 // `</dev/null` keeps adb from eating the rest of a script fed to `sh -s` on stdin.
@@ -318,7 +353,7 @@ async function withPhoneChrome(cfg, dev, probe, fn) {
   const sessionId = `phone-search-${process.pid}`;
   // Resources are recorded here as soon as they exist, so the cleanup below
   // also catches the ones a step created after the deadline fired.
-  const res = { leased: false, tunnel: null, phonePort: null, restore: [], aborted: false };
+  const res = { leased: false, tunnel: null, phonePort: null, viaPort: null, restore: [], aborted: false };
   const work = async () => {
     if (dev.lease) {
       const l = await leaseOp(cfg, dev, "acquire", sessionId);
@@ -356,12 +391,19 @@ async function withPhoneChrome(cfg, dev, probe, fn) {
     if (!(port > 0)) throw new Error(`adb forward failed: ${f.err.trim().slice(0, 120)}`);
     res.phonePort = port;
     if (res.aborted) return null;
-    const local = await freePort();
-    res.tunnel = spawn("ssh", [...SSH_OPTS, "-N", "-o", "ExitOnForwardFailure=yes", "-L", `127.0.0.1:${local}:127.0.0.1:${port}`, dev.ssh], { stdio: "ignore" });
-    let ver = null;
-    for (let i = 0; i < 40 && !ver && !res.aborted; i++) {
-      await sleep(250);
-      try { ver = await (await fetch(`http://127.0.0.1:${local}/json/version`, { signal: AbortSignal.timeout(1500) })).json(); } catch {}
+    let ver = null, local = 0;
+    // Through via, the via host's port is picked at random; a taken port ends
+    // the tunnel at once (ExitOnForwardFailure) and the next attempt picks another.
+    for (let attempt = 0; attempt < (dev.via ? 3 : 1) && !ver && !res.aborted; attempt++) {
+      if (res.tunnel) { res.tunnel.kill("SIGTERM"); res.tunnel = null; }
+      local = await freePort();
+      res.viaPort = dev.via ? 41000 + Math.floor(Math.random() * 8000) : null;
+      res.tunnel = spawn("ssh", tunnelArgv(dev, local, port, res.viaPort), { stdio: "ignore" });
+      const tunnel = res.tunnel;
+      for (let i = 0; i < 40 && !ver && !res.aborted && tunnel.exitCode === null; i++) {
+        await sleep(250);
+        try { ver = await (await fetch(`http://127.0.0.1:${local}/json/version`, { signal: AbortSignal.timeout(1500) })).json(); } catch {}
+      }
     }
     if (!ver?.webSocketDebuggerUrl) throw new Error("devtools endpoint not reachable");
     mark("connect");
@@ -383,6 +425,9 @@ async function withPhoneChrome(cfg, dev, probe, fn) {
     // A step still in flight (deadline case) gets a short grace period to record what it created.
     await Promise.race([job.catch(() => {}), sleep(3000)]);
     if (res.tunnel) res.tunnel.kill("SIGTERM");
+    if (dev.via && res.viaPort && res.phonePort) {
+      await run("ssh", [...SSH_OPTS, dev.via, "pkill", "-f", `127.0.0.1:${res.viaPort}:127.0.0.1:${res.phonePort}`]);
+    }
     if (res.phonePort) await sshRun(dev, `${A} forward --remove tcp:${res.phonePort}`);
     for (const c of res.restore) await sshRun(dev, c);
     if (res.leased) await leaseOp(cfg, dev, "release", sessionId);
@@ -669,6 +714,12 @@ async function main() {
   process.stdout.write(JSON.stringify(r, null, 2) + "\n");
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+/** True when this file is the entry point — also when started through a symlink. */
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return fs.realpathSync(fileURLToPath(import.meta.url)) === fs.realpathSync(process.argv[1]); } catch { return false; }
+}
+
+if (isMain()) {
   main().catch((e) => { process.stderr.write(`phone-search: ${e.message || e}\n`); process.exit(1); });
 }

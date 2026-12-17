@@ -1,9 +1,12 @@
 // Unit tests for the pure parts of phone_search.mjs (#3206). No phone, no network.
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import {
-  DEFAULTS, buildSearchUrl, cacheKey, eligibility, inWindow, isGoogleRedirect, kstMinutes,
-  mobileUserAgent, normalizeResults, parseProbe, parseWindow, pickDevice, shq,
+  DEFAULTS, buildSearchUrl, cacheKey, eligibility, inWindow, isGoogleRedirect, kstMinutes, loadConfig,
+  mobileUserAgent, normalizeResults, parseProbe, parseWindow, pickDevice, shq, sshArgv, tunnelArgv,
 } from "./phone_search.mjs";
 
 // 2026-12-17 12:00 KST == 03:00 UTC
@@ -120,4 +123,39 @@ test("isGoogleRedirect", () => {
 test("mobileUserAgent keeps the major version", () => {
   assert.match(mobileUserAgent("Chrome/159.0.8154.58"), /Chrome\/159\.0\.0\.0 Mobile Safari/);
   assert.match(mobileUserAgent(undefined), /Chrome\/158\.0\.0\.0 Mobile/);
+});
+
+test("sshArgv: direct, with port, and through via", () => {
+  const direct = sshArgv({ ssh: "phone-a" }, ["sh", "-s"]);
+  assert.deepEqual(direct.slice(-3), ["phone-a", "sh", "-s"]);
+  assert.ok(direct.includes("ControlMaster=auto"));
+  const port = sshArgv({ ssh: "u@10.0.0.2", ssh_port: 8022 }, ["sh", "-s"]);
+  assert.deepEqual(port.slice(-5), ["-p", "8022", "u@10.0.0.2", "sh", "-s"]);
+  const via = sshArgv({ ssh: "u@10.0.0.2", ssh_port: 8022, via: "hop" }, ["sh", "-s"]);
+  const i = via.indexOf("hop");
+  assert.ok(i > 0 && via[i + 1] === "ssh", "outer hop runs ssh on the via host");
+  assert.deepEqual(via.slice(-5), ["-p", "8022", "u@10.0.0.2", "sh", "-s"]);
+  assert.ok(!via.slice(i).some((w) => /ControlMaster/.test(w)), "inner hop is a plain connection");
+});
+
+test("tunnelArgv: one forward direct, two chained forwards through via", () => {
+  const direct = tunnelArgv({ ssh: "phone-a" }, 5000, 37000, null);
+  assert.ok(direct.includes("-N") && direct.includes("127.0.0.1:5000:127.0.0.1:37000"));
+  assert.ok(direct.includes("ControlPath=none"), "tunnel never rides a shared master");
+  const via = tunnelArgv({ ssh: "u@10.0.0.2", ssh_port: 8022, via: "hop" }, 5000, 37000, 42000);
+  assert.ok(via.includes("-tt"), "inner hop gets SIGHUP when the outer session ends");
+  assert.ok(via.includes("127.0.0.1:5000:127.0.0.1:42000"));
+  assert.ok(via.includes("127.0.0.1:42000:127.0.0.1:37000"));
+  assert.equal(via[via.length - 1], "u@10.0.0.2");
+});
+
+test("loadConfig validates via / ssh_port and refuses lease through via", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-cfg-"));
+  const write = (devices) => { const f = path.join(dir, "d.json"); fs.writeFileSync(f, JSON.stringify({ devices })); return f; };
+  const ok = loadConfig(write([{ name: "p", ssh: "u@10.0.0.2", ssh_port: 8022, via: "hop" }]));
+  assert.equal(ok.devices[0].via, "hop");
+  assert.throws(() => loadConfig(write([{ name: "p", ssh: "x", via: "hop", lease: true }])), /lease is not supported through via/);
+  assert.throws(() => loadConfig(write([{ name: "p", ssh: "x", ssh_port: 70000 }])), /bad ssh_port/);
+  assert.throws(() => loadConfig(write([{ name: "p", ssh: "x", via: "a b" }])), /bad via/);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
