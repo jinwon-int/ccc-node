@@ -1,0 +1,1 @@
+- **phone-search docs: fix the `claude mcp add` example for ssh mode (#3206).** The server name must come before `-e` (the CLI's `-e` takes several values and read the name as one more `KEY=value`, so the documented command failed). A test now checks the examples.

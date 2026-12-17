@@ -32,8 +32,11 @@ one rate limit and one cache).
 From another fleet node, reach that one service over ssh — no new port, no token:
 
 ```
-claude mcp add -s user -e PHONE_SEARCH_SSH=<service host> phone-search -- node <checkout>/scripts/phone-search/phone_search_mcp.mjs
+claude mcp add -s user phone-search -e PHONE_SEARCH_SSH=<service host> -- node <checkout>/scripts/phone-search/phone_search_mcp.mjs
 ```
+
+Keep the server name before `-e`: `-e` takes several values, so a name after it is read as one more
+`KEY=value` and the command fails (`Invalid environment variable format`).
 
 Each call runs `ssh -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -W <addr> -- <host>`:
 stdio forwarding to `PHONE_SEARCH_URL` as seen from that host (the default needs no change), no

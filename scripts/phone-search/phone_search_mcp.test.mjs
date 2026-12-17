@@ -200,3 +200,17 @@ test("MCP refuses to start on a bad PHONE_SEARCH_SSH", async () => {
   assert.equal(r.code, 2);
   assert.match(r.err, /bad PHONE_SEARCH_SSH/);
 });
+
+test("docs: every `claude mcp add` example puts the server name before -e", () => {
+  // `-e` is variadic in the Claude CLI: `-e K=V phone-search --` reads the name as another K=V.
+  for (const f of ["README.md", "phone_search_mcp.mjs"]) {
+    // Command lines only: `claude mcp add` followed by arguments (prose such as "the `claude mcp add`
+    // line" has none).
+    const lines = fs.readFileSync(path.join(HERE, f), "utf8").split("\n").filter((l) => /claude mcp add\s+-/.test(l));
+    assert.ok(lines.length >= 1, f);
+    for (const l of lines) {
+      const m = /claude mcp add((?:\s+-s\s+\S+)?)\s+(\S+)/.exec(l);
+      assert.ok(m && !m[2].startsWith("-"), `${f}: server name must follow "claude mcp add [-s scope]": ${l.trim()}`);
+    }
+  }
+});
