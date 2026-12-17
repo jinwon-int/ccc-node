@@ -8,7 +8,9 @@
 //
 // On another fleet node, reach the one service over ssh instead (no new port, no token):
 //
-//   claude mcp add -s user -e PHONE_SEARCH_SSH=<service host> phone-search -- node <checkout>/scripts/phone-search/phone_search_mcp.mjs
+//   claude mcp add -s user phone-search -e PHONE_SEARCH_SSH=<service host> -- node <checkout>/scripts/phone-search/phone_search_mcp.mjs
+//
+// The server name goes before -e: -e takes several values and would swallow it.
 //
 // Env:
 //   PHONE_SEARCH_URL         service address (default http://127.0.0.1:8791). With PHONE_SEARCH_SSH it is
