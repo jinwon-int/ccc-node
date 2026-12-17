@@ -1016,6 +1016,41 @@ out="$(CCC_DETACHED_UNIT_DIR="$TMP/units3186" python3 "$MOD" schedule --unit d31
 exec3186="$(grep "^ExecStart=" <<<"$out")"
 ok "#3186: the durable unit's ExecStart carries --issue too" 'grep -qE -- "--issue [^ ]*o/r#13" <<<"$exec3186"'
 
+# ---- #3197: subcommand --help is stdout + exit 0 -----------------------------
+# A scheduled script checked `schedule --help | grep -q -- --issue` under
+# `set -o pipefail`; help exited 2, so the pipeline failed with the option
+# present and two approved registrations stopped. Help must succeed; a usage
+# error (missing arguments) stays stderr + exit 2 (pinned above).
+for sub in register notify schedule ack; do
+  for flag in --help -h; do
+    # shellcheck disable=SC2034  # hout is read via eval inside ok()
+    hout="$(python3 "$MOD" "$sub" "$flag" 2>"$TMP/help.err")"
+    # shellcheck disable=SC2034  # hrc is read via eval inside ok()
+    hrc=$?
+    ok "#3197: $sub $flag exits 0 with its usage on stdout and nothing on stderr" \
+      '[ "$hrc" = 0 ] && grep -q "^usage: detached_jobs.py $sub " <<<"$hout" && [ ! -s "$TMP/help.err" ]'
+  done
+done
+# shellcheck disable=SC2034  # prc is read via eval inside ok()
+prc="$(set -o pipefail; python3 "$MOD" schedule --help 2>&1 | grep -q -- "--issue"; echo $?)"
+ok "#3197: the pipefail capability check from the incident now passes" '[ "$prc" = 0 ]'
+HREG="$TMP/reg3197.jsonl"
+printf '%s\n' '{"unit": "h3197-open", "log": "/nonexistent/h.log"}' > "$HREG"
+# shellcheck disable=SC2034  # before is read via eval inside ok()
+before="$(cksum < "$HREG")"
+CCC_DETACHED_JOBS_REGISTRY="$HREG" python3 "$MOD" register --unit h3197 --log "$TMP/h.log" --help >/dev/null 2>&1
+CCC_DETACHED_JOBS_REGISTRY="$HREG" python3 "$MOD" ack --all --help >/dev/null 2>&1
+# shellcheck disable=SC2034  # after is read via eval inside ok()
+after="$(cksum < "$HREG")"
+CCC_DETACHED_JOBS_REGISTRY="$HREG" python3 "$MOD" ack --all >/dev/null 2>&1
+# shellcheck disable=SC2034  # acked is read via eval inside ok()
+acked="$(cksum < "$HREG")"
+ok "#3197: --help registers and acks nothing, even with --all (and a real ack --all does write)" \
+  '[ -n "$before" ] && [ "$before" = "$after" ] && [ "$after" != "$acked" ]'
+out="$(python3 "$MOD" schedule --unit h3197s --at 05:00 --log "$TMP/hs.log" --print -- mytool --help 2>&1; echo "rc=$?")"
+ok "#3197: --help after -- belongs to the scheduled command, not to schedule" \
+  'grep -q "rc=0" <<<"$out" && grep -q "^systemd-run --unit h3197s " <<<"$out" && ! grep -q "^usage:" <<<"$out"'
+
 # The summary line format is load-bearing: validate-harness.sh's
 # suite_summary() greps for exactly ^PASS=<n> FAIL=<n>$, so a lowercase variant
 # reads as a suite that asserted nothing.
