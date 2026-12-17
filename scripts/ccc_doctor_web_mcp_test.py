@@ -235,6 +235,20 @@ class ClaudeWebMcpCheck(unittest.TestCase):
         self.assertEqual(row.klass, "정상")
         self.assertNotIn("fleet-browser", row.status)
 
+    def test_phone_search_is_optional_too(self) -> None:
+        # #3206: phone search is a supplementary path registered on one node;
+        # every other node stays 정상 without it.
+        agent = self.claude_dir / "agents" / "web-reader.md"
+        agent.write_text(
+            "---\nname: web-reader\ntools: mcp__firecrawl__firecrawl_scrape, "
+            "mcp__phone-search__phone_search, WebFetch\n---\n",
+            encoding="utf-8",
+        )
+        self.user_servers("firecrawl")
+        row = self.run_check()
+        self.assertEqual(row.klass, "정상")
+        self.assertNotIn("phone-search", row.status)
+
     def test_optional_server_alone_falls_back_to_the_default_set(self) -> None:
         agent = self.claude_dir / "agents" / "web-reader.md"
         agent.write_text(
