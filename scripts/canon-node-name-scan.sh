@@ -18,18 +18,26 @@
 # changelog.d/ fragments (#2022 — they become CHANGELOG.md at release), and
 # git history (mitigation, not rewrite — #1451), the hashed CI requirement
 # pins, and the baseline file itself.
+#
+# --file PATH: the --repo-wide verdict for ONE file (same pattern, exclusions
+# and baseline), so the post-edit hook can tell the agent right after an edit
+# instead of CI telling it after the push. A file under the canon (skills/,
+# codex/skills/) must be zero; any other file is compared with its baseline
+# count (absent = 0). Tracked or not — a new file is checked before `git add`.
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
 Usage: canon-node-name-scan.sh [--root REPO_ROOT]
        canon-node-name-scan.sh --repo-wide [--root REPO_ROOT] [--baseline FILE] [--update-baseline]
+       canon-node-name-scan.sh --file PATH [--root REPO_ROOT] [--baseline FILE]
 
 Default: scans REPO_ROOT/skills and REPO_ROOT/codex/skills for fleet node
 names (must be zero). --repo-wide: scans every git-tracked file under
 REPO_ROOT and compares per-file hit counts against the baseline
 (default REPO_ROOT/scripts/canon-node-name-baseline.txt); any difference
 fails. --update-baseline rewrites the baseline from the current tree.
+--file PATH: the --repo-wide verdict for one file under REPO_ROOT.
 Exit codes: 0 clean, 1 violations found, 2 usage/path error.
 EOF
 }
@@ -38,10 +46,12 @@ root="$(pwd)"
 mode=canon
 baseline=""
 update=0
+file=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --root) root="${2:-}"; shift 2 ;;
     --repo-wide) mode=repo; shift ;;
+    --file) mode="file"; file="${2:-}"; shift 2 ;;
     --baseline) baseline="${2:-}"; shift 2 ;;
     --update-baseline) update=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -93,22 +103,82 @@ if [ "$mode" = canon ]; then
   exit 0
 fi
 
-# ------------------------------------------------------------ repo-wide mode
+# ------------------------------------------- repo-wide and file mode setup
 [ -n "$baseline" ] || baseline="$root/scripts/canon-node-name-baseline.txt"
+flag=--repo-wide; [ "$mode" = repo ] || flag=--file
 git -C "$root" rev-parse --show-toplevel >/dev/null 2>&1 || {
-  echo "canon-node-name-scan: --repo-wide needs a git checkout at $root" >&2
+  echo "canon-node-name-scan: $flag needs a git checkout at $root" >&2
   exit 2
 }
 case "$baseline" in
   /*) baseline_rel="${baseline#"$root"/}" ;;
   *) baseline_rel="$baseline"; baseline="$root/$baseline" ;;
 esac
+# Paths outside the scan (see the header): one regex for both modes.
+exclude_re="^((.*/)?CHANGELOG\.md|(bridge/)?changelog\.d/[^/]+\.md|\.github/requirements/.*|${baseline_rel})$"
 
+# ----------------------------------------------------------------- file mode
+if [ "$mode" = file ]; then
+  [ -n "$file" ] || { usage >&2; exit 2; }
+  root_abs="$(cd "$root" && pwd -P)"
+  case "$file" in /*) ;; *) file="$root/$file" ;; esac
+  [ -f "$file" ] || { echo "canon-node-name-scan: --file not found: $file" >&2; exit 2; }
+  file_abs="$(cd "$(dirname "$file")" && pwd -P)/$(basename "$file")"
+  rel="${file_abs#"$root_abs"/}"
+  [ "$rel" != "$file_abs" ] || {
+    echo "canon-node-name-scan: --file is outside $root: $file" >&2
+    exit 2
+  }
+  if printf '%s\n' "$rel" | grep -qE "$exclude_re"; then
+    echo "canon-node-name-scan (file): ok — $rel is outside the scan"
+    exit 0
+  fi
+  hits="$(cd "$root_abs" && grep -HIniE "$pattern" -- "$rel" 2>/dev/null | filter_hits || true)"
+  cur=0; [ -z "$hits" ] || cur="$(printf '%s\n' "$hits" | grep -c .)"
+  [ -f "$baseline" ] || {
+    echo "canon-node-name-scan: baseline not found: $baseline (run --repo-wide --update-baseline)" >&2
+    exit 2
+  }
+  base="$(awk -v p="$rel" '!/^[[:space:]]*(#|$)/ && $2 == p { n = $1 } END { print n + 0 }' "$baseline")"
+  verdict=""
+  case "$rel" in
+    skills/*|codex/skills/*) [ "$cur" -eq 0 ] || verdict="CANON $cur" ;;
+  esac
+  if [ -z "$verdict" ]; then
+    if [ "$cur" -gt "$base" ] && [ "$base" -eq 0 ]; then verdict="NEW $cur"
+    elif [ "$cur" -gt "$base" ]; then verdict="GREW $base -> $cur"
+    elif [ "$cur" -lt "$base" ]; then verdict="SHRANK $base -> $cur"
+    fi
+  fi
+  if [ -z "$verdict" ]; then
+    echo "canon-node-name-scan (file): ok — $rel matches the baseline ($cur hits)"
+    exit 0
+  fi
+  {
+    echo "canon-node-name-scan (file): $verdict  $rel"
+    case "$verdict" in
+      SHRANK*)
+        echo "SHRANK: progress — lock it in before committing: bash scripts/canon-node-name-scan.sh --repo-wide --update-baseline (CI fails until the baseline matches)." ;;
+      *)
+        # "<path>:<line>: <text>" per hit, text cut so one line stays readable.
+        printf '%s\n' "$hits" | head -n 50 | awk '{
+          c1 = index($0, ":"); rest = substr($0, c1 + 1); c2 = index(rest, ":")
+          printf "%s: %s\n", substr($0, 1, c1 + c2 - 1), substr(rest, c2 + 1, 160) }'
+        case "$verdict" in
+          CANON*) echo "CANON: the deployment canon (skills/, codex/skills/) must carry zero fleet node names (#1446). Generalize to roles (relay node, broker host, node-a)." ;;
+          *) echo "NEW/GREW: fleet node names may not spread (#1451). Generalize to roles (relay node, broker host, node-a) or read them from the node-local topology config; do not extend the baseline." ;;
+        esac ;;
+    esac
+  } >&2
+  exit 1
+fi
+
+# ------------------------------------------------------------ repo-wide mode
 # Per-file hit counts over the tracked tree, "<hits> <path>" sorted by path.
 # Paths come out of grep relative to $root because grep runs there.
 current="$(
   cd "$root" && git ls-files -z \
-    | grep -zvE "^((.*/)?CHANGELOG\.md|(bridge/)?changelog\.d/[^/]+\.md|\.github/requirements/.*|${baseline_rel})$" \
+    | grep -zvE "$exclude_re" \
     | xargs -0 grep -IniE "$pattern" -- 2>/dev/null \
     | filter_hits \
     | awk '{ c1 = index($0, ":"); p = substr($0, 1, c1 - 1); n[p]++ }

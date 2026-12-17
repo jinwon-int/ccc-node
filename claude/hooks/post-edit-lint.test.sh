@@ -238,5 +238,111 @@ if command -v strace >/dev/null 2>&1; then
     '! grep -qwE "cat|dirname|grep|date" <<<"$execs" && grep -qw ruff <<<"$execs" && grep -qw git <<<"$execs"'
 fi
 
+# --- shell files: shellcheck at CI's level, bash -n fallback ----------------------
+# Behaviour stub: a gcc-format warning on every line holding `$unquoted`, and a
+# parser error (SC1073, error severity) at line 1 when the file holds `if [`.
+export CCC_TEST_SC_ARGS="$TMP/sc.args"
+write_exec_stub "$TMP/bin/shellcheck-model" <<'SH'
+printf '%s\n' "$*" >> "$CCC_TEST_SC_ARGS"
+file="${@: -1}"
+awk -v f="$file" '
+  /\$unquoted/ { printf "%s:%d:6: warning: Double quote to prevent globbing and word splitting. [SC2086]\n", f, NR; n++ }
+  /^if \[$/ { syn = 1 }
+  END { if (syn) { printf "%s:1:1: error: Couldn'"'"'t parse this if expression. [SC1073]\n", f; n++ }
+        if (n) exit 1 }
+' "$file"
+SH
+shlint() { # shlint <path> — run the hook with the shellcheck stub
+  : > "$CCC_TEST_SC_ARGS"
+  CCC_POST_EDIT_LINT_SHELLCHECK="$TMP/bin/shellcheck-model" run_hook "$(payload Edit "$1")"
+}
+SR="$TMP/shrepo"; mkdir -p "$SR/bin"; git -C "$SR" init -q
+printf '#!/usr/bin/env bash\necho $unquoted\ntrue\n' > "$SR/bin/run.sh"
+gitc "$SR" add -A; gitc "$SR" commit -qm base
+rc=0; out="$(shlint "$SR/bin/run.sh")" || rc=$?
+ok "sh: shellcheck runs at CI's blocking level in gcc format" \
+  '[ "$rc" = 0 ] && grep -q -- "--severity=warning -e SC2155,SC1090,SC1091 -f gcc" "$CCC_TEST_SC_ARGS"'
+ok "sh: an unchanged tracked file repeats no pre-existing warning" \
+  '[ -z "$out" ] && tail -1 "$CCC_STATE_DIR/post-edit-lint.log" | qgrep "mode=shellcheck findings=0 rules=ci preexisting=1 names=-"'
+printf 'echo $unquoted again\n' >> "$SR/bin/run.sh"
+rc=0; out="$(shlint "$SR/bin/run.sh")" || rc=$?
+ok "sh: a warning on an edited line is reported with its SC code" \
+  'ctx_of "$out" | head -1 | qgrep "post-edit-lint (shellcheck): 1 finding(s) in bin/run.sh" && ctx_of "$out" | qgrep "bin/run.sh:4:6: warning: .*\[SC2086\]" && ! ctx_of "$out" | qgrep "run.sh:2:6"'
+printf '#!/usr/bin/env bash\necho $unquoted\ntrue\n' > "$SR/bin/run.sh"
+printf 'x=1\nif [\n' > "$SR/bin/broken.sh"; gitc "$SR" add -A; gitc "$SR" commit -qm broken
+printf 'x=1\nif [\ny=2\n' > "$SR/bin/broken.sh"
+rc=0; out="$(shlint "$SR/bin/broken.sh")" || rc=$?
+ok "sh: a parser error (SC1xxx, error) is kept even off the edited lines" 'ctx_of "$out" | qgrep "broken.sh:1:1: error: .*\[SC1073\]"'
+rc=0; out="$(shlint "$SR/bin/missing.sh")" || rc=$?
+ok "sh: a file that does not exist yet is ignored" '[ "$rc" = 0 ] && [ -z "$out" ]'
+printf 'if then\n' > "$SR/bin/syntax.sh"
+rc=0; out="$(CCC_POST_EDIT_LINT_SHELLCHECK="$TMP/nobin/shellcheck" run_hook "$(payload Edit "$SR/bin/syntax.sh")")" || rc=$?
+ok "sh: without shellcheck a syntax error is reported via bash -n" \
+  '[ "$rc" = 0 ] && ctx_of "$out" | head -1 | qgrep "post-edit-lint (bash-n): "'
+rc=0; out="$(CCC_POST_EDIT_LINT_SHELLCHECK="$TMP/nobin/shellcheck" run_hook "$(payload Edit "$SR/bin/run.sh")")" || rc=$?
+ok "sh: without shellcheck a syntactically valid file stays silent" '[ "$rc" = 0 ] && [ -z "$out" ]'
+
+# --- node-name ratchet (#1451): the repo's own scan --file ------------------------
+# The fixture repo carries the real scan script and baseline workflow. The node
+# name is read from the scan's pattern so this file names no fleet node itself.
+SCAN_SRC="$HERE/../../scripts/canon-node-name-scan.sh"
+if [ -f "$SCAN_SRC" ]; then
+  pat_line="$(grep -m1 "^pattern='" "$SCAN_SRC")"; NODE="${pat_line#*_])(}"; NODE="${NODE%%|*}"
+  ok "ratchet: a node name was read from the scan pattern" '[ -n "$NODE" ] && [ "$NODE" != "$pat_line" ]'
+  RR="$TMP/ratchet"; mkdir -p "$RR/scripts" "$RR/docs" "$RR/skills/demo"
+  git -C "$RR" init -q
+  cp "$SCAN_SRC" "$RR/scripts/canon-node-name-scan.sh"
+  printf 'intro\nruns on %s\n' "$NODE" > "$RR/docs/a.md"
+  printf 'role wording only: relay node\n' > "$RR/docs/clean.md"
+  printf 'relay node helper\n' > "$RR/skills/demo/SKILL.md"
+  gitc "$RR" add -A   # the repo-wide baseline counts tracked files only
+  bash "$RR/scripts/canon-node-name-scan.sh" --repo-wide --root "$RR" --update-baseline >/dev/null 2>&1
+  gitc "$RR" add -A; gitc "$RR" commit -qm base
+  nlint() { run_hook "$(payload Edit "$1")"; }
+
+  rc=0; out="$(nlint "$RR/docs/a.md")" || rc=$?
+  ok "ratchet: a file at its baseline count is silent, the verdict is logged" \
+    '[ "$rc" = 0 ] && [ -z "$out" ] && tail -1 "$CCC_STATE_DIR/post-edit-lint.log" | qgrep "tool=Edit mode=none findings=0 rules=- preexisting=0 names=ok"'
+  printf 'and again on %s\n' "$NODE" >> "$RR/docs/a.md"
+  rc=0; out="$(nlint "$RR/docs/a.md")" || rc=$?
+  ok "ratchet: growth is said after the edit, with the scan's own guidance" \
+    '[ "$rc" = 0 ] && ctx_of "$out" | qgrep "canon-node-name-scan (file): GREW 1 -> 2  docs/a.md" && ctx_of "$out" | qgrep "do not extend the baseline"'
+  ok "ratchet: only the hit on the edited line is listed, the other is summarised" \
+    'ctx_of "$out" | qgrep "^docs/a.md:3: " && ! ctx_of "$out" | qgrep "^docs/a.md:2: " && ctx_of "$out" | qgrep "^(1 hit(s) outside the edited lines not shown)$"'
+  ok "ratchet: the log keeps the verdict, not the text" \
+    'tail -1 "$CCC_STATE_DIR/post-edit-lint.log" | qgrep "names=GREW$" && ! grep -q "docs/a.md" "$CCC_STATE_DIR/post-edit-lint.log"'
+  printf 'intro only\n' > "$RR/docs/a.md"
+  rc=0; out="$(nlint "$RR/docs/a.md")" || rc=$?
+  ok "ratchet: a shrink asks to regenerate the baseline before committing" \
+    'ctx_of "$out" | qgrep "SHRANK 1 -> 0  docs/a.md" && ctx_of "$out" | qgrep -- "--repo-wide --update-baseline"'
+  printf 'new page on %s\n' "$NODE" > "$RR/docs/new.md"
+  rc=0; out="$(nlint "$RR/docs/new.md")" || rc=$?
+  ok "ratchet: an untracked new file is NEW with every hit listed" \
+    'ctx_of "$out" | qgrep "NEW 1  docs/new.md" && ctx_of "$out" | qgrep "^docs/new.md:1: "'
+  printf 'helper on %s\n' "$NODE" > "$RR/skills/demo/SKILL.md"
+  rc=0; out="$(nlint "$RR/skills/demo/SKILL.md")" || rc=$?
+  ok "ratchet: any hit under the canon is CANON" 'ctx_of "$out" | qgrep "CANON 1  skills/demo/SKILL.md"'
+  rc=0; out="$(CCC_POST_EDIT_LINT_NODE_NAMES=0 nlint "$RR/skills/demo/SKILL.md")" || rc=$?
+  ok "ratchet: CCC_POST_EDIT_LINT_NODE_NAMES=0 turns it off" '[ "$rc" = 0 ] && [ -z "$out" ]'
+  printf 'import os\n# on %s\n' "$NODE" > "$RR/docs/tool.py"
+  rc=0; out="$(CCC_POST_EDIT_LINT_RUFF="$TMP/bin/ruff-model" run_hook "$(payload Edit "$RR/docs/tool.py")")" || rc=$?
+  ok "ratchet: a .py edit gets both the lint finding and the ratchet verdict" \
+    'ctx_of "$out" | head -1 | qgrep "post-edit-lint (ruff): 1 finding(s) in docs/tool.py" && ctx_of "$out" | qgrep "NEW 1  docs/tool.py"'
+  OLD="$TMP/oldscan"; mkdir -p "$OLD/scripts"; git -C "$OLD" init -q
+  printf '#!/usr/bin/env bash\necho "unknown argument: $1" >&2; exit 2\n' > "$OLD/scripts/canon-node-name-scan.sh"
+  printf 'on %s\n' "$NODE" > "$OLD/a.md"
+  rc=0; out="$(nlint "$OLD/a.md")" || rc=$?
+  ok "ratchet: a scan without --file (older checkout) is silent, logged as error" \
+    '[ "$rc" = 0 ] && [ -z "$out" ] && tail -1 "$CCC_STATE_DIR/post-edit-lint.log" | qgrep "names=error$"'
+  mkdir -p "$RR/nested"; git -C "$RR/nested" init -q; printf 'on %s\n' "$NODE" > "$RR/nested/b.md"
+  rc=0; out="$(nlint "$RR/nested/b.md")" || rc=$?
+  ok "ratchet: a nested repo without the scan does not borrow its parent's" '[ "$rc" = 0 ] && [ -z "$out" ]'
+  if command -v strace >/dev/null 2>&1; then
+    payload Edit "$REPO/pkg/notes.md" > "$TMP/p-md2"
+    execs="$(trace_execs "$TMP/p-md2")"
+    ok "#2983: a .md outside any ratchet checkout still execs nothing past bash (got: $execs)" '[ "$execs" = "bash env " ]'
+  fi
+fi
+
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]
