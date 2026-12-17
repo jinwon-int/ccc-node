@@ -183,6 +183,22 @@ ZAI_QUOTA_HINTS = {
     1314: 'account action required: contact the enterprise administrator about the expired package; waiting will not clear it',
     1315: 'account action required: use a key that matches the product type; waiting will not clear it',
 }
+# danso #252: the optional DANSO_HTTP_LIMITS record carries the allowlisted
+# numeric x-ratelimit-* headers of a GLM-lane HTTP failure and the 429 scope
+# danso derived from them, so a Venice-style 429 (prose-only body, no code)
+# can be told apart: our key's limit vs. provider overload. Only these fixed
+# phrases are rendered; `unknown` carries no hint.
+HTTP_LIMITS_KEYS = {
+    'version', 'provider', 'http_status', 'rate_limit_scope', 'remaining_requests',
+    'remaining_tokens', 'reset_requests', 'remaining_error_budget',
+}
+HTTP_LIMITS_PROVIDERS = frozenset({'zai', 'glm-compatible'})
+HTTP_LIMITS_COUNTERS = ('remaining_requests', 'remaining_tokens', 'remaining_error_budget')
+RATE_LIMIT_SCOPE_HINTS = {
+    'key': 'our key or account limit is used up; lower the request rate or wait for the window',
+    'provider': 'the provider refused while our key still had room; provider overload and not our limit',
+    'unknown': None,
+}
 PROVIDER_REASONS = {
     'http_status', 'invalid_json', 'response_too_large', 'stream_ended',
     'invalid_stream', 'unsupported_stream_event', 'response_failed',
@@ -428,6 +444,48 @@ Quota-exhaustion codes gain a fixed user hint from ZAI_QUOTA_HINTS.
         return ''
 
 
+def _http_limits_detail(text: str, category: str, code: int, provider_detail: str) -> str:
+    """Optional danso #252 rate-limit evidence; cross-check the primary HTTP record.
+
+    Counters are bounded integers and the scope is a closed enum present only
+    for a 429. Anything else ignores the whole record; ``reset_requests`` is
+    validated but not rendered (an uninterpreted provider timestamp).
+    """
+    if category != 'provider' or code != 3 or not provider_detail.startswith(', reason=http_status, http_status='):
+        return ''
+    lines = [line[len('DANSO_HTTP_LIMITS='):] for line in text.splitlines()
+             if line.startswith('DANSO_HTTP_LIMITS=')]
+    if len(lines) != 1:
+        return ''
+    try:
+        value = json.loads(lines[0], object_pairs_hook=_unique_object)
+        if (type(value) is not dict or set(value) != HTTP_LIMITS_KEYS
+                or type(value['version']) is not int or value['version'] != 1
+                or value['provider'] not in HTTP_LIMITS_PROVIDERS
+                or type(value['http_status']) is not int
+                or provider_detail != f", reason=http_status, http_status={value['http_status']}"):
+            return ''
+        scope = value['rate_limit_scope']
+        if (scope is None) != (value['http_status'] != 429) or (
+                scope is not None and scope not in RATE_LIMIT_SCOPE_HINTS):
+            return ''
+        bounds = [(value[name], 10**12) for name in HTTP_LIMITS_COUNTERS]
+        bounds.append((value['reset_requests'], 10**14))
+        if any(n is not None and (type(n) is not int or not 0 <= n <= cap) for n, cap in bounds):
+            return ''
+        result = f", glm_host={value['provider']}"
+        if scope is not None:
+            result += f', rate_limit_scope={scope}'
+        result += ''.join(f', {name}={value[name]}' for name in HTTP_LIMITS_COUNTERS
+                          if value[name] is not None)
+        hint = RATE_LIMIT_SCOPE_HINTS.get(scope)
+        if hint is not None:
+            result += f', rate_limit_hint={hint}'
+        return result
+    except (ValueError, TypeError, RecursionError):
+        return ''
+
+
 def _transport(text: str, category: str, code: int) -> tuple[str, int, int, int] | None:
     """Return trusted native transport facts, or ignore the optional record."""
     if category not in {'provider', 'provider_timeout'}:
@@ -579,6 +637,7 @@ def _failure(stderr: bytes, code: int) -> ErrorEvent:
         f'attempts={transport[3]}')
     provider_detail = _provider_detail(text, category, code)
     http_detail = _http_detail(text, category, code, provider_detail)
+    http_detail += _http_limits_detail(text, category, code, provider_detail)
     from telegram_bot.core.danso_recovery import recovery_detail
     recovery = recovery_detail(text, category, code, _unique_object)
     label = 'timeout' if category == 'run_timeout' else category

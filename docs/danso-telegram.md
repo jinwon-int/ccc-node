@@ -461,6 +461,36 @@ body-free and `next_flush_time` is not parsed). Transient 429s (1302, 1305, or
 no provider code) and all other failure reasons keep the previous rendering
 with no hint.
 
+### Optional GLM-lane rate-limit details (danso #252, #3199)
+
+Danso from `c2b0eead` adds a second optional record, `DANSO_HTTP_LIMITS` v1,
+beside `DANSO_HTTP` (whose shape stays pinned). An OpenAI-compatible GLM host
+(Venice) answers a 429 with a prose-only body and no provider code, so danso
+reads its allowlisted numeric `x-ratelimit-*` headers instead. The record has
+exactly `version`, `provider` (`zai` or `glm-compatible`), `http_status`,
+`rate_limit_scope`, `remaining_requests`, `remaining_tokens`,
+`reset_requests` and `remaining_error_budget`.
+
+The adapter accepts it only with a matching valid HTTP `DANSO_PROVIDER`
+record, exactly one line, a scope that is `key` / `provider` / `unknown` on a
+429 and null on every other status, counters that are integers in
+0..10^12 or null, and `reset_requests` an integer in 0..10^14 or null.
+Anything else ignores the whole record without losing the other details.
+Display appends, after the `DANSO_HTTP` fields:
+
+- `glm_host=<provider>`
+- `rate_limit_scope=<scope>` (429 only)
+- each non-null counter as `remaining_requests=`, `remaining_tokens=`,
+  `remaining_error_budget=`
+- a fixed `rate_limit_hint=` for `key` (our key or account limit is used up)
+  and `provider` (the host refused while our key still had room); `unknown`
+  has no hint
+
+`reset_requests` is an uninterpreted provider timestamp and is not shown.
+`provider_rate_limit_retry_after` (#3194) reads the same line unchanged. The
+scope is a hint from what the host reported, not proof; see danso
+`docs/providers.md` "GLM-lane rate-limit headers" for its rules and limits.
+
 
 ## Restart and failure recovery confirmation (#1667)
 
