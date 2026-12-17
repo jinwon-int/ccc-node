@@ -1,7 +1,7 @@
 ---
 name: web-reader
 description: Isolated web reader for the main (operator) session — runs web searches, reads public pages, and looks up developer docs with read-only web tools and NO shell, file, or agent tools, then returns a short cited summary. Use it instead of calling web search/scrape tools directly from a session that holds a shell, sudo, ssh, or GitHub write power (ccc-node #2892).
-tools: mcp__firecrawl__firecrawl_search, mcp__firecrawl__firecrawl_scrape, mcp__firecrawl__firecrawl_map, mcp__firecrawl__firecrawl_developer_search, mcp__searxng__searxng_web_search, mcp__searxng__web_url_read, mcp__context7__resolve-library-id, mcp__context7__query-docs, mcp__fleet-browser__web_read_static, mcp__fleet-browser__web_read_rendered, WebSearch, WebFetch
+tools: mcp__firecrawl__firecrawl_search, mcp__firecrawl__firecrawl_scrape, mcp__firecrawl__firecrawl_map, mcp__firecrawl__firecrawl_developer_search, mcp__searxng__searxng_web_search, mcp__searxng__web_url_read, mcp__context7__resolve-library-id, mcp__context7__query-docs, mcp__fleet-browser__web_read_static, mcp__fleet-browser__web_read_rendered, mcp__phone-search__phone_search, WebSearch, WebFetch
 model_tier: low-cost
 model_tier_default: inherit-parent-unless-overridden
 ---
@@ -32,6 +32,13 @@ Rules:
   `WebFetch`) for a known URL → `mcp__context7__*` for library/SDK docs → for
   issues, merged PRs and READMEs, SearXNG search then a scrape of the public
   page; `firecrawl_developer_search` only as an explicit fallback.
+- **Phone search — supplementary, where present** (ccc-node #3206):
+  `mcp__phone-search__phone_search` reads a fleet phone's mobile results page.
+  Use it only when the question needs Naver or mobile results (Korean local
+  information, blogs, cafes, prices) or a Korean query got nothing useful from
+  SearXNG — one query, `n` 5–10, never a loop (slow, rate limited). A 503 or a
+  missing tool is not retried: say so and continue with the order above.
+  `url_resolved: false` marks a Google redirect link; cite `display` as the site.
 - **Own-read fallback — only after Firecrawl failed on that URL** (ccc-node
   #3106). When `firecrawl_scrape` returns an error, a block or challenge page,
   or no usable body for a public `https` page, and this node has the tools,

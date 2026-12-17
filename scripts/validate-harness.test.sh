@@ -826,6 +826,14 @@ ok "a fleet-browser wildcard fails" \
 # shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
 wr_near="$(wr_probe 'WebFetch, mcp__fleet-browser__web_read_static_x')"
 ok "a near-miss own-read tool name fails" 'grep -Fxq "RC=1" <<<"$wr_near"'
+# #3206: phone search passes by exact tool name only.
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+wr_phone="$(wr_probe 'mcp__searxng__searxng_web_search, mcp__phone-search__phone_search')"
+ok "the phone search tool passes by exact name" '[[ "$wr_phone" == "RC=0" ]]'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+wr_phone_wild="$(wr_probe 'WebFetch, mcp__phone-search__*')"
+ok "a phone-search wildcard fails" \
+  'grep -Fq "non-web tool '\''mcp__phone-search__*'\''" <<<"$wr_phone_wild" && grep -Fxq "RC=1" <<<"$wr_phone_wild"'
 # shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
 wr_none="$(wr_probe __none__)"
 ok "a missing tools: line fails (it would inherit every tool)" \

@@ -1052,6 +1052,9 @@ done
 # The fleet browser server is listed by exact tool name (#3106): only its two
 # profile-free GET readers qualify; every other tool there drives the logged-in
 # browser, so a `mcp__fleet-browser__*` pattern must never be accepted.
+# Phone search (#3206) is listed by exact name too: it only returns a search
+# results page read in a throwaway, cookie-less phone tab (no shell, file or
+# agent power); any other tool a `phone-search` server might grow stays out.
 web_reader_tools_check() { # <file> — nonzero on any finding
   local f="$1" line t bad=0
   line="$(awk 'NR>1 && /^---/{exit} /^tools:/{sub(/^tools:[[:space:]]*/, ""); print; exit}' "$f")"
@@ -1062,6 +1065,7 @@ web_reader_tools_check() { # <file> — nonzero on any finding
     case "$t" in
       WebSearch|WebFetch|mcp__firecrawl__firecrawl_*|mcp__searxng__*|mcp__context7__*) ;;
       mcp__fleet-browser__web_read_static|mcp__fleet-browser__web_read_rendered) ;;
+      mcp__phone-search__phone_search) ;;
       *) err "web-reader: non-web tool '$t' in $f (must stay shell/file/agent-free)"; bad=1 ;;
     esac
   done

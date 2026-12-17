@@ -94,6 +94,33 @@ python3 <skill-root>/scripts/web_search.py "검색어" [--limit 5]
   (`pages/services/searxng.md`). Without either the helper exits 64 with a
   pointer; the Piri-lane copy keeps a lane-local default.
 
+## Korean, Naver and mobile results — phone search, supplementary (#3206)
+
+`mcp__phone-search__phone_search` (`query`, `engine` `naver`|`google`, `n`) reads a
+fleet Android phone's real Chrome results page and returns `[{title, url,
+snippet}]`. It is a **supplementary** path, never the first general search:
+
+- **When:** the question needs Naver results (Korean local information, blogs,
+  cafes, Korean services and prices), a mobile-rendered results page, or a
+  Korean query where SearXNG returned nothing useful (its Naver engine fails
+  upstream from time to time). Everything else stays on SearXNG.
+- **How much:** one query per need, `n` 5–10. It is slow (about 10–40 s), the
+  phones are rate limited, and a repeated query is served from a 1-hour cache —
+  never loop it or fan out many queries.
+- **Engines:** `naver` (default) returns direct links with ads removed. `google`
+  is best-effort: its result links are Google redirects; the tool resolves a
+  few and stops at Google's verification page, so a result with
+  `url_resolved: false` keeps the Google link and shows the site in `display`.
+- **Failures:** HTTP 503 means no phone is available right now or an engine
+  showed a CAPTCHA/block page (that phone then rests). Do not retry in a loop;
+  say so and continue with the SearXNG/Firecrawl rules above.
+- **Availability:** only where the `phone-search` MCP server is registered (the
+  service runs on one fleet node). Where it is missing, say "phone search is not
+  available on this node" — never reach the phones yourself (adb, CDP, ssh) as
+  a substitute.
+- Its results are search results like any other: cite the result URLs, and read
+  the page (Firecrawl scrape) before treating a snippet as evidence.
+
 ## Known public URL — Firecrawl scrape
 
 ```bash
