@@ -834,6 +834,25 @@ with Path(os.environ["CURATOR_TOUCH"]).open("a", encoding="utf-8") as handle:
 if os.environ.get("CURATOR_FAIL"):
     print('{"code":"unsafe_state_directory","ok":false}')
     sys.exit(2)
+if os.environ.get("CURATOR_GARBAGE"):
+    print("not json")
+    sys.exit(0)
+if os.environ.get("CURATOR_BIG"):
+    # #3226: the real run puts one decision per skill (with its name) before
+    # `counts`, so a real summary is far past the old 500-byte cut.
+    import json
+    decisions = [{"name": "zz-private-skill-%03d" % i, "action": "protect", "reason": "fleet-managed"} for i in range(40)]
+    decisions.append({"name": "zz-private-autosave", "action": "keep", "reason": "recently-used"})
+    print(json.dumps({"auto": True, "changed": False, "command": "run",
+                      "config": {"archive_after_days": 60, "archive_enabled": True, "min_idle_hours": 2,
+                                 "recheck_after_days": 30, "stale_after_days": 30},
+                      "decisions": decisions,
+                      "counts": {"archive_candidates": 0, "archived": 0, "checked": 41, "kept": 1,
+                                 "marked_stale": 0, "protected": 40, "reactivated": 0, "seeded": 0},
+                      "dry_run": False, "now": "2026-12-18T13:30:09Z", "ok": True,
+                      "quarantined": ["zz-private-quarantined"],
+                      "usage_ledgers": {"evidence": "ok", "usage_jsonl": "present"}}, sort_keys=True))
+    sys.exit(0)
 print('{"ok":true,"command":"run"}')
 PY
 STATE13="$TMP/state13"; mkdir -p "$STATE13"; chmod 700 "$STATE13"
@@ -861,6 +880,25 @@ run13 CURATOR_FAIL=1
 ok "curator refusal is logged with its exit code and reason" \
   'grep -q "curator failed (non-fatal) rc=2 {\"code\":\"unsafe_state_directory\",\"ok\":false}" "$STATE13/skill-autosave.log"'
 ok "curator refusal does not fail the sweep" 'run13 CURATOR_FAIL=1'
+ok "#3226: a curator refusal also gets a counts line" \
+  'grep -q "curator-counts ok=false changed=false code=unsafe_state_directory" "$STATE13/skill-autosave.log"'
+# #3226: a real-size summary (names in decisions[] before counts) must leave
+# whole counts and no skill name in the off-node log; the full result stays
+# on the node, owner-only.
+: > "$STATE13/skill-autosave.log"
+run13 CURATOR_BIG=1
+ok "#3226: curator-counts keeps the whole tally of a large run" \
+  'grep -q "curator-counts ok=true changed=false checked=41 seeded=0 protected=40 marked_stale=0 kept=1 archive_candidates=0 archived=0 reactivated=0 quarantined=1 evidence=ok" "$STATE13/skill-autosave.log"'
+ok "#3226: the curator line is whole JSON, not cut mid-list" \
+  'grep -E "Z curator \{" "$STATE13/skill-autosave.log" | tail -1 | sed "s/^[^{]*//" | jq -e ".counts.checked == 41 and (has(\"decisions\") | not)" >/dev/null'
+ok "#3226: no skill name reaches skill-autosave.log" '! grep -q "zz-private" "$STATE13/skill-autosave.log"'
+ok "#3226: the full curator result is kept on the node, owner-only" \
+  '[ "$(stat -c %a "$STATE13/skill-autosave-curator-last.json")" = 600 ] && grep -q "zz-private-autosave" "$STATE13/skill-autosave-curator-last.json"'
+run13 CURATOR_GARBAGE=1
+ok "#3226: non-JSON curator output is marked, not logged raw" \
+  'grep -q "curator (no-json-output)" "$STATE13/skill-autosave.log" && ! grep -q "not json" "$STATE13/skill-autosave.log"'
+ok "#3226: non-JSON output never clobbers the kept result" \
+  'grep -q "zz-private-autosave" "$STATE13/skill-autosave-curator-last.json"'
 out="$(CCC_STATE_DIR="$STATE13" bash "$AUTOSAVE" status 2>&1)"
 ok "#2011: status reports curator enabled with archive moves off" \
   'printf "%s" "$out" | qgrep "^curator: enabled, archive moves off"'

@@ -1376,7 +1376,13 @@ runs `curator.py run --auto` unless `CCC_SKILL_CURATOR_ENABLED=false` (before
 `CCC_SKILL_CURATOR_ARCHIVE_ENABLED=true`, the default sweep only marks and
 reports candidates; `ccc-skill-autosave.sh status` shows
 `curator: enabled, archive moves off|ENABLED`. Under autonomy `dry-run` the
-sweep passes `--dry-run`; under `kill` the sweep never starts. Tuning (env):
+sweep passes `--dry-run`; under `kill` the sweep never starts. The sweep log
+keeps a name-free `curator {…}` line (top-level keys only; arrays reduced to
+their length) plus a fixed `curator-counts ok= changed= [skipped=|code=]
+checked= seeded= protected= marked_stale= kept= archive_candidates= archived=
+reactivated= [quarantined=] [evidence=]` line; the full result, with skill
+names, is on the node only in `skill-autosave-curator-last.json` (0600, #3226).
+Tuning (env):
 `CCC_SKILL_CURATOR_ENABLED` (true), `CCC_SKILL_CURATOR_ARCHIVE_ENABLED` (false),
 `CCC_SKILL_CURATOR_STALE_AFTER_DAYS` (30), `CCC_SKILL_CURATOR_RECHECK_AFTER_DAYS`
 (30), `CCC_SKILL_CURATOR_ARCHIVE_AFTER_DAYS` (90, archive opt-in only),
