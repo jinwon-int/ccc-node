@@ -253,6 +253,58 @@ promotion_stage_counts() { # <summary-json>
   ' 2>/dev/null | head -n 1
 }
 
+# #3226: the `curator` line logged the run JSON cut at 500 bytes. Its
+# `decisions[]` list (one entry per skill, with the skill name) comes before
+# `counts`, so every real run was cut mid-list: the counts were lost and skill
+# names reached a log that is shipped off-node (see #2843 above). The line now
+# keeps only name-free top-level keys, in the curator's own order; every string
+# is re-validated by shape (anything else becomes `other`) and any array is
+# reduced to its length. The full result stays on the node in
+# skill-autosave-curator-last.json (0600).
+curator_digest() { # <summary-json>
+  printf '%s' "$1" | jq -c '
+    def safe:
+      if type == "string" then (if test("^[A-Za-z0-9_.:+-]{0,64}$") then . else "other" end)
+      elif type == "object" then with_entries(select(.key | test("^[a-z_]{1,32}$")) | .value |= safe)
+      elif type == "array" then length
+      else . end;
+    ["ok", "command", "auto", "dry_run", "now", "changed", "skipped", "code", "config", "counts", "usage_ledgers"] as $keep
+    | select(type == "object")
+    | with_entries(select(.key as $k | $keep | index($k)))
+    | safe
+  ' 2>/dev/null | head -n 1
+}
+
+# #3226: fixed-format counts for the curator, the #2843 counterpart of
+# `promotion-stage-counts`. Numbers and shape-checked codes only; a skipped run
+# (interval, idle gate, disabled) or a refusal still gets one line.
+curator_counts() { # <summary-json>
+  printf '%s' "$1" | jq -r '
+    def code: if type == "string" and test("^[a-z0-9_-]{1,64}$") then . else "other" end;
+    def num: if type == "number" then floor else 0 end;
+    select(type == "object" and ((.counts | type) == "object" or has("skipped") or has("code")))
+    | [ "ok=\(.ok == true)", "changed=\(.changed == true)",
+        (if has("skipped") then "skipped=\(.skipped | code)" else empty end),
+        (if has("code") then "code=\(.code | code)" else empty end),
+        (if (.counts | type) == "object"
+         then (.counts as $c
+               | ["checked", "seeded", "protected", "marked_stale", "kept", "archive_candidates", "archived", "reactivated"][]
+               | "\(.)=\($c[.] | num)")
+         else empty end),
+        (if has("quarantined") then "quarantined=\(.quarantined | if type == "array" then length else 0 end)" else empty end),
+        (if (.usage_ledgers | type) == "object" then "evidence=\(.usage_ledgers.evidence | code)" else empty end)
+      ] | join(" ")
+  ' 2>/dev/null | head -n 1
+}
+
+# #3226: the full curator result (skill names included) stays readable on the
+# node, like last-collect.json for the publisher. Only a JSON object is
+# written, so an empty or garbled child output never clobbers the last result.
+persist_curator_summary() { # <summary-json>
+  printf '%s' "$1" | jq -e 'type == "object"' >/dev/null 2>&1 || return 0
+  (umask 077; printf '%s\n' "$1" > "$STATE_DIR/skill-autosave-curator-last.json") 2>/dev/null || :
+}
+
 pending_count() {
   find "$PENDING_DIR" -mindepth 1 -maxdepth 1 -type d 2>/dev/null \
     | grep -Ev '\.(approved|rejected|installed)-[0-9]+$' | wc -l | tr -d '[:space:]'
@@ -1123,16 +1175,21 @@ else
     log "curator config file=$(curator_env_file_state) applied=${CURATOR_ENV_APPLIED:-none} archive=$(curator_archive_state) archive_after_days=${CCC_SKILL_CURATOR_ARCHIVE_AFTER_DAYS:-90}"
     curator_rc=0
     summary="$(python3 "$CURATOR" $curator_args 2>>"$LOG")" || curator_rc=$?
+    persist_curator_summary "$summary"
+    curator_line="$(curator_digest "$summary" | head -c 1000)"
+    [ -n "$curator_line" ] || curator_line="(no-json-output)"
     if [ "$curator_rc" = 0 ]; then
-      log "curator $(printf '%s' "$summary" | head -c 500)"
+      log "curator $curator_line"
     else
       # curator.py refuses with `{"ok": false, "code": "<reason>"}` on STDOUT
       # and exit 2 — stderr stays empty. Logging only "failed" threw that
       # reason away: on one node the curator failed every night from
       # 2026-10-12 (archive directory mode 755 -> `unsafe_state_directory`)
       # and nothing in the log said why until someone re-ran it by hand.
-      log "curator failed (non-fatal) rc=$curator_rc $(printf '%s' "$summary" | head -c 500)"
+      log "curator failed (non-fatal) rc=$curator_rc $curator_line"
     fi
+    curator_counts_line="$(curator_counts "$summary")"
+    [ -n "$curator_counts_line" ] && log "curator-counts $curator_counts_line"
   fi
 fi
 
