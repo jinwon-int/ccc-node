@@ -3,8 +3,8 @@
 
 Two subcommands:
 
-    ccc-skill-usage-report.py node [--json] [--provider claude ...]
-    ccc-skill-usage-report.py aggregate [--json] FILE... | -   (JSON lines)
+    ccc-skill-usage-report.py node [--json] [--provider claude ...] [--node NAME]
+    ccc-skill-usage-report.py aggregate [--json] [--allow-superseded] FILE... | -   (JSON lines)
 
 ``node`` lists every installed skill of this node with its origin
 (repo-managed / fleet-managed / autosave / external / user / unknown), usage
@@ -19,7 +19,7 @@ evidence rules are imported from claude/hooks/skill-review/curator.py so the
 report can never disagree with the lifecycle about what "unused" means.
 
 ``aggregate`` merges several node reports (collect them with e.g.
-``ssh <node> python3 <checkout>/scripts/ccc-skill-usage-report.py node --json``)
+``ssh <node> python3 <checkout>/scripts/ccc-skill-usage-report.py node --json --node <node>``)
 into archive candidates, graduation candidates, retirement candidates
 (fleet-managed, never used on any of enough nodes — #2239 L1; the age rule is
 applied by scripts/ccc-skill-retire.py from fleet-skills approval.json), use
@@ -30,7 +30,12 @@ non-use: a node whose ledgers cannot back an idleness judgement disqualifies
 the skills it holds from the archive/unused lists and is listed under
 ``evidence_gaps``. A node that drops out of the collection without an error is
 made visible as ``superseded_reports`` (a node name reported more than once)
-and ``empty_reports`` (a report with no skills) — #3086.
+and ``empty_reports`` (a report with no skills) — #3086. The ``aggregate``
+command refuses input that reports one node name more than once (#3222): two
+machines that share a default host name (``localhost`` on Android/Termux)
+would otherwise collapse into one node. Name each report with ``node --node``
+(or ``CCC_NODE``), or pass ``--allow-superseded`` when the extra report is a
+re-collection of the same node and the newest one should win.
 
 Strictly read-only: nothing is moved, deleted or written; the output carries
 counters, timestamps and classification labels only — never SKILL.md bodies
@@ -211,8 +216,16 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _node_name() -> str:
-    return os.environ.get("CCC_NODE", "").strip() or socket.gethostname()
+_NODE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _node_name(override: str | None = None) -> str:
+    """``--node`` first, then ``CCC_NODE``, then the host name (#3222).
+
+    The host name alone is not unique across the fleet: Android/Termux nodes
+    all report ``localhost``, so a collection over ssh must name each report.
+    """
+    return (override or "").strip() or os.environ.get("CCC_NODE", "").strip() or socket.gethostname()
 
 
 # ---------------------------------------------------------------------------
@@ -514,7 +527,9 @@ def _skill_loads(curator: ModuleType, status: str, kept: list[tuple[str, str, st
     }
 
 
-def build_node_report(providers: Iterable[str], window_days: int) -> dict[str, Any]:
+def build_node_report(
+    providers: Iterable[str], window_days: int, node_name: str | None = None
+) -> dict[str, Any]:
     curator = _load_curator()
     now = _now()
     window_start = now - timedelta(days=window_days)
@@ -574,7 +589,7 @@ def build_node_report(providers: Iterable[str], window_days: int) -> dict[str, A
     return {
         "schema_version": SCHEMA_VERSION,
         "kind": NODE_KIND,
-        "node": _node_name(),
+        "node": _node_name(node_name),
         "generated_at": _ts(now),
         "window_days": window_days,
         "skills_roots": roots,
@@ -1234,6 +1249,18 @@ def _positive(value: str) -> int:
     return number
 
 
+def _node_arg(value: str) -> str:
+    if not _NODE_NAME_RE.match(value):
+        raise argparse.ArgumentTypeError("must be 1-64 characters of letters, digits, '.', '_' or '-'")
+    return value
+
+
+DUPLICATE_HINT = (
+    "name each report with `node --node <name>` (or CCC_NODE); "
+    "pass --allow-superseded only when the extra report is a re-collection of the same node"
+)
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Read-only skill usage report (node) and fleet aggregation (aggregate)."
@@ -1250,6 +1277,10 @@ def _parser() -> argparse.ArgumentParser:
     node.add_argument(
         "--window-days", type=_positive, default=DEFAULT_WINDOW_DAYS,
         help=f"usage window for window_use_count (default {DEFAULT_WINDOW_DAYS})",
+    )
+    node.add_argument(
+        "--node", type=_node_arg, default=None,
+        help="node name for the report (default: $CCC_NODE, else the host name — not unique on Termux)",
     )
     agg = sub.add_parser("aggregate", help="merge node reports (files, or JSON lines on stdin)")
     agg.add_argument("files", nargs="*", help="node report files; '-' or none reads stdin")
@@ -1274,6 +1305,10 @@ def _parser() -> argparse.ArgumentParser:
         "--retire-min-nodes", type=_positive, default=DEFAULT_RETIRE_MIN_NODES,
         help=f"retire candidate: held by at least N nodes (default {DEFAULT_RETIRE_MIN_NODES})",
     )
+    agg.add_argument(
+        "--allow-superseded", action="store_true",
+        help="accept a node name reported more than once (a re-collection; the newest report wins)",
+    )
     return parser
 
 
@@ -1281,7 +1316,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "node":
-            report = build_node_report(args.provider or ["claude"], args.window_days)
+            report = build_node_report(args.provider or ["claude"], args.window_days, args.node)
             text = json.dumps(report, ensure_ascii=False, sort_keys=True) if args.json else render_node(report)
         else:
             reports = _read_inputs(args.files, sys.stdin)
@@ -1293,6 +1328,23 @@ def main(argv: list[str] | None = None) -> int:
                 dwell_days=args.dwell_days,
                 retire_min_nodes=args.retire_min_nodes,
             )
+            superseded = agg.get("superseded_reports") or {}
+            if superseded and not args.allow_superseded:
+                # #3222: refuse rather than count one node short. The lost
+                # report's uses would vanish from every list and inflate the
+                # retire candidates (2026-12-09 and 2026-12-18 collections).
+                refusal = {
+                    "ok": False,
+                    "code": "duplicate_node_reports",
+                    "superseded_reports": superseded,
+                    "hint": DUPLICATE_HINT,
+                }
+                if args.json:
+                    print(json.dumps(refusal, ensure_ascii=False, sort_keys=True))
+                else:
+                    names = ", ".join(f"{node}({count})" for node, count in superseded.items())
+                    print(f"refused: node name reported more than once: {names}\n{DUPLICATE_HINT}")
+                return 2
             text = json.dumps(agg, ensure_ascii=False, sort_keys=True) if args.json else render_aggregate(agg)
     except ReportError as error:
         print(json.dumps({"ok": False, "code": str(error)}, sort_keys=True))
