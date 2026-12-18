@@ -465,6 +465,34 @@ def fleet_reports() -> list[dict]:
     ]
 
 
+class NodeNameTests(unittest.TestCase):
+    """#3222: a collection over ssh names each report explicitly."""
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.node = NodeFixture(Path(self.tmp.name))
+        self.node.skill("user-one")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_node_flag_overrides_ccc_node(self) -> None:
+        result = self.node.run("node", "--json", "--node", "fleet-x")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["node"], "fleet-x")
+
+    def test_ccc_node_is_used_without_the_flag(self) -> None:
+        result = self.node.run("node", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["node"], "node-a")
+
+    def test_unsafe_node_name_is_rejected(self) -> None:
+        for bad in ("", "-x", "a b", "a/b", "x" * 65):
+            result = self.node.run("node", "--json", "--node", bad)
+            self.assertEqual(result.returncode, 2, bad)
+            self.assertEqual(result.stdout, "", bad)
+
+
 class AggregateTests(unittest.TestCase):
     def aggregate(self, **overrides: int) -> dict:
         kwargs = {"stale_days": 30, "min_nodes": 2, "min_uses": 3, "dwell_days": 14}
@@ -541,14 +569,15 @@ class AggregateTests(unittest.TestCase):
 
     def test_cli_reads_json_lines_from_stdin(self) -> None:
         lines = "\n".join(json.dumps(r) for r in fleet_reports()) + "\n"
+        # fleet_reports() carries an older node-a snapshot (a re-collection): #3222 needs the flag.
         with patch("sys.stdin", io.StringIO(lines)), patch("sys.stdout", new_callable=io.StringIO) as out:
-            rc = report_mod.main(["aggregate", "--json"])
+            rc = report_mod.main(["aggregate", "--json", "--allow-superseded"])
         self.assertEqual(rc, 0)
         agg = json.loads(out.getvalue())
         self.assertEqual(agg["kind"], "ccc-skill-usage-aggregate")
         self.assertEqual([c["name"] for c in agg["archive_candidates"]], ["auto-x"])
         with patch("sys.stdin", io.StringIO(lines)), patch("sys.stdout", new_callable=io.StringIO) as out:
-            rc = report_mod.main(["aggregate"])
+            rc = report_mod.main(["aggregate", "--allow-superseded"])
         self.assertEqual(rc, 0)
         for heading in ("per-origin totals", "archive candidates", "graduation candidates", "never used anywhere", "evidence gaps"):
             self.assertIn(heading, out.getvalue())
@@ -561,7 +590,7 @@ class AggregateTests(unittest.TestCase):
                 path.write_text(json.dumps(report, indent=2), encoding="utf-8")
                 paths.append(str(path))
             with patch("sys.stdout", new_callable=io.StringIO) as out:
-                rc = report_mod.main(["aggregate", "--json", *paths])
+                rc = report_mod.main(["aggregate", "--json", "--allow-superseded", *paths])
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(out.getvalue())["totals"]["nodes"], 3)
 
@@ -781,7 +810,7 @@ class MeasurementGapTests(unittest.TestCase):
         def render(reports: list[dict]) -> str:
             lines = "\n".join(json.dumps(r) for r in reports) + "\n"
             with patch("sys.stdin", io.StringIO(lines)), patch("sys.stdout", new_callable=io.StringIO) as out:
-                self.assertEqual(report_mod.main(["aggregate"]), 0)
+                self.assertEqual(report_mod.main(["aggregate", "--allow-superseded"]), 0)
             return out.getvalue()
 
         self.assertNotIn("measurement check", render(retire_reports()))
@@ -790,6 +819,41 @@ class MeasurementGapTests(unittest.TestCase):
         self.assertIn("node-a(1)", text)
         self.assertIn("reports with no skills", text)
         self.assertIn("node-e", text)
+
+
+    def _cli(self, reports: list[dict], *args: str) -> tuple[int, str]:
+        lines = "\n".join(json.dumps(r) for r in reports) + "\n"
+        with patch("sys.stdin", io.StringIO(lines)), patch("sys.stdout", new_callable=io.StringIO) as out:
+            rc = report_mod.main(["aggregate", *args])
+        return rc, out.getvalue()
+
+    def test_cli_refuses_a_name_reported_twice(self) -> None:
+        # #3222: two Termux nodes both reported "localhost" (2026-12-18) and
+        # the aggregate silently counted one node short.
+        reports = retire_reports() + [node_report("localhost", []), node_report("localhost", [])]
+        rc, out = self._cli(reports, "--json")
+        self.assertEqual(rc, 2)
+        refusal = json.loads(out)
+        self.assertEqual(refusal["ok"], False)
+        self.assertEqual(refusal["code"], "duplicate_node_reports")
+        self.assertEqual(refusal["superseded_reports"], {"localhost": 1})
+        self.assertIn("--node", refusal["hint"])
+        rc, out = self._cli(reports)
+        self.assertEqual(rc, 2)
+        self.assertIn("refused: node name reported more than once: localhost(1)", out)
+        self.assertNotIn("per-origin totals", out)
+
+    def test_cli_allow_superseded_keeps_the_newest_report(self) -> None:
+        rc, out = self._cli(fleet_reports(), "--json", "--allow-superseded")
+        self.assertEqual(rc, 0)
+        agg = json.loads(out)
+        self.assertEqual(agg["superseded_reports"], {"node-a": 1})
+        self.assertEqual(agg["totals"]["nodes"], 3)
+
+    def test_cli_accepts_a_clean_collection_without_the_flag(self) -> None:
+        rc, out = self._cli(retire_reports(), "--json")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["superseded_reports"], {})
 
 
 class LifecycleTableTests(unittest.TestCase):

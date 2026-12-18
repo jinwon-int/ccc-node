@@ -134,7 +134,7 @@ aggregate:
 ```bash
 # NODES: your ssh aliases, e.g. read from the node-local topology config
 for n in $NODES; do
-  ssh "$n" "CCC_NODE=$n python3 ~/ccc-node/scripts/ccc-skill-usage-report.py node --json"
+  ssh "$n" "python3 ~/ccc-node/scripts/ccc-skill-usage-report.py node --json --node $n"
 done > /tmp/skill-usage.jsonl
 python3 scripts/ccc-skill-usage-report.py aggregate /tmp/skill-usage.jsonl
 python3 scripts/ccc-skill-usage-report.py aggregate --json < /tmp/skill-usage.jsonl
@@ -150,9 +150,15 @@ result.
 12-node collection read as fewer on 2026-12-09 (#3084), and either one drops a
 node's uses from the result:
 
-- *Same node name.* Without `CCC_NODE` the name is the hostname, and two nodes
-  that both report a default hostname collapse into one report (the newer
-  wins). Pass `CCC_NODE=<name>` per node, as above.
+- *Same node name.* Without `--node` or `CCC_NODE` the name is the hostname,
+  and two nodes that both report a default hostname (`localhost` on every
+  Android/Termux node) collapse into one report. Pass `--node <name>` per
+  node, as above. Since #3222 `aggregate` refuses such input: it exits 2 with
+  `{"ok": false, "code": "duplicate_node_reports", "superseded_reports": …}`
+  (text mode: `refused: node name reported more than once: …`) instead of
+  counting a node short. When the extra report really is a re-collection of
+  the same node, pass `--allow-superseded`; the newest `generated_at` wins and
+  `superseded_reports` still names it.
 - *Wrong account.* The report reads the skills and usage ledgers of the
   account it runs as. On a node whose agent runs under a dedicated user, run
   it as that user; as root it returns an empty skill list with no error.
