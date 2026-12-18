@@ -51,7 +51,12 @@ Limits worth knowing:
   `naver_shopping` reads the shopping tab of Naver search instead (fewer items: about 10–20).
 - The product list renders after the page loads: the extractor waits until the item count
   stops changing (at most 10 s), so a shopping query takes about 20–30 s.
-- Results are cached for `cache_ttl_sec` (1 h) like any other query.
+- Results are cached for `cache_ttl_sec` (1 h) like any other query — but an answer with no
+  results is never cached (it may be a refusal page the extractor did not recognise).
+- Coupang refuses a home IP quickly: about seven searches in an hour on 2026-12-18 got first
+  Akamai's "Access Denied" and then Coupang's own Korean page ("요청하신 페이지의 사용권한이
+  없습니다 … 사용권한이 제한된 페이지"), still refused 34 minutes later. Both count as a block
+  (the device rests). All phones share that IP: use `coupang` sparingly.
 
 MCP: `claude mcp add -s user phone-search -- node <checkout>/scripts/phone-search/phone_search_mcp.mjs`
 (the tool forwards to `PHONE_SEARCH_URL`, default `http://127.0.0.1:8791`, so every session shares

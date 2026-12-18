@@ -5,9 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
-  DEFAULTS, ENGINES, ENGINE_NOTES, EXTRACTORS, SHOPPING_ENGINES, buildSearchUrl, cacheKey, eligibility,
+  COUPANG_BLOCK_TEXT, DEFAULTS, ENGINES, ENGINE_NOTES, EXTRACTORS, SHOPPING_ENGINES, buildSearchUrl, cacheKey, eligibility,
   groupDigits, inWindow, isGoogleRedirect, kstMinutes, loadConfig, mobileUserAgent, normalizeResults,
-  parseProbe, parseWindow, pickDevice, shopFields, shopSnippet, shq, sshArgv, tunnelArgv,
+  parseProbe, parseWindow, pickDevice, shopFields, shopSnippet, shouldCache, shq, sshArgv, tunnelArgv,
 } from "./phone_search.mjs";
 
 // 2026-12-17 12:00 KST == 03:00 UTC
@@ -49,6 +49,23 @@ test("shopping engines (#3218): entry pages, one extractor per engine", () => {
     assert.doesNotThrow(() => new Function(`return ${EXTRACTORS[e]};`), `extractor for ${e} parses`);
   }
   assert.match(ENGINE_NOTES.aliexpress, /logged-out/);
+});
+
+test("coupang refusal pages are blocks, a results page is not (2026-12-18)", () => {
+  // Coupang's own Korean refusal page, seen after its Akamai "Access Denied" page
+  assert.match("요청하신 페이지의 사용권한이 없습니다. 쿠팡을 찾아주신 고객님, 입력하신 페이지주소는 사용권한이 제한된 페이지입니다.", COUPANG_BLOCK_TEXT);
+  assert.match("Access Denied You don't have permission to access", COUPANG_BLOCK_TEXT);
+  assert.doesNotMatch("판매자 가입 고객센터 회원가입 로그인 전체 쿠팡플레이 로켓배송 '보조배터리' 필터 무료배송 카테고리", COUPANG_BLOCK_TEXT);
+  // the page script carries the same pattern
+  assert.ok(EXTRACTORS.coupang.includes(JSON.stringify(COUPANG_BLOCK_TEXT.source)));
+  assert.doesNotThrow(() => new Function(`return ${EXTRACTORS.coupang};`));
+});
+
+test("shouldCache: only answers with results", () => {
+  assert.equal(shouldCache({ results: [{ title: "t", url: "https://e.example/" }] }), true);
+  assert.equal(shouldCache({ results: [] }), false);
+  assert.equal(shouldCache({}), false);
+  assert.equal(shouldCache(null), false);
 });
 
 test("groupDigits / shopSnippet: one line from the product fields", () => {
