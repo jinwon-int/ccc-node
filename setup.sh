@@ -21,6 +21,9 @@
 #                              #   and keep the marked Web reading block (#2892 A) and Wiki
 #                              #   recording block (owner rule 2026-12-14) current — each
 #                              #   inserted when missing, unless a hand-written one exists.
+#                              #   Also replaces the web routing lines of the node-owned
+#                              #   ~/.claude/hooks/tools-cheatsheet.md with the template's
+#                              #   pointer line when all are known versions (#3205).
 #                              #   Customized spans/lines are refused and left untouched.
 #                              #   Combine with --dry-run to preview; no other flag applies.
 #
@@ -221,9 +224,11 @@ ccc_validate_setup_roots "$CLAUDE_DIR" "$HERMES_ROOT" || exit 2
 # --refresh-guidance (#2238): seed() never overwrites node-owned CLAUDE.md /
 # MEMORY.md, so a template fix (e.g. the Honcho retirement) never reaches an
 # already-seeded node. This standalone mode refreshes only the managed Memory
-# Stack guidance, the Web reading block (#2892 A) and the Wiki recording block
-# (owner rule 2026-12-14) — detection is shared with ccc-doctor's stale-memory-guidance
-# row via scripts/ccc_memory_guidance.py — and exits before any install step.
+# Stack guidance, the Web reading block (#2892 A), the Wiki recording block
+# (owner rule 2026-12-14) and the web routing lines of the seeded tools cheatsheet
+# (#3205) — detection is shared with ccc-doctor's stale-memory-guidance and
+# tools-cheatsheet rows via scripts/ccc_memory_guidance.py — and exits before any
+# install step.
 if [ "$REFRESH_GUIDANCE" = 1 ]; then
   if [ "$WITH_PLUGIN" = 1 ] || [ "$BACKUP" != 1 ] || [ -n "$OPT_NODE$OPT_DISPLAY$OPT_SLOT$OPT_FLEET_ROLE$OPT_LANG$OPT_USER_NAME$OPT_USER_GH$OPT_USER_TZ$OPT_USER_CONTEXT" ]; then
     echo "--refresh-guidance runs alone (only --dry-run combines with it); it always backs up what it rewrites." >&2
