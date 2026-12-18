@@ -27,18 +27,29 @@ import { fileURLToPath } from "node:url";
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
-const TOOL = {
+// Same list as ENGINES in phone_search.mjs (a test keeps them equal). Not imported:
+// loading that module would create its ssh cache directory on every node that runs this client.
+export const ENGINE_NAMES = Object.freeze(["naver", "google", "coupang", "naver_shopping", "aliexpress"]);
+
+export const TOOL = {
   name: "phone_search",
   description:
     "Search the web through a fleet Android phone's real Chrome (mobile results page) and return " +
     "[{title, url, snippet}] as JSON. Naver (default) returns direct links; Google links may stay " +
-    "Google redirects (url_resolved=false, with the site in `display`). Slow (10-40 s) and rate " +
-    "limited per phone: use for Korean/mobile results other search tools miss, not for bulk queries.",
+    "Google redirects (url_resolved=false, with the site in `display`). Shopping engines " +
+    "(coupang, naver_shopping, aliexpress) return products with price (KRW), original_price, " +
+    "coupon_price, discount, rating, reviews, sold, sellers and badges where the page shows them; " +
+    "sponsored products are left out; aliexpress prices are the logged-out view (may include " +
+    "new-customer deals). Slow (10-40 s) and rate limited per phone: use for Korean/mobile results " +
+    "and Korean shopping prices other search tools miss, not for bulk queries.",
   inputSchema: {
     type: "object",
     properties: {
       query: { type: "string", description: "search words (1-200 chars)" },
-      engine: { type: "string", enum: ["naver", "google"], default: "naver" },
+      engine: {
+        type: "string", enum: [...ENGINE_NAMES], default: "naver",
+        description: "naver | google: web results. coupang | naver_shopping | aliexpress: product search with prices",
+      },
       n: { type: "integer", minimum: 1, maximum: 20, default: 10 },
     },
     required: ["query"],
@@ -205,7 +216,7 @@ function serve(settings) {
       return reply(id, {
         protocolVersion: params?.protocolVersion || "2025-06-18",
         capabilities: { tools: {} },
-        serverInfo: { name: "phone-search", version: "0.2.0" },
+        serverInfo: { name: "phone-search", version: "0.3.0" },
       });
     }
     if (method === "ping") return reply(id, {});

@@ -9,7 +9,8 @@ crawler.
 
 ```
 phone_search.mjs serve  [--config F] [--listen 127.0.0.1:8791]   # HTTP API
-phone_search.mjs query  [--config F] [--engine naver|google] [--device NAME] [-n N] <words...>
+phone_search.mjs query  [--config F] [--engine ENGINE] [--device NAME] [-n N] <words...>
+                        # ENGINE: naver | google | coupang | naver_shopping | aliexpress
 phone_search.mjs status [--config F]                              # per-device verdicts
 phone_search_mcp.mjs                                              # MCP stdio tool -> serve
 ```
@@ -18,12 +19,39 @@ HTTP (`serve`, binds `127.0.0.1` unless told otherwise; there is no auth, keep i
 
 | Request | Response |
 |---|---|
-| `GET /search?q=<words>&engine=naver\|google&n=10[&device=NAME][&resolve=0]` | `{engine, query, device, took_ms, phase_ms, cached, results:[{title, url, snippet[, display, url_resolved]}]}` |
+| `GET /search?q=<words>&engine=<ENGINE>&n=10[&device=NAME][&resolve=0]` | `{engine, query, device, took_ms, phase_ms, cached, note?, results:[{title, url, snippet[, display, url_resolved][, product fields]}]}` |
 | `GET /devices` | `[{name, ok, reason?}]` — why each device can or cannot take a query now |
 | `GET /health` | `{ok:true}` |
 
 Errors: `400` bad input, `503` no device available (body lists each device's reason) or the
-engine showed a CAPTCHA/block page (that device then rests `cooldown_sec`).
+engine showed a CAPTCHA/block page (that device then rests `cooldown_sec`), `502` the engine's
+entry page sent the isolated browser to a login page (no rest; the entry URL needs updating).
+
+## Shopping engines (#3218)
+
+| `engine` | Entry page | Results |
+|---|---|---|
+| `coupang` | `www.coupang.com/np/search` | products; delivery badges (로켓배송 · 판매자로켓 · 로켓직구 · 로켓프레시 from the badge images, arrival day, 무료배송) |
+| `naver_shopping` | Naver search's shopping tab (`m.search.naver.com/search.naver?where=m_shop`) | price-comparison products (lowest price, `sellers`) and single-store products (sale and coupon price); links are Naver's own shopping redirects |
+| `aliexpress` | `ko.aliexpress.com/w/wholesale-…` | products in KRW; `price_text` keeps the page wording (e.g. `₩1,517 · ₩707 가격 인하`) and the response carries a `note` |
+
+Each product carries, when the page shows it: `price` (KRW integer), `original_price`,
+`coupon_price`, `discount` (`"79%"`), `rating` (0–5), `reviews`, `sold` (`"10만+"`), `sellers`
+(price comparison), `badges`, `price_text`. `snippet` is the same information on one line, so a
+caller that reads only `title/url/snippet` still sees the price. Sponsored products (Coupang
+`srp_product_ads`, Naver `ader.naver.com`, a "광고" line) are dropped, and Coupang/AliExpress
+links lose their tracking parameters.
+
+Limits worth knowing:
+
+- Every page is a **logged-out** visitor's view in a cookie-less context: no member prices,
+  and AliExpress shows new-customer deals (many items at one low price) — check the item page
+  before quoting. Nothing is logged in to, put in a cart or bought.
+- `msearch.shopping.naver.com` sends such a browser to the Naver login page, which is why
+  `naver_shopping` reads the shopping tab of Naver search instead (fewer items: about 10–20).
+- The product list renders after the page loads: the extractor waits until the item count
+  stops changing (at most 10 s), so a shopping query takes about 20–30 s.
+- Results are cached for `cache_ttl_sec` (1 h) like any other query.
 
 MCP: `claude mcp add -s user phone-search -- node <checkout>/scripts/phone-search/phone_search_mcp.mjs`
 (the tool forwards to `PHONE_SEARCH_URL`, default `http://127.0.0.1:8791`, so every session shares

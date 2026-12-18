@@ -96,14 +96,24 @@ python3 <skill-root>/scripts/web_search.py "검색어" [--limit 5]
 
 ## Korean, Naver and mobile results — phone search, supplementary (#3206)
 
-`mcp__phone-search__phone_search` (`query`, `engine` `naver`|`google`, `n`) reads a
-fleet Android phone's real Chrome results page and returns `[{title, url,
+`mcp__phone-search__phone_search` (`query`, `engine`
+`naver`|`google`|`coupang`|`naver_shopping`|`aliexpress`, `n`) reads a fleet
+Android phone's real Chrome results page and returns `[{title, url,
 snippet}]`. It is a **supplementary** path, never the first general search:
 
 - **When:** the question needs Naver results (Korean local information, blogs,
   cafes, Korean services and prices), a mobile-rendered results page, or a
   Korean query where SearXNG returned nothing useful (its Naver engine fails
   upstream from time to time). Everything else stays on SearXNG.
+- **Shopping (#3218):** for product prices on Korean shopping sites use
+  `coupang`, `naver_shopping` (Naver price comparison: lowest price and number
+  of sellers) or `aliexpress`. Each product also carries the fields the page
+  shows — `price` (KRW), `original_price`, `coupon_price`, `discount`,
+  `rating`, `reviews`, `sold`, `sellers`, `badges` (delivery, e.g. 로켓배송,
+  무료배송) — and sponsored products are left out. Prices are a snapshot of a
+  logged-out visitor's page (up to an hour old from the cache): say so when you
+  quote one, and for `aliexpress` (new-customer deals) check the item page
+  before quoting. Nothing is ever logged in to, added to a cart or bought.
 - **How much:** one query per need, `n` 5–10. It is slow (about 10–40 s), the
   phones are rate limited, and a repeated query is served from a 1-hour cache —
   never loop it or fan out many queries.
