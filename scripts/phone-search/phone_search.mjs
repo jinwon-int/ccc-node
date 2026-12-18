@@ -150,6 +150,15 @@ export function cacheKey(engine, query, n) {
 }
 
 /**
+ * Cache only answers that found something: an empty page may be a refusal the
+ * extractor did not recognise, and caching it would serve "no results" for
+ * cache_ttl_sec (the next query retries instead).
+ */
+export function shouldCache(value) {
+  return Array.isArray(value?.results) && value.results.length > 0;
+}
+
+/**
  * Can this device take a query now? Pure: `probe` is the live snapshot
  * (see probeDevice), `st` the in-process state {busy, lastUsed, cooldownUntil}.
  * Returns {ok:true} or {ok:false, reason}.
@@ -300,8 +309,13 @@ const SHOP_PRELUDE = String.raw`
 // Coupang (2026 www layout, also served to mobile Chrome): one product = one
 // li.ProductUnit_productUnit__*; sponsored ones carry sourceType=srp_product_ads
 // and a "광고" line. Delivery badges are images; their file names say which.
+// Coupang's refusals seen so far: Akamai's English "Access Denied" page and,
+// once a home IP has been refused for a while, its own Korean page (title
+// "쿠팡!", "요청하신 페이지의 사용권한이 없습니다 … 사용권한이 제한된 페이지",
+// 2026-12-18). Both are blocks: the device rests and nothing is cached.
+export const COUPANG_BLOCK_TEXT = /Access Denied|You don't have permission to access|비정상적인 접근|자동입력 방지|보안문자|사용권한이 없습니다|사용권한이 제한된/;
 const COUPANG_EXTRACT = String.raw`(async () => {` + SHOP_PRELUDE + String.raw`
-  const blocked = () => document.title === 'Access Denied' || /Access Denied|You don't have permission to access|비정상적인 접근|자동입력 방지|보안문자/.test(bodyHead());
+  const blocked = () => document.title === 'Access Denied' || new RegExp(` + JSON.stringify(COUPANG_BLOCK_TEXT.source) + String.raw`).test(bodyHead());
   const cards = () => document.querySelectorAll('li[class*="ProductUnit_productUnit"]');
   await waitStable(() => cards().length, 10000, blocked);
   const out = [];
@@ -888,7 +902,7 @@ export class PhoneSearch {
       }
       const notes = [ENGINE_NOTES[engine], page.resolveStopped ? "google redirect verification seen: remaining links left as google redirects" : null].filter(Boolean);
       const value = { engine, query, device: dev.name, took_ms: Date.now() - t0, phase_ms: phases, cached: false, ...(notes.length ? { note: notes.join("; ") } : {}), results: normalizeResults(raw.filter(Boolean), n) };
-      this.cache.set(key, { at: Date.now(), value });
+      if (shouldCache(value)) this.cache.set(key, { at: Date.now(), value });
       return value;
     } finally {
       st.busy = false;
