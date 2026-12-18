@@ -36,6 +36,7 @@ import ccc_secure_fs as _secure_fs
 from agent_cron_lib import NO_TZ_DATABASE_REMEDY, tz_database_available
 from ccc_memory_guidance import (
     STALE_MEMORY_READ_LIMIT,
+    cheatsheet_routing_lines,
     memory_stack_span,
     stale_memory_guidance_hits,
 )
@@ -1406,6 +1407,7 @@ class Doctor:
         self.check_memory_cache()
         self.check_always_on_budget()
         self.check_stale_memory_guidance()
+        self.check_tools_cheatsheet()
         self.check_nonharness_account_hooks()
         self.check_nunchi_collection()
         self.check_cron_drift()
@@ -6272,6 +6274,68 @@ class Doctor:
             "refuses (customized span/line) needs the same edit by hand. Doctor never rewrites "
             "these files (ccc-node#2238)",
         )
+
+    def check_tools_cheatsheet(self) -> None:
+        """Web routing leftovers and the fleet-notes byte budget of the tools cheatsheet (#3205).
+
+        The web routing rules moved from the node-owned cheatsheet into the
+        repo-managed fleet notes that load-tools.sh appends. Two ways that
+        guidance goes wrong on a node, both silent without this row:
+
+        * routing lines still in the cheatsheet — the next routing change puts
+          two different rules into one session (``setup.sh --refresh-guidance``
+          replaces known versions with the template pointer line);
+        * cheatsheet + notes over TOOLS_FLEET_NOTES_MAX_BYTES — load-tools.sh
+          then drops the whole notes block, web routing included.
+
+        Read-only and warn-only. Reports sizes and line numbers, never file text.
+        """
+        item = "tools-cheatsheet"
+        hooks_dir = self.claude_dir / "hooks"
+        cheat = _always_on_bytes(hooks_dir / "tools-cheatsheet.md")
+        if cheat is None:
+            self.add("정상", item, "해당 없음 (no hooks/tools-cheatsheet.md)", "none")
+            return
+        text = cheat.decode("utf-8", errors="replace")
+        routing = cheatsheet_routing_lines(text)
+        notes_off = _env_disabled("CCC_TOOLS_FLEET_NOTES", "1")
+        notes = None if notes_off else _always_on_bytes(hooks_dir / "lib" / "tools-fleet-notes.txt")
+        body = len(cheat.rstrip(b"\n"))
+        extra = len(notes.rstrip(b"\n")) if notes else 0
+        total = body + extra + 2 if extra else body
+        if notes_off:
+            budget = "fleet-notes=off (CCC_TOOLS_FLEET_NOTES)"
+        elif not extra:
+            budget = f"cheatsheet {body:,} B; fleet-notes=missing"
+        else:
+            budget = f"cheatsheet {body:,} B + fleet-notes {extra:,} B = {total:,} / {TOOLS_FLEET_NOTES_MAX_BYTES:,} B"
+        problems: list[str] = []
+        actions: list[str] = []
+        if extra and total > TOOLS_FLEET_NOTES_MAX_BYTES:
+            problems.append(f"over budget by {total - TOOLS_FLEET_NOTES_MAX_BYTES:,} B: load-tools.sh drops the fleet notes")
+            actions.append(
+                "trim the node-owned hooks/tools-cheatsheet.md until cheatsheet + fleet notes fit "
+                f"{TOOLS_FLEET_NOTES_MAX_BYTES:,} B — over budget, every session loses the fleet notes "
+                "(web routing included)"
+            )
+        if not notes_off and not extra:
+            problems.append("fleet notes missing")
+            actions.append("reinstall the hook tree (setup.sh / self-update) so hooks/lib/tools-fleet-notes.txt exists")
+        if routing:
+            known = sum(1 for _, is_known in routing if is_known)
+            where = ",".join(f"L{lineno}" for lineno, _ in routing[:6])
+            problems.append(f"web routing lines {where} still in cheatsheet (known={known}/{len(routing)})")
+            actions.append(
+                "the fleet notes carry web routing since #3205. Preview with "
+                "`./setup.sh --refresh-guidance --dry-run` as the bridge user, then run "
+                "`./setup.sh --refresh-guidance`: it backs up the file (*.bak-refresh-guidance-<UTC>) and "
+                "replaces the lines with the template pointer only when all are known versions; "
+                "customized lines need the same edit by hand"
+            )
+        if not problems:
+            self.add("정상", item, f"{budget}; routing-lines=0", "none")
+            return
+        self.add("경고", item, f"{budget}; " + "; ".join(problems), " — ".join(actions))
 
     def running_bridge_homes(self) -> list[Path]:
         """Every home a live bridge serves, resolved — the harness account(s).

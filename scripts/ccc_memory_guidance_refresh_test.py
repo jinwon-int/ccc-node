@@ -704,5 +704,161 @@ class WikiRecordRefreshRun(unittest.TestCase):
         self.assertEqual(backup.read_text(encoding="utf-8"), text)
 
 
+# --- tools cheatsheet web routing lines (#3205) --------------------------------
+
+CHEATSHEET_TEMPLATE = (REPO / "claude" / "hooks" / "tools-cheatsheet.md").read_text(encoding="utf-8")
+# Known old template lines that name no fleet node (template ba35332e / fbde6883 / dd7b8854).
+OLD_SEARCH = "- **웹검색**: `mcp__searxng__*` (Seoyoon 공용 SearXNG, 1차 검색). 외부 API는 폴백."
+OLD_FETCH = "- **웹 fetch/scrape**: `mcp__firecrawl__*` (URL→markdown/추출). 동적 페이지/추출에."
+OLD_FETCH_2 = "- **웹 fetch/scrape**: `mcp__firecrawl__firecrawl_scrape` (URL→markdown/추출). 동적 페이지/추출에."
+OLD_DEV = (
+    "- **개발 자료**: GitHub 이슈·PR·README는 `gh`, 라이브러리 문서는 Context7, 그 밖은 SearXNG 검색 + "
+    "Firecrawl scrape. `firecrawl_developer_search` 는 명시적 폴백."
+)
+CUSTOM_SEARCH = "- **웹검색**: 이 노드는 사내 검색 프록시를 먼저 쓴다."
+NODE_CHEAT_TAIL = "\n## Node tools (fixture-node)\n- local helper: `~/bin/fixture-tool`; keep this line.\n"
+
+
+def _pointer() -> str:
+    return mg.template_cheatsheet_pointer(CHEATSHEET_TEMPLATE)
+
+
+def node_cheatsheet(*routing: str) -> str:
+    """The current template, with ``routing`` lines where the pointer stands, plus a node section."""
+    text = CHEATSHEET_TEMPLATE.replace(_pointer(), "\n".join(routing), 1) if routing else CHEATSHEET_TEMPLATE
+    return text + NODE_CHEAT_TAIL
+
+
+def refreshed_cheatsheet() -> str:
+    return CHEATSHEET_TEMPLATE + NODE_CHEAT_TAIL
+
+
+class CheatsheetRoutingText(unittest.TestCase):
+    """refresh_cheatsheet: known routing lines -> template pointer, all or nothing (#3205)."""
+
+    def test_template_has_one_pointer_and_no_routing_lines(self) -> None:
+        self.assertTrue(_pointer().startswith(mg.CHEATSHEET_POINTER_PREFIX))
+        self.assertEqual(mg.cheatsheet_routing_lines(CHEATSHEET_TEMPLATE), [])
+
+    def test_template_with_routing_lines_is_an_error(self) -> None:
+        with self.assertRaises(mg.TemplateError):
+            mg.template_cheatsheet_pointer(node_cheatsheet(OLD_SEARCH))
+        with self.assertRaises(mg.TemplateError):
+            mg.template_cheatsheet_pointer(CHEATSHEET_TEMPLATE.replace(_pointer(), "- moved", 1))
+
+    def test_known_set_holds_full_sha256_values(self) -> None:
+        self.assertEqual(len(mg.KNOWN_CHEATSHEET_ROUTING_SHA256), 9)
+        for value in mg.KNOWN_CHEATSHEET_ROUTING_SHA256:
+            self.assertRegex(value, r"^[0-9a-f]{64}$")
+        for line in (OLD_SEARCH, OLD_FETCH, OLD_FETCH_2, OLD_DEV):
+            self.assertIn(hashlib.sha256(line.encode()).hexdigest(), mg.KNOWN_CHEATSHEET_ROUTING_SHA256)
+
+    def test_detection_marks_known_and_customized_lines(self) -> None:
+        found = mg.cheatsheet_routing_lines(node_cheatsheet(OLD_SEARCH, CUSTOM_SEARCH + "  "))
+        self.assertEqual([known for _, known in found], [True, False])
+        # trailing spaces do not make a known line unknown
+        self.assertEqual(mg.cheatsheet_routing_lines(OLD_FETCH + "   \n"), [(1, True)])
+
+    def test_known_run_becomes_the_pointer_and_node_lines_stay(self) -> None:
+        for routing in ((OLD_SEARCH, OLD_FETCH), (OLD_SEARCH, OLD_DEV, OLD_FETCH_2), (OLD_FETCH_2,)):
+            with self.subTest(routing=len(routing)):
+                outcome = mg.refresh_cheatsheet(node_cheatsheet(*routing), CHEATSHEET_TEMPLATE)
+                self.assertEqual(outcome.text, refreshed_cheatsheet())
+                self.assertEqual(outcome.refused, "")
+                self.assertIn("-> fleet-notes pointer line", outcome.changes[0])
+
+    def test_existing_pointer_is_not_duplicated(self) -> None:
+        text = node_cheatsheet(OLD_SEARCH, OLD_FETCH) + _pointer() + "\n"
+        outcome = mg.refresh_cheatsheet(text, CHEATSHEET_TEMPLATE)
+        self.assertEqual(outcome.text.count(_pointer()), 1)
+        self.assertEqual(mg.cheatsheet_routing_lines(outcome.text), [])
+        self.assertIn("pointer already present", outcome.changes[0])
+
+    def test_customized_line_refuses_the_whole_run(self) -> None:
+        text = node_cheatsheet(CUSTOM_SEARCH, OLD_FETCH)
+        outcome = mg.refresh_cheatsheet(text, CHEATSHEET_TEMPLATE)
+        self.assertEqual(outcome.text, text)
+        self.assertIn("node-customized", outcome.refused)
+        self.assertEqual([labels for _, labels in outcome.remaining], [["web-routing-customized"]])
+
+    def test_split_run_is_refused(self) -> None:
+        text = node_cheatsheet(OLD_SEARCH, "- **라이브러리 문서**: Context7", OLD_FETCH)
+        outcome = mg.refresh_cheatsheet(text, CHEATSHEET_TEMPLATE)
+        self.assertEqual(outcome.text, text)
+        self.assertIn("not one contiguous run", outcome.refused)
+
+    def test_current_cheatsheet_is_a_no_op(self) -> None:
+        for text in (refreshed_cheatsheet(), "# hand-made cheatsheet\n- nothing routed here\n"):
+            outcome = mg.refresh_cheatsheet(text, CHEATSHEET_TEMPLATE)
+            self.assertEqual(outcome.text, text)
+            self.assertEqual((outcome.changes, outcome.refused), ([], ""))
+
+    def test_crlf_and_missing_final_newline_are_kept(self) -> None:
+        text = node_cheatsheet(OLD_SEARCH, OLD_FETCH).rstrip("\n").replace("\n", "\r\n")
+        outcome = mg.refresh_cheatsheet(text, CHEATSHEET_TEMPLATE)
+        self.assertIn("\r\n", outcome.text)
+        self.assertFalse(outcome.text.endswith("\n"))
+        self.assertIn(_pointer(), outcome.text)
+
+
+class CheatsheetRefreshRun(unittest.TestCase):
+    """run_refresh on a scratch node's hooks/tools-cheatsheet.md (#3205)."""
+
+    def setUp(self) -> None:
+        self._temp = TemporaryDirectory()
+        base = Path(self._temp.name)
+        self.claude = base / ".claude"
+        self.hermes = base / ".hermes"
+        self.cheat = self.claude / "hooks" / "tools-cheatsheet.md"
+        self.cheat.parent.mkdir(parents=True)
+
+    def tearDown(self) -> None:
+        self._temp.cleanup()
+
+    def run_refresh(self, dry_run: bool = False) -> tuple[int, str]:
+        buf = io.StringIO()
+        rc = mg.run_refresh(REPO, self.claude, self.hermes, dry_run=dry_run, out=buf)
+        return rc, buf.getvalue()
+
+    def backups(self) -> list[Path]:
+        return sorted(self.cheat.parent.glob(self.cheat.name + ".bak-refresh-guidance-*"))
+
+    def test_dry_run_then_refresh_then_no_op(self) -> None:
+        text = node_cheatsheet(OLD_SEARCH, OLD_DEV, OLD_FETCH_2)
+        self.cheat.write_text(text, encoding="utf-8")
+        self.cheat.chmod(0o640)
+        rc, out = self.run_refresh(dry_run=True)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("would     hooks/tools-cheatsheet.md", out)
+        self.assertEqual(self.cheat.read_text(encoding="utf-8"), text)
+        self.assertEqual(self.backups(), [])
+        rc, out = self.run_refresh()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.cheat.read_text(encoding="utf-8"), refreshed_cheatsheet())
+        self.assertEqual(self.cheat.stat().st_mode & 0o777, 0o640)
+        [backup] = self.backups()
+        self.assertEqual(backup.read_text(encoding="utf-8"), text)
+        self.assertNotIn("SearXNG", out)  # never echoes guidance text
+        rc, out = self.run_refresh()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("current   hooks/tools-cheatsheet.md", out)
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_customized_cheatsheet_exits_one_untouched(self) -> None:
+        text = node_cheatsheet(CUSTOM_SEARCH, OLD_FETCH)
+        self.cheat.write_text(text, encoding="utf-8")
+        rc, out = self.run_refresh()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("refused   hooks/tools-cheatsheet.md", out)
+        self.assertIn("web-routing-customized", out)
+        self.assertEqual(self.cheat.read_text(encoding="utf-8"), text)
+        self.assertEqual(self.backups(), [])
+
+    def test_missing_cheatsheet_is_absent(self) -> None:
+        rc, out = self.run_refresh()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("absent    hooks/tools-cheatsheet.md", out)
+
+
 if __name__ == "__main__":
     unittest.main()

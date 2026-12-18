@@ -33,6 +33,12 @@ module is the single home of that knowledge:
   Each is independent of the Memory Stack block and of the other: unbalanced
   markers leave only that block untouched (reported ``refused (left
   untouched)``).
+* tools cheatsheet (#3205) — the web routing lines of the node-owned
+  ``~/.claude/hooks/tools-cheatsheet.md`` moved to the repo-managed fleet notes
+  that ``load-tools.sh`` appends. The refresh replaces them with the template's
+  one pointer line only when every routing line is a known version (sha256)
+  and they form one contiguous run; otherwise it refuses. ``ccc_doctor.py``'s
+  ``tools-cheatsheet`` row reports leftovers via ``cheatsheet_routing_lines``.
 
 The report names files, line numbers and pattern labels only — never file text.
 """
@@ -41,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import os
 import re
 import shutil
@@ -263,6 +270,49 @@ MEMORY_KNOWN_LINES: tuple[KnownLine, ...] = (
         stale=False,
     ),
 )
+
+
+# --- tools cheatsheet: web routing lines (#3205) -------------------------------
+# The node-owned ~/.claude/hooks/tools-cheatsheet.md carried the web routing
+# rules, so the #3202 routing change reached no installed node. The rules now
+# live in the repo-managed fleet notes (claude/hooks/lib/tools-fleet-notes.txt,
+# appended by load-tools.sh); the template keeps one pointer line in their place.
+# A node's routing lines are replaced by that pointer only when every one of
+# them is a known version. Known versions are compared by sha256 of the
+# trailing-space-stripped line, so the old text (one version names a fleet
+# node) is not copied into this public file.
+CHEATSHEET_ROUTING_LINE = re.compile(r"^- \*\*(?:웹검색|개발 자료|웹 fetch/scrape)\*\*")
+CHEATSHEET_POINTER_PREFIX = "- **웹 라우팅**:"
+KNOWN_CHEATSHEET_ROUTING_SHA256: frozenset[str] = frozenset(
+    {
+        # template ba35332e (initial cheatsheet): search, fetch
+        "1451388042dbf176160d09cba131565a6f906ae8ee2061560f1d46c337bdc279",
+        "cb41ac8c564e02fac9cf9918d71f165442975888b1e7de79d210ba9891f2c5f2",
+        # template fbde6883 (Firecrawl search first): search, fetch
+        "2a37edd1df86073645d800d1018b755d2ca9688f1b3a79b8ce7797e31ec5ad91",
+        "639241c7d2cbed373304aedccb4c884fc7a601cf5fbe0161281733820542bf59",
+        # template dd7b8854 (#3202 SearXNG first) and the 2026-12-17 fleet edit: search, developer
+        "b5db657ed96b6f2903eb0994cffcf71b02d96e3ee0d4cee5273cf0a9c6a0f7d6",
+        "abe46fe6f1ed47f324d06c11716be20a2267285de1d4efe2cd76e7f1b21aa3d8",
+        # rollout-time hand edits on one node (2026-12-17, #3202): search (before/after), developer
+        "0761b98e45eb3cb9c63b7349acaf05294c332abaa73ae7afafbf3a22973a56fa",
+        "ec34daac1f1707117a8239c82a604dd081b2f7a5f8ba93984ff37529d3a2117b",
+        "a2b58c27e895c93ba4221abd14cb3b811641716c2778957bb36ce340767757a6",
+    }
+)
+
+
+def _line_sha256(line: str) -> str:
+    return hashlib.sha256(line.rstrip().encode("utf-8")).hexdigest()
+
+
+def cheatsheet_routing_lines(text: str) -> list[tuple[int, bool]]:
+    """``(line number, is a known version)`` for each web routing line of a node cheatsheet."""
+    return [
+        (lineno, _line_sha256(line) in KNOWN_CHEATSHEET_ROUTING_SHA256)
+        for lineno, line in enumerate(text.splitlines(), 1)
+        if CHEATSHEET_ROUTING_LINE.match(line)
+    ]
 
 
 class TemplateError(RuntimeError):
@@ -522,6 +572,55 @@ def refresh_memory_md(text: str, template_text: str) -> Outcome:
     return Outcome(new_text, changes=changes, remaining=remaining)
 
 
+def template_cheatsheet_pointer(template_text: str) -> str:
+    """The one pointer line of the cheatsheet template that stands in for the routing lines."""
+    found = [line.rstrip() for line in template_text.splitlines() if line.startswith(CHEATSHEET_POINTER_PREFIX)]
+    if len(found) != 1:
+        raise TemplateError(
+            f"claude/hooks/tools-cheatsheet.md must hold exactly one line starting with {CHEATSHEET_POINTER_PREFIX!r}"
+        )
+    if cheatsheet_routing_lines(template_text):
+        raise TemplateError("claude/hooks/tools-cheatsheet.md still carries web routing lines")
+    return found[0]
+
+
+def refresh_cheatsheet(text: str, template_text: str) -> Outcome:
+    """Replace the web routing lines of a node cheatsheet with the template pointer (#3205).
+
+    All or nothing: only when every routing line is a known version and they
+    form one contiguous run. A node that already has the pointer line just
+    loses the run. Anything else is refused and left untouched.
+    """
+    pointer = template_cheatsheet_pointer(template_text)
+    found = cheatsheet_routing_lines(text)
+    if not found:
+        return Outcome(text)
+    numbers = [lineno for lineno, _ in found]
+    custom = [(lineno, ["web-routing-customized"]) for lineno, known in found if not known]
+    if custom:
+        return Outcome(
+            text,
+            refused=(
+                "web routing line(s) differ from every known version (node-customized?); left untouched — "
+                f"replace them by hand with the template line starting {CHEATSHEET_POINTER_PREFIX!r}"
+            ),
+            remaining=custom,
+        )
+    if numbers != list(range(numbers[0], numbers[-1] + 1)):
+        return Outcome(
+            text,
+            refused="web routing lines are not one contiguous run; left untouched — fix by hand",
+            remaining=[(lineno, ["web-routing"]) for lineno in numbers],
+        )
+    lines = text.splitlines()
+    start, end = numbers[0] - 1, numbers[-1]
+    has_pointer = any(line.rstrip() == pointer for line in lines)
+    lines[start:end] = [] if has_pointer else [pointer]
+    where = f"L{numbers[0]}" if len(numbers) == 1 else f"L{numbers[0]}-L{numbers[-1]}"
+    note = "removed (pointer already present)" if has_pointer else "-> fleet-notes pointer line"
+    return Outcome(_join(lines, text), changes=[f"{where} web routing line(s) (known versions) {note}"])
+
+
 def _describe_hits(hits: list[tuple[int, list[str]]]) -> str:
     return ", ".join(f"L{n}({'/'.join(labels)})" for n, labels in hits)
 
@@ -553,16 +652,20 @@ def _atomic_write(path: Path, text: str) -> None:
 class Target:
     name: str
     path: Path
-    kind: str  # "claude" | "memory"
+    kind: str  # "claude" | "memory" | "cheatsheet"
 
 
 def refresh_targets(claude_dir: Path, hermes_dir: Path) -> list[Target]:
-    """The node-owned files the doctor's stale-memory-guidance row scans."""
+    """The node-owned files the doctor's stale-memory-guidance and tools-cheatsheet rows scan."""
     return [
         Target("CLAUDE.md", claude_dir / "CLAUDE.md", "claude"),
         Target("memories/MEMORY.md", claude_dir / "memories" / "MEMORY.md", "memory"),
         Target("hermes:memories/MEMORY.md", hermes_dir / "memories" / "MEMORY.md", "memory"),
+        Target("hooks/tools-cheatsheet.md", claude_dir / "hooks" / "tools-cheatsheet.md", "cheatsheet"),
     ]
+
+
+_REFRESHERS = {"claude": refresh_claude_md, "memory": refresh_memory_md, "cheatsheet": refresh_cheatsheet}
 
 
 def _process(target: Target, templates: dict[str, str], dry_run: bool, stamp: str, out) -> bool:
@@ -574,8 +677,7 @@ def _process(target: Target, templates: dict[str, str], dry_run: bool, stamp: st
     except (OSError, UnicodeDecodeError) as exc:
         print(f"  refused   {label}: unreadable ({type(exc).__name__}); left untouched", file=out)
         return False
-    refresh = refresh_claude_md if target.kind == "claude" else refresh_memory_md
-    outcome = refresh(text, templates[target.kind])
+    outcome = _REFRESHERS[target.kind](text, templates[target.kind])
     left = (
         f"; still stale, fix by hand: {_describe_hits(outcome.remaining)}"
         if outcome.remaining
@@ -612,13 +714,17 @@ def run_refresh(
         memory_template = (repo / "hermes" / "memories" / "MEMORY.template.md").read_text(
             encoding="utf-8"
         )
+        cheatsheet_template = (repo / "claude" / "hooks" / "tools-cheatsheet.md").read_text(
+            encoding="utf-8"
+        )
         template_block(claude_template)
         for spec in MANAGED_BLOCKS:
             template_managed_block(claude_template, spec)
+        template_cheatsheet_pointer(cheatsheet_template)
     except (OSError, TemplateError) as exc:
         print(f"refresh-guidance: ERROR: {exc}", file=sys.stderr)
         return 2
-    templates = {"claude": claude_template, "memory": memory_template}
+    templates = {"claude": claude_template, "memory": memory_template, "cheatsheet": cheatsheet_template}
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     print(
         f"refresh-guidance{' (dry-run: nothing written)' if dry_run else ''} — ccc-node#2238",
@@ -649,7 +755,7 @@ def run_refresh(
     if not ok:
         print(
             "refresh-guidance: some guidance needs a hand fix (see 'refused' / 'still stale' above); "
-            "re-check with scripts/ccc-doctor.sh (stale-memory-guidance)",
+            "re-check with scripts/ccc-doctor.sh (stale-memory-guidance, tools-cheatsheet)",
             file=out,
         )
     return 0 if ok else 1

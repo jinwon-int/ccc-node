@@ -716,7 +716,23 @@ ok "fleet notes: a missing cheatsheet still reports itself, and the notes follow
 ok "fleet notes: the shipped file is in the deployed hook tree" \
   'ccc_hook_tree_files "$ROOT" | qgrep -x "lib/tools-fleet-notes.txt"'
 ok "fleet notes: the shipped file is small and names the span summary path" \
-  '[ "$(wc -c < "$ROOT/claude/hooks/lib/tools-fleet-notes.txt")" -le 1500 ] && grep -q "spans-rollup/YYYY-MM-DD.json" "$ROOT/claude/hooks/lib/tools-fleet-notes.txt"'
+  '[ "$(wc -c < "$ROOT/claude/hooks/lib/tools-fleet-notes.txt")" -le 2300 ] && grep -q "spans-rollup/YYYY-MM-DD.json" "$ROOT/claude/hooks/lib/tools-fleet-notes.txt"'
+# #3205: web routing reaches existing nodes only through these notes. The notes
+# must name the same primary / fallback / fetch tools as the bridge's curated
+# routing (bridge/core/web_mcp.py), and the seeded template must point here
+# instead of carrying its own copy of the rules.
+fn_wmcp="$ROOT/bridge/core/web_mcp.py"
+fn_tool() { sed -n "s/^$1 = \"\\(mcp__[a-z_-]*\\)\"\$/\\1/p" "$fn_wmcp"; }
+# shellcheck disable=SC2034  # consumed via eval in ok()
+fn_route="$(grep '^- \*\*웹 라우팅\*\*' "$ROOT/claude/hooks/lib/tools-fleet-notes.txt")"
+ok "fleet notes: web routing names the bridge's primary search, fallback and fetch tools" \
+  '[ -n "$(fn_tool SEARXNG_SEARCH_TOOL)" ] && [ -n "$(fn_tool FIRECRAWL_SEARCH_TOOL)" ] && [ -n "$(fn_tool FIRECRAWL_SCRAPE_TOOL)" ] && grep -qF "\`$(fn_tool SEARXNG_SEARCH_TOOL)\`(플릿 SearXNG) 1차" <<<"$fn_route" && grep -qF "\`$(fn_tool FIRECRAWL_SEARCH_TOOL)\`는 SearXNG 실패" <<<"$fn_route" && grep -qF "명시적 폴백" <<<"$fn_route" && grep -qF "\`$(fn_tool FIRECRAWL_SCRAPE_TOOL)\`" <<<"$fn_route"'
+ok "fleet notes: the bridge still routes general search to SearXNG first (notes would lie otherwise)" \
+  'grep -qF "For every general web search, use \`$(fn_tool SEARXNG_SEARCH_TOOL)\`" "$fn_wmcp" && grep -qF "Use \`$(fn_tool FIRECRAWL_SEARCH_TOOL)\` only as an explicit fallback" "$fn_wmcp"'
+ok "fleet notes: the cheatsheet template points at the notes and carries no routing lines" \
+  'grep -q "^- \*\*웹 라우팅\*\*: .*플릿 공통 안내" "$ROOT/claude/hooks/tools-cheatsheet.md" && ! grep -qE "^- \*\*(웹검색|개발 자료|웹 fetch/scrape)\*\*" "$ROOT/claude/hooks/tools-cheatsheet.md"'
+ok "fleet notes: the bridge-account rule for fleet rollouts and checks is shipped (#3219)" \
+  'grep -q "실제 브리지 프로세스의 사용자·HOME" "$ROOT/claude/hooks/lib/tools-fleet-notes.txt" && grep -qF "</dev/null" "$ROOT/claude/hooks/lib/tools-fleet-notes.txt"'
 # #3183: the shared-phone rule reaches existing nodes only through these notes
 # (the cheatsheet is seeded once): phone-adb first, a direct link disconnected.
 ok "fleet notes: the shipped file names phone-adb and the disconnect rule for a direct link" \
