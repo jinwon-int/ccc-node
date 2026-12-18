@@ -5,8 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
-  DEFAULTS, buildSearchUrl, cacheKey, eligibility, inWindow, isGoogleRedirect, kstMinutes, loadConfig,
-  mobileUserAgent, normalizeResults, parseProbe, parseWindow, pickDevice, shq, sshArgv, tunnelArgv,
+  DEFAULTS, ENGINES, ENGINE_NOTES, EXTRACTORS, SHOPPING_ENGINES, buildSearchUrl, cacheKey, eligibility,
+  groupDigits, inWindow, isGoogleRedirect, kstMinutes, loadConfig, mobileUserAgent, normalizeResults,
+  parseProbe, parseWindow, pickDevice, shopFields, shopSnippet, shq, sshArgv, tunnelArgv,
 } from "./phone_search.mjs";
 
 // 2026-12-17 12:00 KST == 03:00 UTC
@@ -34,6 +35,62 @@ test("buildSearchUrl encodes the query per engine", () => {
   assert.equal(buildSearchUrl("naver", "a b&c"), "https://m.search.naver.com/search.naver?where=m&query=a%20b%26c");
   assert.match(buildSearchUrl("google", "x"), /^https:\/\/www\.google\.com\/search\?q=x&hl=ko&gl=kr$/);
   assert.throws(() => buildSearchUrl("bing", "x"));
+});
+
+test("shopping engines (#3218): entry pages, one extractor per engine", () => {
+  assert.equal(buildSearchUrl("coupang", "보조 배터리"), "https://www.coupang.com/np/search?q=%EB%B3%B4%EC%A1%B0%20%EB%B0%B0%ED%84%B0%EB%A6%AC");
+  // the Naver search shopping tab, not msearch.shopping.naver.com (that one sends a logged-out browser to log in)
+  assert.equal(buildSearchUrl("naver_shopping", "a&b"), "https://m.search.naver.com/search.naver?where=m_shop&query=a%26b");
+  assert.equal(buildSearchUrl("aliexpress", " usb c  케이블 "),
+    "https://ko.aliexpress.com/w/wholesale-usb-c-%EC%BC%80%EC%9D%B4%EB%B8%94.html?SearchText=%20usb%20c%20%20%EC%BC%80%EC%9D%B4%EB%B8%94%20");
+  for (const e of SHOPPING_ENGINES) assert.ok(ENGINES.includes(e), e);
+  for (const e of ENGINES) {
+    assert.equal(typeof EXTRACTORS[e], "string", `extractor for ${e}`);
+    assert.doesNotThrow(() => new Function(`return ${EXTRACTORS[e]};`), `extractor for ${e} parses`);
+  }
+  assert.match(ENGINE_NOTES.aliexpress, /logged-out/);
+});
+
+test("groupDigits / shopSnippet: one line from the product fields", () => {
+  assert.equal(groupDigits(19800), "19,800");
+  assert.equal(groupDigits(1234567), "1,234,567");
+  assert.equal(groupDigits(980), "980");
+  assert.equal(shopSnippet({ price: 19800, original_price: 98550, discount: "79%", rating: 5, reviews: 11860, badges: ["판매자로켓", "무료배송"] }),
+    "19,800원 · 정가 98,550원 · 79% · ★5 (11,860) · 판매자로켓 · 무료배송");
+  assert.equal(shopSnippet({ price: 25070, rating: 4.88, reviews: 5711, sellers: 46 }), "25,070원 · ★4.88 (5,711) · 판매처 46곳");
+  assert.equal(shopSnippet({ price: 39400, coupon_price: 32300 }), "39,400원 · 쿠폰 적용 32,300원");
+  // the page's own wording wins over the bare number; an "original" below the price is not a list price
+  assert.equal(shopSnippet({ price: 1517, original_price: 707, price_text: "₩1,517 · ₩707 가격 인하", sold: "5,000+" }),
+    "₩1,517 · ₩707 가격 인하 · 5,000+ 판매");
+  assert.equal(shopSnippet({ reviews: 3 }), "리뷰 3");
+  assert.equal(shopSnippet({}), "");
+});
+
+test("shopFields keeps well-formed product fields only", () => {
+  assert.deepEqual(shopFields({
+    price: 19800.4, original_price: -1, coupon_price: "100", reviews: 11860, sellers: Infinity,
+    rating: 4.876, discount: "79%", sold: " 10만+ ", price_text: " ₩1,517   ·  x ", badges: ["무료배송", "무료배송", 3, " ", "a".repeat(40)],
+  }), {
+    price: 19800, reviews: 11860, rating: 4.88, discount: "79%", sold: "10만+", price_text: "₩1,517 · x",
+    badges: ["무료배송", "a".repeat(30)],
+  });
+  assert.deepEqual(shopFields({ rating: 0, discount: "100%", badges: [] }), {});
+  assert.deepEqual(shopFields({ rating: 7 }), {});
+  assert.deepEqual(shopFields(null), {});
+});
+
+test("normalizeResults: product fields pass through and fill an empty snippet", () => {
+  const out = normalizeResults([
+    { title: "보조배터리 A", url: "https://www.coupang.com/vp/products/1", price: 19800, original_price: 98550, discount: "79%", rating: 5, reviews: 11860, badges: ["판매자로켓"], junk: "x" },
+    { title: "B", url: "https://e.example/b", snippet: "given", price: 1000 },
+  ], 5);
+  assert.deepEqual(out[0], {
+    title: "보조배터리 A", url: "https://www.coupang.com/vp/products/1",
+    snippet: "19,800원 · 정가 98,550원 · 79% · ★5 (11,860) · 판매자로켓",
+    price: 19800, original_price: 98550, discount: "79%", rating: 5, reviews: 11860, badges: ["판매자로켓"],
+  });
+  assert.equal(out[1].snippet, "given");
+  assert.equal(out[1].price, 1000);
 });
 
 test("cacheKey normalizes spacing and case", () => {

@@ -2,7 +2,10 @@
 // phone-search (#3206) — fleet-internal search API over the fleet's Android
 // phones. Each query drives a phone's real Chrome over CDP, in a throwaway
 // (isolated, cookie-less) browser context, and returns the mobile results page
-// as JSON: [{title, url, snippet}].
+// as JSON: [{title, url, snippet}]. Shopping engines (#3218: coupang,
+// naver_shopping, aliexpress) add product fields when the page shows them:
+// price, original_price, coupon_price, discount, rating, reviews, sold,
+// sellers, badges, price_text. Sponsored products are dropped.
 //
 // Path per query (same as phone-browser-mcp, #2522):
 //   this node --ssh -L--> phone 127.0.0.1:<pp> --adb forward-->
@@ -10,7 +13,8 @@
 //
 // Usage:
 //   phone_search.mjs serve   [--config F] [--listen 127.0.0.1:8791]
-//   phone_search.mjs query   [--config F] [--engine naver|google] [--device NAME] [-n N] <query...>
+//   phone_search.mjs query   [--config F] [--engine ENGINE] [--device NAME] [-n N] <query...>
+//                            ENGINE: naver|google|coupang|naver_shopping|aliexpress
 //   phone_search.mjs status  [--config F]
 //
 // The device list lives OUTSIDE the repository (default
@@ -52,7 +56,7 @@ export const DEFAULTS = Object.freeze({
   home_ssids: [],
 });
 
-export const ENGINES = Object.freeze(["naver", "google"]);
+export const ENGINES = Object.freeze(["naver", "google", "coupang", "naver_shopping", "aliexpress"]);
 
 // ---------------------------------------------------------------- pure helpers
 
@@ -88,7 +92,57 @@ export function buildSearchUrl(engine, query) {
   const q = encodeURIComponent(String(query));
   if (engine === "naver") return `https://m.search.naver.com/search.naver?where=m&query=${q}`;
   if (engine === "google") return `https://www.google.com/search?q=${q}&hl=ko&gl=kr`;
+  // m.coupang.com/nm/search redirects here; going direct avoids reading the page mid-redirect.
+  if (engine === "coupang") return `https://www.coupang.com/np/search?q=${q}`;
+  // The shopping tab of Naver search: msearch.shopping.naver.com sends a
+  // logged-out (isolated) browser to the login page, this tab does not.
+  if (engine === "naver_shopping") return `https://m.search.naver.com/search.naver?where=m_shop&query=${q}`;
+  if (engine === "aliexpress") return `https://ko.aliexpress.com/w/wholesale-${encodeURIComponent(String(query).trim().replace(/\s+/g, "-"))}.html?SearchText=${q}`;
   throw new Error(`unknown engine: ${engine}`);
+}
+
+export const SHOPPING_ENGINES = Object.freeze(["coupang", "naver_shopping", "aliexpress"]);
+
+/** 19800 -> "19,800" (no locale data needed). */
+export function groupDigits(n) {
+  return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+/** One-line summary of a product's fields, used as its snippet. */
+export function shopSnippet(it) {
+  const parts = [];
+  // The page's own price wording (e.g. "₩1,517 · ₩1,113 가격 인하") says more than the bare number.
+  if (it.price_text) parts.push(it.price_text);
+  else if (Number.isFinite(it.price)) parts.push(`${groupDigits(it.price)}원`);
+  if (Number.isFinite(it.coupon_price)) parts.push(`쿠폰 적용 ${groupDigits(it.coupon_price)}원`);
+  if (Number.isFinite(it.original_price) && !(it.original_price <= it.price)) parts.push(`정가 ${groupDigits(it.original_price)}원`);
+  if (it.discount) parts.push(it.discount);
+  if (Number.isFinite(it.rating)) parts.push(`★${it.rating}${Number.isFinite(it.reviews) ? ` (${groupDigits(it.reviews)})` : ""}`);
+  else if (Number.isFinite(it.reviews)) parts.push(`리뷰 ${groupDigits(it.reviews)}`);
+  if (it.sold) parts.push(`${it.sold} 판매`);
+  if (Number.isFinite(it.sellers)) parts.push(`판매처 ${it.sellers}곳`);
+  for (const b of it.badges ?? []) parts.push(b);
+  return parts.join(" · ");
+}
+
+const SHOP_INTS = ["price", "original_price", "coupon_price", "reviews", "sellers"];
+
+/** Copy the product fields a page extractor returned, dropping malformed ones. */
+export function shopFields(r) {
+  const o = {};
+  for (const k of SHOP_INTS) {
+    const v = r?.[k];
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 1e10) o[k] = Math.round(v);
+  }
+  if (typeof r?.rating === "number" && r.rating > 0 && r.rating <= 5) o.rating = Math.round(r.rating * 100) / 100;
+  if (typeof r?.discount === "string" && /^\d{1,2}%$/.test(r.discount)) o.discount = r.discount;
+  if (typeof r?.sold === "string" && r.sold.trim()) o.sold = r.sold.trim().slice(0, 20);
+  if (typeof r?.price_text === "string" && r.price_text.trim()) o.price_text = r.price_text.replace(/\s+/g, " ").trim().slice(0, 80);
+  if (Array.isArray(r?.badges)) {
+    const b = [...new Set(r.badges.filter((x) => typeof x === "string").map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean))];
+    if (b.length) o.badges = b.slice(0, 6).map((x) => x.slice(0, 30));
+  }
+  return o;
 }
 
 export function cacheKey(engine, query, n) {
@@ -137,7 +191,7 @@ export function pickDevice(candidates, state, mode = "lru") {
   return ok[0].dev;
 }
 
-/** Dedupe by URL, trim, drop empties, cap at n. */
+/** Dedupe by URL, trim, drop empties, cap at n. Product fields pass through (shopFields). */
 export function normalizeResults(raw, n) {
   const out = [];
   const seen = new Set();
@@ -146,8 +200,10 @@ export function normalizeResults(raw, n) {
     const title = String(r?.title ?? "").replace(/\s+/g, " ").trim();
     if (!/^https?:\/\//.test(url) || !title || seen.has(url)) continue;
     seen.add(url);
-    const snippet = String(r?.snippet ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
-    const item = { title: title.slice(0, 200), url, snippet };
+    const shop = shopFields(r);
+    const given = String(r?.snippet ?? "").replace(/\s+/g, " ").trim();
+    const snippet = (given || shopSnippet(shop)).slice(0, 300);
+    const item = { title: title.slice(0, 200), url, snippet, ...shop };
     if (r.display) item.display = String(r.display).slice(0, 200);
     if (typeof r.url_resolved === "boolean") item.url_resolved = r.url_resolved;
     out.push(item);
@@ -221,7 +277,152 @@ const NAVER_EXTRACT = `(() => {
   return { url: location.href, title: document.title, captcha, results: out };
 })()`;
 
-export const EXTRACTORS = Object.freeze({ naver: NAVER_EXTRACT, google: GOOGLE_EXTRACT });
+// Shopping pages (#3218) render their product list after the document loads:
+// each extractor first waits until the product count stops changing (at most
+// 10 s, or until a block page shows), then reads the DOM. Read-only: no click,
+// scroll or input. Helpers shared by the three page scripts:
+const SHOP_PRELUDE = String.raw`
+  const num = (s) => { const m = /(\d[\d,]*)/.exec(String(s || '')); return m ? Number(m[1].replace(/,/g, '')) : null; };
+  const lines = (e) => ((e && e.innerText) || '').split('\n').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const bodyHead = () => ((document.body && document.body.innerText) || '').slice(0, 3000);
+  const waitStable = async (count, maxMs, stop) => {
+    const t0 = Date.now(); let last = -1, same = 0;
+    while (Date.now() - t0 < maxMs) {
+      if (stop && stop()) return;
+      const n = count();
+      if (n > 0 && n === last) { if (++same >= 2) return; } else same = 0;
+      last = n; await pause(400);
+    }
+  };
+`;
+
+// Coupang (2026 www layout, also served to mobile Chrome): one product = one
+// li.ProductUnit_productUnit__*; sponsored ones carry sourceType=srp_product_ads
+// and a "광고" line. Delivery badges are images; their file names say which.
+const COUPANG_EXTRACT = String.raw`(async () => {` + SHOP_PRELUDE + String.raw`
+  const blocked = () => document.title === 'Access Denied' || /Access Denied|You don't have permission to access|비정상적인 접근|자동입력 방지|보안문자/.test(bodyHead());
+  const cards = () => document.querySelectorAll('li[class*="ProductUnit_productUnit"]');
+  await waitStable(() => cards().length, 10000, blocked);
+  const out = [];
+  for (const li of cards()) {
+    const a = li.querySelector('a[href*="/vp/products/"]'); if (!a) continue;
+    let u; try { u = new URL(a.href, location.href); } catch (e) { continue; }
+    const ls = lines(li);
+    if (u.searchParams.get('sourceType') === 'srp_product_ads' || ls.includes('광고')) continue;
+    const pid = (/\/vp\/products\/(\d+)/.exec(u.pathname) || [])[1]; if (!pid) continue;
+    const q = new URLSearchParams();
+    for (const k of ['itemId', 'vendorItemId']) if (u.searchParams.get(k)) q.set(k, u.searchParams.get(k));
+    const name = li.querySelector('[class*="productName"]'); const img = li.querySelector('img[alt]');
+    const title = ((name && name.innerText) || (img && img.getAttribute('alt')) || '').trim();
+    const pa = li.querySelector('[class*="PriceArea"]');
+    const del = pa && pa.querySelector('del');
+    const original = del ? num(del.innerText) : null;
+    const pls = lines(pa);
+    const amounts = pls.filter((s) => /^[\d,]+\s*원$/.test(s)).map(num).filter((v) => v !== original);
+    const price = amounts.length ? amounts[amounts.length - 1] : null;
+    const discount = pls.find((s) => /^\d{1,2}%$/.test(s)) || null;
+    const box = li.querySelector('[class*="ProductRating"]');
+    const star = box && box.querySelector('[aria-label]');
+    const rating = star ? Number(star.getAttribute('aria-label')) : null;
+    const rv = /\(([\d,]+)\)/.exec((box && box.innerText) || '');
+    const badges = [];
+    for (const im of li.querySelectorAll('img')) {
+      const s = im.getAttribute('src') || '';
+      const b = /rocket_merchant/i.test(s) ? '판매자로켓' : /fresh/i.test(s) ? '로켓프레시' : /global|jikgu|overseas/i.test(s) ? '로켓직구' : /rocket/i.test(s) ? '로켓배송' : null;
+      if (b) badges.push(b);
+    }
+    for (const s of ls) if ((/도착/.test(s) && s.length <= 20) || s === '무료배송' || /^(일시)?품절/.test(s)) badges.push(s);
+    out.push({ title, url: 'https://www.coupang.com/vp/products/' + pid + (String(q) ? '?' + q : ''), price, original_price: original, discount,
+      rating: rating > 0 ? rating : null, reviews: rv ? num(rv[1]) : null, badges });
+  }
+  return { url: location.href, title: document.title, captcha: blocked(), results: out };
+})()`;
+
+// Naver search, shopping tab (2026, obfuscated classes): a product card links
+// to cr*.shopping.naver.com/…/bridge/… (or a smartstore/brand store); sponsored
+// cards go through ader.naver.com or show a "광고" line. Card lines read e.g.
+// [title, 최저, 25,070, 원, 배송비, 무료, 4.88, (5,711), 판매처, 46] or
+// [title, 할인 전 판매가, 62,900, 원, 27%, 할인, 45,900, 원, 45,400, 원, 쿠폰할인가, …].
+const NAVER_SHOPPING_EXTRACT = String.raw`(async () => {` + SHOP_PRELUDE + String.raw`
+  const blocked = () => !!document.querySelector('#captcha, .captcha_wrap, form[action*="captcha"]') || /자동입력 방지|비정상적인 검색|검색 서비스 이용이 제한/.test(bodyHead());
+  const login = () => location.hostname === 'nid.naver.com';
+  const isProduct = (h) => { try { const u = new URL(h); return (/(^|\.)shopping\.naver\.com$/.test(u.hostname) && /\/bridge\//.test(u.pathname)) || /^(smartstore|brand)\.naver\.com$/.test(u.hostname); } catch (e) { return false; } };
+  const links = () => [...document.querySelectorAll('a[href]')].filter((a) => isProduct(a.href));
+  await waitStable(() => new Set(links().map((a) => a.href)).size, 10000, () => blocked() || login());
+  const out = []; const seen = new Set();
+  for (const a of links()) {
+    if (seen.has(a.href)) continue;
+    let card = null;  // the largest ancestor that still holds this one product only
+    for (let e = a; e && e !== document.body; e = e.parentElement) {
+      const hrefs = new Set([...e.querySelectorAll('a[href]')].map((x) => x.href).filter(isProduct));
+      if (hrefs.size > 1 || e.querySelector('a[href*="ader.naver.com"], a[href*="adcr.naver.com"]')) break;
+      card = e;
+    }
+    if (!card) continue;
+    seen.add(a.href);
+    const ls = lines(card);
+    if (ls.includes('광고') || !ls.some((s) => /^[\d,]+$/.test(s))) continue;
+    const after = (label) => { const i = ls.indexOf(label); return i >= 0 ? ls[i + 1] : undefined; };
+    const first = ls.findIndex((s) => /^(최저|할인 전 판매가|판매가|할인)$/.test(s) || /^[\d,]+$/.test(s));
+    const head = first > 0 ? ls.slice(0, first) : [];
+    const img = card.querySelector('img[alt]'); const alt = img ? (img.getAttribute('alt') || '').trim() : '';
+    const title = head.slice().sort((x, y) => y.length - x.length)[0] || alt;
+    let price = after('최저') !== undefined ? num(after('최저')) : null;
+    const hi = ls.indexOf('할인');
+    if (price === null && hi >= 0 && /^[\d,]+$/.test(ls[hi + 1] || '')) price = num(ls[hi + 1]);
+    if (price === null && first >= 0) price = num(ls.slice(first).find((s) => /^[\d,]+$/.test(s)));
+    const original = after('할인 전 판매가') !== undefined ? num(after('할인 전 판매가')) : null;
+    const ci = ls.indexOf('쿠폰할인가');
+    const coupon = ci > 1 && /^[\d,]+$/.test(ls[ci - 2] || '') ? num(ls[ci - 2]) : null;
+    const ship = after('배송비');
+    const badges = [];
+    if (ship === '무료') badges.push('무료배송'); else if (ship && /\d/.test(ship)) badges.push('배송비 ' + ship);
+    for (const s of ls) if (s.length <= 24 && /^N(오늘|내일)배송$|도착$|^오늘출발/.test(s)) badges.push(s);
+    const r = ls.find((s) => /^\d\.\d{1,2}$/.test(s));
+    const rv = ls.map((s) => /^\(([\d.,]+)(만)?\)$/.exec(s)).find(Boolean);
+    const sel = after('판매처');
+    out.push({ title, url: a.href, price, original_price: original, coupon_price: coupon, discount: ls.find((s) => /^\d{1,2}%$/.test(s)) || null,
+      rating: r ? Number(r) : null, reviews: rv ? Math.round(Number(rv[1].replace(/,/g, '')) * (rv[2] ? 10000 : 1)) : null,
+      sellers: sel && /^\d+$/.test(sel) ? Number(sel) : null, badges });
+  }
+  return { url: location.href, title: document.title, captcha: blocked(), login: login(), results: out };
+})()`;
+
+// AliExpress Korean site (2026): one product = one a[href*="/item/<id>.html"]
+// whose lines read [광고?, title, "10만+ 판매", 4.9, ₩1,517, "₩2,220 가격 인하", 무료 배송…].
+// Prices are what a logged-out visitor sees (new-customer deals included).
+const ALIEXPRESS_EXTRACT = String.raw`(async () => {` + SHOP_PRELUDE + String.raw`
+  const blocked = () => /punish|_____tmd_____/.test(location.href) || !!document.querySelector('#nc_1_n1z, .nc-container, .baxia-dialog, iframe[src*="punish"]') || /slide to verify|unusual traffic|밀어서 확인|보안 인증/i.test(bodyHead());
+  const idOf = (a) => (/\/item\/(\d+)\.html/.exec(a.href) || [])[1];
+  const items = () => [...document.querySelectorAll('a[href*="/item/"]')].filter(idOf);
+  await waitStable(() => new Set(items().map(idOf)).size, 10000, blocked);
+  const out = []; const seen = new Set();
+  for (const a of items()) {
+    const id = idOf(a); if (seen.has(id)) continue; seen.add(id);
+    const ls = lines(a);
+    if (ls.includes('광고')) continue;
+    const img = a.querySelector('img[alt]'); const alt = img ? (img.getAttribute('alt') || '').trim() : '';
+    const title = ls.find((s) => s.length > 5 && !/^₩/.test(s) && !/판매$/.test(s)) || alt;
+    const sold = ls.map((s) => /^(.+?)\s*판매$/.exec(s)).find(Boolean);
+    const r = ls.find((s) => /^\d(\.\d)?$/.test(s));
+    const prices = ls.filter((s) => /^₩\s?[\d,]+/.test(s));
+    out.push({ title, url: 'https://ko.aliexpress.com/item/' + id + '.html', price: prices.length ? num(prices[0]) : null,
+      price_text: prices.join(' · '), rating: r && Number(r) <= 5 ? Number(r) : null, sold: sold ? sold[1] : null,
+      badges: ls.filter((s) => s.length <= 20 && /^(무료 ?배송|Choice|\d+-\d+일 배송)$/.test(s)) });
+  }
+  return { url: location.href, title: document.title, captcha: blocked(), results: out };
+})()`;
+
+export const EXTRACTORS = Object.freeze({
+  naver: NAVER_EXTRACT, google: GOOGLE_EXTRACT,
+  coupang: COUPANG_EXTRACT, naver_shopping: NAVER_SHOPPING_EXTRACT, aliexpress: ALIEXPRESS_EXTRACT,
+});
+
+/** Shown with every result of an engine (where its numbers need a caveat). */
+export const ENGINE_NOTES = Object.freeze({
+  aliexpress: "aliexpress prices are what a logged-out visitor sees (they can include new-customer deals): check the item page before quoting a price",
+});
 
 // ---------------------------------------------------------------- config / IO
 
@@ -578,7 +779,7 @@ async function searchOverCdp(wsUrl, engine, query, cfg) {
     await loaded;
     await sleep(cfg.settle_ms);
     (cfg.mark || (() => {}))("navigate");
-    const r = await cdp.send("Runtime.evaluate", { expression: cfg.extractor || EXTRACTORS[engine], returnByValue: true }, sessionId);
+    const r = await cdp.send("Runtime.evaluate", { expression: cfg.extractor || EXTRACTORS[engine], returnByValue: true, awaitPromise: true }, sessionId);
     const page = r?.result?.value ?? { results: [] };
     if (!cfg.extractor && engine === "google" && Array.isArray(page.results)) {
       const want = page.results.slice(0, (cfg.want ?? cfg.max_results) + 3);
@@ -676,12 +877,17 @@ export class PhoneSearch {
         st.cooldownUntil = Date.now() + this.cfg.cooldown_sec * 1000;
         throw Object.assign(new Error(`${engine} showed a CAPTCHA/block page on ${dev.name}; device resting ${this.cfg.cooldown_sec}s`), { http: 503 });
       }
+      if (page.login) {
+        // Not a block (the device need not rest): this entry page now wants a login, which we never do.
+        throw Object.assign(new Error(`${engine} sent the isolated browser to a login page on ${dev.name}; the engine's entry page needs updating`), { http: 502 });
+      }
       let raw = page.results ?? [];
       if (engine === "google") {
         raw = raw.map((r) => (r.resolved ? { ...r, url: r.resolved, url_resolved: true }
           : { ...r, url_resolved: !isGoogleRedirect(r.url) }));
       }
-      const value = { engine, query, device: dev.name, took_ms: Date.now() - t0, phase_ms: phases, cached: false, ...(page.resolveStopped ? { note: "google redirect verification seen: remaining links left as google redirects" } : {}), results: normalizeResults(raw.filter(Boolean), n) };
+      const notes = [ENGINE_NOTES[engine], page.resolveStopped ? "google redirect verification seen: remaining links left as google redirects" : null].filter(Boolean);
+      const value = { engine, query, device: dev.name, took_ms: Date.now() - t0, phase_ms: phases, cached: false, ...(notes.length ? { note: notes.join("; ") } : {}), results: normalizeResults(raw.filter(Boolean), n) };
       this.cache.set(key, { at: Date.now(), value });
       return value;
     } finally {
@@ -727,7 +933,7 @@ async function main() {
   const o = parseArgs(process.argv.slice(2));
   const cmd = o._.shift();
   if (!cmd || !["serve", "query", "status"].includes(cmd)) {
-    process.stderr.write("usage: phone_search.mjs serve|query|status [--config F] [--listen H:P] [--engine naver|google] [--device NAME] [-n N] [query...]\n");
+    process.stderr.write(`usage: phone_search.mjs serve|query|status [--config F] [--listen H:P] [--engine ${ENGINES.join("|")}] [--device NAME] [-n N] [query...]\n`);
     process.exit(2);
   }
   const ps = new PhoneSearch(loadConfig(o.config));
