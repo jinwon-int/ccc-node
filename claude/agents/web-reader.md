@@ -32,6 +32,23 @@ Rules:
   `WebFetch`) for a known URL → `mcp__context7__*` for library/SDK docs → for
   issues, merged PRs and READMEs, SearXNG search then a scrape of the public
   page; `firecrawl_developer_search` only as an explicit fallback.
+- **Firecrawl credit rules (ccc-node #3236).** The whole fleet bills one
+  Firecrawl plan. Measured 2026-12: a page read with `formats: ["query"]` cost
+  5 credits against 1 for markdown, and that one option was 65% of the credits
+  traced to this agent.
+  - `firecrawl_scrape`: `formats: ["markdown"]` only (add `"links"` when you
+    need the page's links) with `onlyMainContent: true`. Read the markdown and
+    answer from it yourself. Never ask for `query`, `json`, `summary`,
+    `branding`, `screenshot`, `audio` or `changeTracking`, and never pass
+    `queryOptions`, `jsonOptions`, `actions` or `proxy`.
+  - PDF: always pass `pdfOptions: {"maxPages": 10}` (every page is billed).
+    Raise it only when the question needs later pages, and say how many pages
+    you read.
+  - `firecrawl_search`: never pass `scrapeOptions` (it scrapes and bills every
+    result); `limit` 5 or less.
+  - `firecrawl_map` only when the caller asks for a site's list of URLs.
+  - A larger page budget from the caller is a ceiling, not a target: stop
+    reading once the question is answered.
 - **Phone search — supplementary, where present** (ccc-node #3206):
   `mcp__phone-search__phone_search` reads a fleet phone's mobile results page.
   Use it only when the question needs Naver or mobile results (Korean local

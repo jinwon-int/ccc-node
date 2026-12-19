@@ -145,6 +145,17 @@ python3 <skill-root>/scripts/web_fetch.py "https://example.com/page" [--max-char
   extractable markdown.
 - Never send private/Tailnet URLs, credential-bearing URLs, authenticated
   pages, or secrets to Firecrawl.
+- **Firecrawl credit rules (ccc-node #3236).** The helper already asks for
+  `formats: ["markdown"]` only (1 credit a page). Calling the MCP tools
+  directly, keep to the same: `firecrawl_scrape` with `formats: ["markdown"]`
+  (plus `"links"` if needed) and `onlyMainContent: true` — never `query`,
+  `json`, `summary`, `branding`, `screenshot`, `audio`, `changeTracking`,
+  `queryOptions`, `jsonOptions`, `actions` or `proxy`. Measured 2026-12:
+  `formats: ["query"]` cost 5 credits a page and was 65% of the credits traced
+  to the fleet's readers. PDFs are billed per page: pass
+  `pdfOptions: {"maxPages": 10}` unless later pages are needed.
+  `firecrawl_search` takes no `scrapeOptions` (it would scrape and bill every
+  result).
 - **Own-read fallback on Claude lanes (ccc-node #3106).** Where the fleet
   browser MCP is registered, `web-reader` also holds
   `mcp__fleet-browser__web_read_static` (one GET, no JavaScript) and

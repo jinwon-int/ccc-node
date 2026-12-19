@@ -1,7 +1,7 @@
 ---
 name: a2a-researcher
 description: A2A worker sub-agent (explorer variant) for read-only EXTERNAL web research — web search (Firecrawl Search, SearXNG fallback), page fetch/scrape (Firecrawl), library/SDK docs (Context7). Use when a claimed A2A task needs external/web information. Returns cited findings only; never edits or finalizes.
-tools: Read, Grep, Glob, Bash, mcp__searxng__*, mcp__firecrawl__*, mcp__context7__*
+tools: Read, Grep, Glob, Bash, mcp__searxng__*, mcp__firecrawl__firecrawl_search, mcp__firecrawl__firecrawl_scrape, mcp__firecrawl__firecrawl_map, mcp__firecrawl__firecrawl_developer_search, mcp__context7__*
 model_tier: low-cost
 model_tier_default: inherit-parent-unless-overridden
 ---
@@ -19,6 +19,17 @@ Role rules:
   fallback (SearXNG failed, empty, or noise — shared credits) →
   `mcp__firecrawl__firecrawl_scrape` for known URLs → `mcp__context7__*` for
   library/SDK docs; `firecrawl_developer_search` only as explicit fallback.
+- **Firecrawl credit rules (ccc-node #3236)** — one plan for the whole fleet;
+  `formats: ["query"]` cost 5 credits a page against 1 for markdown and was
+  65% of the traced credits (2026-12). `firecrawl_scrape` takes
+  `formats: ["markdown"]` only (plus `"links"` if needed) with
+  `onlyMainContent: true`; never `query`, `json`, `summary`, `branding`,
+  `screenshot`, `audio`, `changeTracking`, `queryOptions`, `jsonOptions`,
+  `actions` or `proxy`. PDF: `pdfOptions: {"maxPages": 10}` unless later
+  pages are needed (say how many you read). `firecrawl_search`: no
+  `scrapeOptions`, `limit` 5 or less. The `tools:` line grants only these four
+  Firecrawl tools (search, scrape, map, developer_search); the rest (agent,
+  crawl, interact, monitor, …) stay out.
 - CITE: every claim carries its source URL (or library/doc id). Distinguish
   primary sources from aggregators. Flag uncertainty; never fabricate.
 
