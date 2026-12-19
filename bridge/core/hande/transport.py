@@ -82,6 +82,7 @@ from types import SimpleNamespace
 from typing import Any, Mapping
 
 from telegram_bot.contracts.transport import TurnResult, TurnRunner
+from telegram_bot.core.answer_format import choice_header_fallback_enabled, ensure_choice_header
 from telegram_bot.core.skill_display import bounded_skills
 
 from . import outbound
@@ -167,6 +168,20 @@ SCREEN_DELEGATION_RULES = (
     "- OCR이라 글자가 깨지거나 순서가 섞일 수 있다. 불확실하면 그렇다고 말한다."
 )
 _SCREEN_DELEGATION_CLOSE = re.compile(r"<\s*/\s*screen-delegation\s*>", re.IGNORECASE)
+
+
+def _with_choice_header(text: str) -> str:
+    """#3244: add a missing ``[답변 필요]`` header above a trailing ``(권장)`` list.
+
+    On by default only for the Danso provider (``CCC_HANDE_CHOICE_HEADER_FALLBACK``);
+    any failure leaves the answer exactly as the agent wrote it.
+    """
+    try:
+        if choice_header_fallback_enabled():
+            return ensure_choice_header(text)
+    except Exception:  # never let a formatting aid cost an answer
+        logger.warning("hande: choice header fallback failed")
+    return text
 
 
 def screen_delegation_body(prompt: str) -> str:
@@ -1208,7 +1223,7 @@ class HandeTransport:
         if self._stopping.is_set():
             return
         if result is not None and getattr(result, "status", "complete") == "complete":
-            text = str(getattr(result, "text", "") or "")
+            text = _with_choice_header(str(getattr(result, "text", "") or ""))
             self._ledger("on_agent_text", room, str(job.get("event_id") or turn.turn_id), text)
             await self._post_notice(room, text)
         else:
@@ -1518,7 +1533,9 @@ class HandeTransport:
                 self._active = None
         self._turns_served += 1
         if result is not None and getattr(result, "status", "complete") == "complete":
-            text = _bounded_text(str(getattr(result, "text", "") or ""), MAX_RESULT_TEXT_BYTES)
+            text = _with_choice_header(
+                _bounded_text(str(getattr(result, "text", "") or ""), MAX_RESULT_TEXT_BYTES)
+            )
             # #3120: record the question this answer asks (and its ``대체:`` lines).
             self._ledger("on_agent_text", str(turn.job["room_id"]), turn.turn_id, text)
             session_id = getattr(result, "session_id", None)

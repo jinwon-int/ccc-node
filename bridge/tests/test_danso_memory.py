@@ -101,6 +101,73 @@ async def test_optional_style_does_not_overflow_native_file_budget(memory_settin
     assert await loader() == memory
 
 
+def _memory_file(tmp_path, size):
+    memory = tmp_path / "memory.md"
+    memory.write_text("m" * size)
+    memory.chmod(0o600)
+    return memory
+
+
+@pytest.mark.anyio
+async def test_question_rule_leads_and_survives_memory_filling_its_budget(
+        memory_settings, style_home, tmp_path, monkeypatch):  # noqa: F811
+    """#3244: the rule comes first and keeps its place when memory uses its whole budget."""
+    import telegram_bot.core.danso_memory as dm
+    from telegram_bot.core.answer_format import DANSO_QUESTION_RULE
+    room = 9000
+    monkeypatch.setattr(dm, "_context_room", lambda settings: room)
+    budget = dm._memory_budget(memory_settings)
+    assert budget == room - len(DANSO_QUESTION_RULE.encode("utf-8")) - 2
+    (style_home / "state/report-style-canary.flag").touch()
+    (style_home / "state/report-style-canary.flag").chmod(0o600)
+    settings = memory_settings.model_copy(update={"claude_settings_path": style_home / "settings.json"})
+    memory = _memory_file(tmp_path, budget)
+    path = await dm.report_style_context_loader(settings, tmp_path / "context", AsyncMock(return_value=memory))()
+    body = path.read_text()
+    assert body.startswith(DANSO_QUESTION_RULE)
+    assert body.endswith("m" * budget)
+    assert "STE 80%" not in body  # the optional style is what gives way
+    assert len(body.encode("utf-8")) <= room
+
+
+@pytest.mark.anyio
+async def test_question_rule_order_with_room_for_everything(memory_settings, style_home, tmp_path, monkeypatch):  # noqa: F811
+    import telegram_bot.core.danso_memory as dm
+    from telegram_bot.core.answer_format import DANSO_QUESTION_RULE
+    monkeypatch.setattr(dm, "_context_room", lambda settings: 32768)
+    (style_home / "state/report-style-canary.flag").touch()
+    (style_home / "state/report-style-canary.flag").chmod(0o600)
+    settings = memory_settings.model_copy(update={"claude_settings_path": style_home / "settings.json"})
+    path = await dm.report_style_context_loader(
+        settings, tmp_path / "context", AsyncMock(return_value=_memory_file(tmp_path, 100)))()
+    body = path.read_text()
+    assert body.index(DANSO_QUESTION_RULE) == 0
+    assert 0 < body.index("STE 80% 규칙") < body.index("m" * 100)
+
+
+@pytest.mark.anyio
+async def test_question_rule_alone_without_memory_or_style(memory_settings, style_home, tmp_path, monkeypatch):  # noqa: F811
+    import telegram_bot.core.danso_memory as dm
+    from telegram_bot.core.answer_format import DANSO_QUESTION_RULE
+    monkeypatch.setattr(dm, "_context_room", lambda settings: 32768)
+    settings = memory_settings.model_copy(update={"claude_settings_path": style_home / "settings.json"})
+    path = await dm.report_style_context_loader(settings, tmp_path / "context")()
+    assert path.read_text() == DANSO_QUESTION_RULE
+
+
+@pytest.mark.anyio
+async def test_question_rule_off_restores_previous_budget_and_file(
+        memory_settings, style_home, tmp_path, monkeypatch):  # noqa: F811
+    import telegram_bot.core.danso_memory as dm
+    monkeypatch.setenv("CCC_DANSO_QUESTION_RULE", "0")
+    monkeypatch.setattr(dm, "_context_room", lambda settings: 9000)
+    assert dm._memory_budget(memory_settings) == 9000
+    settings = memory_settings.model_copy(update={"claude_settings_path": style_home / "settings.json"})
+    memory = _memory_file(tmp_path, 100)
+    assert await dm.report_style_context_loader(settings, tmp_path / "context",
+                                                AsyncMock(return_value=memory))() == memory
+
+
 @pytest.mark.anyio
 async def test_real_materializer_refresh_and_scoped_resume(memory_settings):
     settings = memory_settings
@@ -211,7 +278,9 @@ async def test_telegram_handler_resolves_private_memory_route(memory_settings):
         assert response.success, response.error
         argv = json.loads((Path(memory_settings.danso_workspace)/'argv.json').read_text())
         path = Path(argv[argv.index('--system-context-file')+1])
-        assert path.parent.parent.parent.name.startswith('private-')
+        # #3244: the question rule makes the composed file the context file; it lives in the
+        # private audience's own journal directory and still carries the private snapshot.
+        assert path.parent.name.startswith('private-')
         assert 'PRIVATE_SENTINEL' in path.read_text()
     finally:
         await handler.close()
