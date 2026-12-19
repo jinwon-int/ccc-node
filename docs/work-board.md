@@ -19,7 +19,8 @@ default). Sections: summary counts, owner's turn, waiting for a date (by due
 date), node's turn, waiting on an outside party, marker needs refreshing,
 no result (결과 없음, #3136), overdue, invalid marker, standing trackers, opened outside the fleet,
 unclassified (oldest activity first), issues closed in the last 7 days
-(newest first), open PRs, per node, per repository.
+(newest first), open PRs, where the fleet's work went (merged PRs per group,
+only with a group file — see below), per node, per repository.
 
 What it carries: repository, number, title, labels, dates, and the fields of
 the latest `status:v1` and `issue-claim:v1` markers. Comment bodies are read
@@ -47,6 +48,41 @@ read). When two or more are open at once, 「오너 차례」 starts with one
 evaluation run `STALE_RUN` and the merge queue evicts it (#3132), so the owner
 picks the order. This is the operating rule (option C); if an eviction happens
 again, #3134 records it and asks about a lock (option A).
+
+## Where the work went (#3242)
+
+With a group file on the hub, the page shows how the fleet's merged pull
+requests split between groups of repositories — for example product work
+versus the fleet's own upkeep — so a drift towards infrastructure shows up
+without a manual count.
+
+- File: `<state-dir>/work-board-effort-groups.json` for `run` (the timer's
+  `--state-dir`), or `--effort-groups PATH` / `CCC_WORK_BOARD_EFFORT_GROUPS`.
+  No file = no section and an unchanged snapshot.
+- Format (labels up to 20 characters; a repository in at most one group):
+
+  ```json
+  {"groups": [{"label": "제품", "repos": ["<repo>", "<repo>"]},
+              {"label": "플릿 인프라", "repos": ["<repo>"]}],
+   "exclude": ["<repo>"]}
+  ```
+
+  Group and repository names live only in this file on the hub, never in
+  this public repository. `exclude` repositories (e.g. a records repository
+  that merges hundreds of log PRs) are listed apart and left out of the share.
+- Counting: per repository, the search count of
+  `repo:<org>/<name> is:pr is:merged merged:>=<date>` for the last 30 and 7
+  days. A repository with no push in 30 days is counted as 0 without a query;
+  the 7-day query is skipped when 30 days are 0. Searches are spaced
+  2.1 s apart for the search rate limit, which made a full run take about
+  3 min 50 s instead of about 70 s (2026-12-20, 48 repositories).
+- Page: a summary row `최근 30일 머지 PR 비중` and a section with one row per
+  group (7 days, 30 days, 30-day share, per-repository counts), an
+  「분류 안 됨」 row for repositories in no group, and the excluded ones.
+- A malformed file shows `설정 파일 형식 오류`; a failed search shows
+  `수집 실패`. Either way the rest of the board is published as usual.
+- A merged PR is a proxy for effort, not its weight: one product PR may be
+  worth many upkeep PRs.
 
 ## The marker
 
