@@ -843,6 +843,44 @@ wr_real="$( (fail=0; say() { :; }; err() { printf 'ERR: %s\n' "$*"; fail=1; }
   eval "$WR_SRC"; web_reader_tools_check "$ROOT/claude/agents/web-reader.md"; echo "RC=$?") )"
 ok "real claude/agents/web-reader.md passes" '[[ "$wr_real" == "RC=0" ]]'
 
+# --- #3236: Firecrawl credit rules stay in the readers and the skill -----------
+FC_SRC="$(sed -n '/^firecrawl_credit_rules_check() {/,/^}/p' "$VALIDATE")"
+ok "firecrawl_credit_rules_check helper is present in validate-harness.sh" \
+  '[ -n "$FC_SRC" ]'
+FC_RULES='Firecrawl credit rules (ccc-node #3236): formats: ["markdown"] only; pdfOptions: {"maxPages": 10}; no scrapeOptions.'
+fc_probe() { # <tools-line|__none__> <body> <kind> — prints findings, then RC=<n>
+  local f="$HOSTILE/fc-agent.md"
+  { echo '---'; echo 'name: probe'; echo 'description: probe'
+    [ "$1" = __none__ ] || echo "tools: $1"; echo '---'; printf '%s\n' "$2"; } >"$f"
+  ( fail=0; say() { :; }; err() { printf 'ERR: %s\n' "$*"; fail=1; }
+    eval "$FC_SRC"; firecrawl_credit_rules_check "$f" "$3"; echo "RC=$?" )
+}
+FC_FOUR='mcp__firecrawl__firecrawl_search, mcp__firecrawl__firecrawl_scrape, mcp__firecrawl__firecrawl_map, mcp__firecrawl__firecrawl_developer_search'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+fc_ok="$(fc_probe "Read, $FC_FOUR, mcp__searxng__*" "$FC_RULES" agent)"
+ok "an agent with the rules and the four exact Firecrawl tools passes" '[[ "$fc_ok" == "RC=0" ]]'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+fc_norule="$(fc_probe "$FC_FOUR" 'plain body without the rules' agent)"
+ok "a reader without the rule text fails, naming what is missing" \
+  'grep -Fq "Firecrawl credit rules (ccc-node #3236)'\'' missing" <<<"$fc_norule" && grep -Fq "formats: [\"markdown\"]'\'' missing" <<<"$fc_norule" && grep -Fxq "RC=1" <<<"$fc_norule"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+fc_wild="$(fc_probe 'Read, mcp__firecrawl__*' "$FC_RULES" agent)"
+ok "a Firecrawl wildcard on an agent fails" \
+  'grep -Fq "'\''mcp__firecrawl__*'\''" <<<"$fc_wild" && grep -Fxq "RC=1" <<<"$fc_wild"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+fc_agent="$(fc_probe "$FC_FOUR, mcp__firecrawl__firecrawl_agent" "$FC_RULES" agent)"
+ok "a per-call-expensive Firecrawl tool (agent) fails" \
+  'grep -Fq "'\''mcp__firecrawl__firecrawl_agent'\''" <<<"$fc_agent" && grep -Fxq "RC=1" <<<"$fc_agent"'
+# shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+fc_doc="$(fc_probe __none__ "$FC_RULES" doc)"
+ok "a skill document needs the rule text only (no tools: line)" '[[ "$fc_doc" == "RC=0" ]]'
+for _fc_real in claude/agents/web-reader.md:agent claude/agents/a2a-researcher.md:agent skills/web-routing/SKILL.md:doc; do
+  # shellcheck disable=SC2034  # referenced inside eval'd ok() assertion
+  fc_real="$( (fail=0; say() { :; }; err() { printf 'ERR: %s\n' "$*"; fail=1; }
+    eval "$FC_SRC"; firecrawl_credit_rules_check "$ROOT/${_fc_real%%:*}" "${_fc_real##*:}"; echo "RC=$?") )"
+  ok "real ${_fc_real%%:*} keeps the Firecrawl credit rules" '[[ "$fc_real" == "RC=0" ]]'
+done
+
 # Deliberately NOT asserted here: that all 81 registered suites honour the
 # contract. Conformance is a property of a suite's *output*, and the source
 # spellings vary legitimately (`echo "----"; echo "PASS=..."` on one line,

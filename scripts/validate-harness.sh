@@ -1084,6 +1084,39 @@ if [ -f claude/agents/web-reader.md ]; then
 else
   err "claude/agents/web-reader.md is missing (#2892 A)"
 fi
+# Firecrawl credit rules (#3236): the fleet bills one Firecrawl plan, and a reader
+# that picks formats:["query"] (5 credits a page against 1 for markdown), an
+# unbounded PDF or a search with scrapeOptions burns it — 2026-12 traced 65% of
+# the readers' credits to the query format alone. Both Claude readers and the
+# all-harness skill carry the rule; the two agents hold only the four per-call
+# Firecrawl tools, by exact name (agent/crawl/interact/monitor stay out).
+firecrawl_credit_rules_check() { # <file> [agent] — nonzero on any finding
+  local f="$1" kind="${2:-}" line t needle bad=0
+  local allowed=" mcp__firecrawl__firecrawl_search mcp__firecrawl__firecrawl_scrape mcp__firecrawl__firecrawl_map mcp__firecrawl__firecrawl_developer_search "
+  for needle in 'Firecrawl credit rules (ccc-node #3236)' 'formats: ["markdown"]' \
+      'pdfOptions: {"maxPages": 10}' 'scrapeOptions'; do
+    grep -Fq "$needle" "$f" || { err "firecrawl credit rules: '$needle' missing from $f (#3236)"; bad=1; }
+  done
+  [ "$kind" = agent ] || return "$bad"
+  line="$(awk 'NR>1 && /^---/{exit} /^tools:/{sub(/^tools:[[:space:]]*/, ""); print; exit}' "$f")"
+  IFS=',' read -ra _fc_tools <<<"$line"
+  for t in "${_fc_tools[@]}"; do
+    t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
+    case "$t" in
+      mcp__firecrawl__*)
+        case "$allowed" in
+          *" $t "*) ;;
+          *) err "firecrawl credit rules: '$t' in $f — only search, scrape, map and developer_search, by exact name (#3236)"; bad=1 ;;
+        esac ;;
+    esac
+  done
+  return "$bad"
+}
+for _fc_doc in claude/agents/web-reader.md:agent claude/agents/a2a-researcher.md:agent skills/web-routing/SKILL.md:doc; do
+  _fc_f="${_fc_doc%%:*}"
+  [ -f "$_fc_f" ] || { err "$_fc_f is missing (#3236 Firecrawl credit rules)"; continue; }
+  firecrawl_credit_rules_check "$_fc_f" "${_fc_doc##*:}" && say "  ok $_fc_f keeps the Firecrawl credit rules"
+done
 for f in claude/output-styles/*.md; do [ -f "$f" ] && fm_check "$f" && say "  ok $f"; done
 # slash commands: frontmatter must carry description: (command name = filename, so no name:)
 for f in claude/commands/*.md; do
