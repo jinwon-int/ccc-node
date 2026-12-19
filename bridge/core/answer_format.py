@@ -83,7 +83,12 @@ def ensure_choice_header(text: str) -> str:
     start = end
     while start > 0 and _ITEM.match(lines[start - 1]):
         start -= 1
-    items = [_ITEM.match(line) for line in lines[start:end]]
+    items: list[re.Match[str]] = []
+    for line in lines[start:end]:
+        match = _ITEM.match(line)
+        if match is None:  # unreachable: the scan above stopped at the first non-item
+            return text
+        items.append(match)
     if not _MIN_ITEMS <= len(items) <= _MAX_ITEMS:
         return text
     if [int(m.group(1)) for m in items] != list(range(1, len(items) + 1)):
@@ -94,7 +99,7 @@ def ensure_choice_header(text: str) -> str:
             fenced = not fenced
     if fenced:
         return text
-    picks = sum(1 for m in items if _recommended(m.group(2)))
+    picks = len([m for m in items if _recommended(m.group(2))])
     if picks == 0:
         return text
     header = "**[답변 필요]** " + ("여러 개 선택 가능" if picks >= 2 else "하나만 선택")
