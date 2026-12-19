@@ -40,10 +40,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 HERE = Path(__file__).resolve().parent
 _SPEC = importlib.util.spec_from_file_location("ccc_issue_status", HERE / "ccc_issue_status.py")
@@ -86,6 +87,14 @@ GENERATED_LINE = "> **에이전트 다이제스트** — status: `active` · 자
 # The fleet-eval overlay (#3134): which repository and files make a PR need an
 # evaluation run. Read from the gate's own lock so the board never drifts from it.
 FLEET_EVAL_LOCK = HERE.parent / "eval" / "fleet-eval.lock.json"
+# #3242 「플릿 힘의 쓰임」: which repositories form which group comes from a file on
+# the hub, never from this public file. Missing file = no section.
+EFFORT_FILE = "work-board-effort-groups.json"
+EFFORT_WINDOWS = (7, 30)
+EFFORT_LABEL_MAX = 20
+EFFORT_UNGROUPED = "분류 안 됨"
+# Search queries share a tight rate limit; space them out (≈30 per minute).
+EFFORT_SEARCH_GAP = 2.1
 
 
 class BoardError(RuntimeError):
@@ -114,7 +123,7 @@ query($org:String!, $after:String) {
   organization(login:$org) {
     repositories(first:100, after:$after, isArchived:false, orderBy:{field:NAME, direction:ASC}) {
       pageInfo { hasNextPage endCursor }
-      nodes { name isPrivate }
+      nodes { name isPrivate pushedAt }
     }
   }
 }"""
@@ -276,7 +285,8 @@ def collect_closed(org: str, gh_bin: str, since: str, repo_names: Iterable[str],
 
 
 def collect(org: str, gh_bin: str = "gh", fleet: Sequence[str] = DEFAULT_FLEET_AUTHORS,
-            now: Optional[datetime] = None, overlay: Optional[tuple] = None) -> dict:
+            now: Optional[datetime] = None, overlay: Optional[tuple] = None,
+            effort: Optional[dict] = None, sleep: Callable[[float], None] = time.sleep) -> dict:
     now = now or datetime.now(timezone.utc)
     overlay = load_overlay() if overlay is None else overlay
     repos = _paged(gh_bin, _REPOS_Q, {"org": org}, ("organization", "repositories"))
@@ -293,11 +303,147 @@ def collect(org: str, gh_bin: str = "gh", fleet: Sequence[str] = DEFAULT_FLEET_A
     data = gh_graphql(gh_bin, _COUNT_Q, {"q": f"org:{org} is:issue created:>={since}"})
     closed = collect_closed(org, gh_bin, since, [r.get("name") or "" for r in repos], fleet)
     counts = {"opened_7d": int(((data.get("search") or {}).get("issueCount")) or 0), "closed_7d": len(closed)}
-    return {
+    snap = {
         "schema": SCHEMA, "org": org, "generated_at": now.astimezone(timezone.utc).isoformat(timespec="seconds"),
         "repos": [{"name": r.get("name"), "private": bool(r.get("isPrivate"))} for r in repos],
         "items": items, "closed": closed, "counts": counts,
     }
+    if effort is not None:
+        snap["effort"] = collect_effort(org, gh_bin, repos, effort, now, sleep)
+    return snap
+
+
+# ---------------------------------------------------------------------------- effort share (#3242)
+
+def load_effort_groups(path: Path) -> Optional[dict]:
+    """The hub's group file, validated; None when there is no file (no section).
+
+    ``{"groups": [{"label": "…", "repos": ["…"]}], "exclude": ["…"]}``. A file
+    that does not validate yields ``{"error": "…"}`` so the page says so instead
+    of the whole board failing on an optional section.
+    """
+    if not path.is_file():
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        groups = doc.get("groups")
+        exclude = doc.get("exclude", [])
+        if not isinstance(groups, list) or not groups or not isinstance(exclude, list):
+            raise ValueError("groups/exclude")
+        seen: set = set()
+        out = []
+        for g in groups:
+            label, names = g.get("label"), g.get("repos")
+            if (not isinstance(label, str) or not 0 < len(label.strip()) <= EFFORT_LABEL_MAX
+                    or label.strip() == EFFORT_UNGROUPED or not isinstance(names, list)):
+                raise ValueError("group")
+            for n in names:
+                if not isinstance(n, str) or not re.match(r"^[A-Za-z0-9._-]+$", n) or n in seen:
+                    raise ValueError("repo")
+                seen.add(n)
+            out.append({"label": label.strip(), "repos": list(names)})
+        if any(not isinstance(n, str) or not re.match(r"^[A-Za-z0-9._-]+$", n) for n in exclude):
+            raise ValueError("exclude")
+        return {"groups": out, "exclude": list(exclude)}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {"error": "설정 파일 형식 오류"}
+
+
+def collect_effort(org: str, gh_bin: str, repos: Sequence[dict], effort: dict, now: datetime,
+                   sleep: Callable[[float], None] = time.sleep) -> dict:
+    """Merged PRs per repository in the last 7 and 30 days, from search counts.
+
+    A repository with no push in the widest window cannot have a merge in it and
+    is not queried. Any GitHub failure leaves an error line, never a failed board.
+    """
+    if effort.get("error"):
+        return {"error": effort["error"]}
+    widest = max(EFFORT_WINDOWS)
+    since = {d: (now - timedelta(days=d)).date().isoformat() for d in EFFORT_WINDOWS}
+    counts: dict = {}
+    first = True
+    try:
+        for repo in repos:
+            name = repo.get("name") or ""
+            if not re.match(r"^[A-Za-z0-9._-]+$", name):
+                continue
+            pushed = _kst(repo.get("pushedAt") or "")
+            if pushed is not None and pushed < now - timedelta(days=widest):
+                counts[name] = {str(d): 0 for d in EFFORT_WINDOWS}
+                continue
+            row = {}
+            for d in sorted(EFFORT_WINDOWS, reverse=True):
+                if d != widest and row.get(str(widest)) == 0:
+                    row[str(d)] = 0
+                    continue
+                if not first:
+                    sleep(EFFORT_SEARCH_GAP)
+                first = False
+                q = f"repo:{org}/{name} is:pr is:merged merged:>={since[d]}"
+                data = gh_graphql(gh_bin, _COUNT_Q, {"q": q})
+                row[str(d)] = int(((data.get("search") or {}).get("issueCount")) or 0)
+            counts[name] = row
+    except BoardError:
+        return {"error": "수집 실패"}
+    return {"since": {str(d): since[d] for d in EFFORT_WINDOWS}, "groups": effort["groups"],
+            "exclude": effort["exclude"], "repos": counts}
+
+
+def effort_rows(effort: dict) -> list:
+    """(label, {window: count}, share_or_None, [(repo, 30d count)]) per group, then 분류 안 됨, then excluded."""
+    repos = effort.get("repos") or {}
+    exclude = set(effort.get("exclude") or [])
+    grouped: dict = {}
+    rows = []
+    for g in effort.get("groups") or []:
+        members = [n for n in g["repos"] if n in repos and n not in exclude]
+        grouped.update({n: g["label"] for n in members})
+        rows.append([g["label"], members])
+    rest = sorted(n for n in repos if n not in grouped and n not in exclude)
+    rows.append([EFFORT_UNGROUPED, rest])
+    widest = str(max(EFFORT_WINDOWS))
+    total = sum(repos[n].get(widest, 0) for n in repos if n not in exclude)
+    out = []
+    for label, members in rows:
+        sums = {str(d): sum(repos[n].get(str(d), 0) for n in members) for d in EFFORT_WINDOWS}
+        if label == EFFORT_UNGROUPED and not sums[widest]:
+            continue
+        share = round(100 * sums[widest] / total) if total else None
+        detail = sorted(((n, repos[n].get(widest, 0)) for n in members if repos[n].get(widest, 0)),
+                        key=lambda x: (-x[1], x[0]))
+        out.append((label, sums, share, detail))
+    for n in sorted(exclude):
+        if n in repos:
+            out.append((f"(비중 제외) {n}", {str(d): repos[n].get(str(d), 0) for d in EFFORT_WINDOWS}, None, []))
+    return out
+
+
+def effort_share_line(effort: Optional[dict]) -> str:
+    if not effort:
+        return ""
+    if effort.get("error"):
+        return effort["error"]
+    parts = [f"{_cell(label, 24)} {share}%" for label, _, share, _ in effort_rows(effort) if share is not None]
+    return " · ".join(parts) if parts else "머지 없음"
+
+
+def _render_effort(out: list, effort: Optional[dict]) -> None:
+    if not effort:
+        return
+    widest = max(EFFORT_WINDOWS)
+    out += ["## 플릿 힘의 쓰임 — 머지된 PR", ""]
+    if effort.get("error"):
+        out += [f"_{effort['error']} — 허브의 `{EFFORT_FILE}`과 수집 로그를 확인한다._", ""]
+        return
+    out += [f"허브의 `{EFFORT_FILE}`에 적은 묶음별로 최근 머지된 PR 수를 센다. 비중은 {widest}일 기준이고 "
+            "「비중 제외」 저장소는 합계에서 뺀다. 노력의 대리 지표일 뿐 PR 한 건의 무게는 다르다.", "",
+            "| 묶음 | " + " | ".join(f"최근 {d}일" for d in EFFORT_WINDOWS) + f" | {widest}일 비중 | 저장소({widest}일) |",
+            "|---|" + "---|" * len(EFFORT_WINDOWS) + "---|---|"]
+    for label, sums, share, detail in effort_rows(effort):
+        repos = " · ".join(f"{_cell(n, 40)} {c}" for n, c in detail) or "—"
+        out.append(f"| {_cell(label, 40)} | " + " | ".join(str(sums[str(d)]) for d in EFFORT_WINDOWS)
+                   + f" | {'—' if share is None else f'{share}%'} | {repos} |")
+    out.append("")
 
 
 def collect_issues(org: str, gh_bin: str = "gh", fleet: Sequence[str] = DEFAULT_FLEET_AUTHORS) -> list:
@@ -556,11 +702,14 @@ def _render_head(out: list, doc_id: str, org: str, gen: datetime) -> None:
     ]
 
 
-def _render_summary(out: list, issues: list, prs: list, by_bucket: dict, stale: list, counts: dict) -> None:
+def _render_summary(out: list, issues: list, prs: list, by_bucket: dict, stale: list, counts: dict,
+                    effort: Optional[dict] = None) -> None:
     out += ["## 요약", "", "| 항목 | 건수 |", "|---|---|",
             f"| 열린 이슈 | {len(issues)} |", f"| 열린 PR | {len(prs)} |",
             f"| 최근 7일 새 이슈 | {counts.get('opened_7d', '—')} |",
             f"| 최근 7일 닫힌 이슈 | {counts.get('closed_7d', '—')} |"]
+    if effort:
+        out.append(f"| 최근 {max(EFFORT_WINDOWS)}일 머지 PR 비중 | {effort_share_line(effort)} |")
     out += [f"| {BUCKET_TITLE[b]} | {len(by_bucket.get(b, []))} |" for b in BUCKETS]
     out += [f"| {STALE_DAYS}일 이상 활동 없음 | {len(stale)} |", ""]
 
@@ -849,11 +998,12 @@ def render(snapshot: dict, doc_id: str, today: Optional[date] = None) -> str:
     stale = [i for i in issues if (_kst(last_activity(i)) or gen) < stale_cut]
     out: list = []
     _render_head(out, doc_id, snapshot.get("org") or "", gen)
-    _render_summary(out, issues, prs, by_bucket, stale, snapshot.get("counts") or {})
+    _render_summary(out, issues, prs, by_bucket, stale, snapshot.get("counts") or {}, snapshot.get("effort"))
     _render_buckets(out, by_bucket, overlay_prs(prs))
     _render_schedules(out, snapshot.get("schedules"), issues, snapshot.get("closed"), gen)
     _render_closed(out, snapshot.get("closed"))
     _render_prs(out, prs)
+    _render_effort(out, snapshot.get("effort"))
     _render_nodes(out, issues)
     _render_repos(out, issues, prs, stale)
     _render_howto(out)
@@ -1321,6 +1471,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--gh-bin", default="gh")
     p.add_argument("--fleet-authors", type=_fleet, default=_fleet(os.environ.get("CCC_WORK_BOARD_FLEET_AUTHORS", "")))
     p.add_argument("--schedules", default="", help="attach a schedules document (from the schedules command)")
+    p.add_argument("--effort-groups", default=os.environ.get("CCC_WORK_BOARD_EFFORT_GROUPS", ""),
+                   help="group file for the merged-PR share section (#3242); empty = off")
     p = sub.add_parser("schedules")
     p.add_argument("--nodes", required=True, help="space/comma separated node names (ssh aliases)")
     p.add_argument("--self", dest="self_node", default="", help="this hub's own node name (collected without ssh)")
@@ -1361,6 +1513,8 @@ def _parser() -> argparse.ArgumentParser:
                            help="also collect node schedules over ssh (stage 3); empty = skip")
             p.add_argument("--self-node", default=os.environ.get("CCC_WORK_BOARD_SELF_NODE", ""))
             p.add_argument("--state-dir", default=os.environ.get("CCC_STATE_DIR", str(Path.home() / ".claude/state")))
+            p.add_argument("--effort-groups", default=os.environ.get("CCC_WORK_BOARD_EFFORT_GROUPS", ""),
+                           help=f"group file for the merged-PR share section (#3242); default <state-dir>/{EFFORT_FILE}")
         p.add_argument("--page", default=DEFAULT_PAGE)
         p.add_argument("--briefs-page", default=os.environ.get("CCC_WORK_BOARD_BRIEFS_PAGE", ""),
                        help="also publish the per-node briefs page (#2955); empty = off")
@@ -1375,7 +1529,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     try:
         if args.cmd == "collect":
-            snap = collect(args.org, args.gh_bin, args.fleet_authors)
+            effort = load_effort_groups(Path(args.effort_groups)) if args.effort_groups else None
+            snap = collect(args.org, args.gh_bin, args.fleet_authors, effort=effort)
             if args.schedules:
                 snap["schedules"] = json.loads(Path(args.schedules).read_text(encoding="utf-8"))
             Path(args.out).write_text(json.dumps(snap, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -1402,7 +1557,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 raise BoardError("another work-board run holds the lock") from None
-            snap = collect(args.org, args.gh_bin, args.fleet_authors)
+            effort = load_effort_groups(Path(args.effort_groups) if args.effort_groups else state / EFFORT_FILE)
+            snap = collect(args.org, args.gh_bin, args.fleet_authors, effort=effort)
             if args.schedule_nodes:
                 snap["schedules"] = collect_schedules(_node_list(args.schedule_nodes), args.self_node)
             if args.snapshot_out:

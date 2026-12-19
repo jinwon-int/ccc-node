@@ -226,13 +226,18 @@ def _exe(path: Path, text: str) -> Path:
     return path
 
 
-def fake_gh(tmp: Path, issues: dict, prs: dict, repos=("alpha-repo", "beta-repo"), closed=()) -> Path:
+def fake_gh(tmp: Path, issues: dict, prs: dict, repos=("alpha-repo", "beta-repo"), closed=(),
+            merged=None, pushed=None, fail_repo="") -> Path:
     """A gh stand-in answering the board's GraphQL queries from fixtures.
 
-    The repository list comes in two pages to exercise pagination.
+    The repository list comes in two pages to exercise pagination. ``merged``
+    maps a repository to merge dates for the #3242 count searches, which are
+    logged to ``merged-queries.log``; ``pushed`` sets ``pushedAt``.
     """
     fixture = tmp / "fixture.json"
-    fixture.write_text(json.dumps({"issues": issues, "prs": prs, "repos": list(repos), "closed": list(closed)}),
+    fixture.write_text(json.dumps({"issues": issues, "prs": prs, "repos": list(repos), "closed": list(closed),
+                                   "merged": merged or {}, "pushed": pushed or {}, "fail_repo": fail_repo,
+                                   "log": str(tmp / "merged-queries.log")}),
                        encoding="utf-8")
     script = f"""#!{sys.executable}
 import json, sys
@@ -249,9 +254,10 @@ if "organization(" in q:
     names = fx["repos"]
     if not vals.get("after"):
         data = {{"organization": {{"repositories": {{"pageInfo": {{"hasNextPage": True, "endCursor": "c1"}},
-                 "nodes": [{{"name": names[0], "isPrivate": True}}]}}}}}}
+                 "nodes": [{{"name": names[0], "isPrivate": True, "pushedAt": fx["pushed"].get(names[0])}}]}}}}}}
     else:
-        data = {{"organization": {{"repositories": page([{{"name": n, "isPrivate": False}} for n in names[1:]])}}}}
+        data = {{"organization": {{"repositories": page([{{"name": n, "isPrivate": False,
+                 "pushedAt": fx["pushed"].get(n)}} for n in names[1:]])}}}}
 elif "issues(" in q:
     data = {{"repository": {{"issues": page(fx["issues"].get(vals["name"], []))}}}}
 elif "pullRequests(" in q:
@@ -259,6 +265,14 @@ elif "pullRequests(" in q:
 elif "search(" in q and "closedAt" in q:
     assert "is:closed closed:>=" in vals.get("q", "")
     data = {{"search": page(fx["closed"])}}
+elif "search(" in q and "is:pr is:merged" in vals.get("q", ""):
+    import re
+    m = re.match(r"^repo:[^/]+/([A-Za-z0-9._-]+) is:pr is:merged merged:>=([0-9-]{{10}})$", vals["q"])
+    assert m, vals["q"]
+    open(fx["log"], "a").write(vals["q"] + chr(10))
+    if m.group(1) == fx["fail_repo"]:
+        sys.stderr.write("rate limited"); sys.exit(1)
+    data = {{"search": {{"issueCount": sum(1 for d in fx["merged"].get(m.group(1), []) if d >= m.group(2))}}}}
 elif "search(" in q:
     assert "created:>=" in vals.get("q", "")
     data = {{"search": {{"issueCount": 5}}}}
@@ -945,3 +959,102 @@ def test_brief_and_page_explain_no_result(tmp_path):
     assert "결과 없음 (1건)" in page and "예약이 돌았는지" in page
     board_page = board.render(snap, "DOC-77")
     assert "## 결과 없음 (1건)" in board_page and "| 결과 없음 | 1 |" in board_page and "30분 감시" in board_page
+
+
+# ---------------------------------------------------------------- effort share (#3242)
+
+EFFORT_NOW = None  # set lazily (datetime import kept local like the other tests)
+
+
+def _effort_snapshot(tmp: Path, effort, fail_repo="", sleeps=None):
+    from datetime import datetime, timezone
+    merged = {"alpha-repo": ["2026-11-01", "2026-11-10", "2026-11-25"],   # 3 in 30 d, 1 in 7 d
+              "beta-repo": ["2026-11-20"],                                 # 1, 1
+              "delta-repo": ["2026-11-05", "2026-11-06"],                  # 2, 0 — not in any group
+              "wiki-repo": ["2026-11-24"] * 5,                             # excluded from the share
+              "gamma-repo": ["2026-11-25"]}                                # stale push: never queried
+    pushed = {"gamma-repo": "2026-09-01T00:00:00Z", "alpha-repo": "2026-11-25T00:00:00Z"}
+    gh = fake_gh(tmp, {}, {}, repos=("alpha-repo", "beta-repo", "delta-repo", "gamma-repo", "wiki-repo"),
+                 merged=merged, pushed=pushed, fail_repo=fail_repo)
+    calls = sleeps if sleeps is not None else []
+    return board.collect(ORG, str(gh), now=datetime(2026, 11, 26, 20, 30, tzinfo=timezone.utc),
+                         effort=effort, sleep=calls.append)
+
+
+def _groups(tmp: Path, doc) -> dict:
+    path = tmp / board.EFFORT_FILE
+    path.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding="utf-8")
+    return board.load_effort_groups(path)
+
+
+GROUPS = {"groups": [{"label": "제품", "repos": ["alpha-repo"]}, {"label": "인프라", "repos": ["beta-repo", "gamma-repo"]}],
+          "exclude": ["wiki-repo"]}
+
+
+def test_effort_is_off_without_a_group_file(tmp_path):
+    assert board.load_effort_groups(tmp_path / "absent.json") is None
+    snap = _effort_snapshot(tmp_path, None)
+    assert "effort" not in snap
+    page = board.render(snap, "DOC-77")
+    assert "플릿 힘의 쓰임" not in page and "머지 PR 비중" not in page
+    assert not (tmp_path / "merged-queries.log").exists()
+
+
+def test_effort_counts_groups_shares_and_exclusions(tmp_path):
+    sleeps: list = []
+    snap = _effort_snapshot(tmp_path, _groups(tmp_path, GROUPS), sleeps=sleeps)
+    eff = snap["effort"]
+    assert eff["since"] == {"7": "2026-11-19", "30": "2026-10-27"}
+    assert eff["repos"]["alpha-repo"] == {"30": 3, "7": 1}
+    assert eff["repos"]["delta-repo"] == {"30": 2, "7": 0}
+    assert eff["repos"]["gamma-repo"] == {"7": 0, "30": 0}          # stale push: zero, not searched
+    queries = (tmp_path / "merged-queries.log").read_text().splitlines()
+    assert not any("gamma-repo" in q for q in queries)
+    assert len(sleeps) == len(queries) - 1 and set(sleeps) == {board.EFFORT_SEARCH_GAP}
+    # 30 d total without the excluded repo: 3 + 1 + 2 = 6.
+    assert board.effort_share_line(eff) == "제품 50% · 인프라 17% · 분류 안 됨 33%"
+    page = board.render(snap, "DOC-77")
+    assert "| 최근 30일 머지 PR 비중 | 제품 50% · 인프라 17% · 분류 안 됨 33% |" in page
+    assert "## 플릿 힘의 쓰임 — 머지된 PR" in page
+    assert "| 제품 | 1 | 3 | 50% | alpha-repo 3 |" in page
+    assert "| 인프라 | 1 | 1 | 17% | beta-repo 1 |" in page
+    assert "| 분류 안 됨 | 0 | 2 | 33% | delta-repo 2 |" in page
+    assert "| (비중 제외) wiki-repo | 5 | 5 | — | — |" in page
+
+
+def test_effort_seven_day_search_is_skipped_when_thirty_days_are_empty(tmp_path):
+    groups = _groups(tmp_path, {"groups": [{"label": "제품", "repos": ["alpha-repo"]}]})
+    from datetime import datetime, timezone
+    gh = fake_gh(tmp_path, {}, {}, repos=("alpha-repo", "quiet-repo"), merged={"alpha-repo": ["2026-11-25"]})
+    snap = board.collect(ORG, str(gh), now=datetime(2026, 11, 26, 20, 30, tzinfo=timezone.utc),
+                         effort=groups, sleep=lambda s: None)
+    queries = (tmp_path / "merged-queries.log").read_text().splitlines()
+    assert [q for q in queries if "quiet-repo" in q] == [f"repo:{ORG}/quiet-repo is:pr is:merged merged:>=2026-10-27"]
+    assert snap["effort"]["repos"]["quiet-repo"] == {"30": 0, "7": 0}
+
+
+@pytest.mark.parametrize("doc", [
+    "not json",
+    {"groups": []},
+    {"groups": [{"label": "", "repos": ["a"]}]},
+    {"groups": [{"label": "x" * 21, "repos": ["a"]}]},
+    {"groups": [{"label": "분류 안 됨", "repos": ["a"]}]},
+    {"groups": [{"label": "a", "repos": ["x"]}, {"label": "b", "repos": ["x"]}]},
+    {"groups": [{"label": "a", "repos": ["bad name"]}]},
+    {"groups": [{"label": "a", "repos": ["x"]}], "exclude": ["../y"]},
+])
+def test_effort_bad_group_file_is_reported_on_the_page(tmp_path, doc):
+    groups = _groups(tmp_path, doc)
+    assert groups == {"error": "설정 파일 형식 오류"}
+    snap = _effort_snapshot(tmp_path, groups)
+    page = board.render(snap, "DOC-77")
+    assert "| 최근 30일 머지 PR 비중 | 설정 파일 형식 오류 |" in page
+    assert "_설정 파일 형식 오류 — 허브의" in page
+    assert not (tmp_path / "merged-queries.log").exists()
+
+
+def test_effort_search_failure_keeps_the_board(tmp_path):
+    snap = _effort_snapshot(tmp_path, _groups(tmp_path, GROUPS), fail_repo="beta-repo")
+    assert snap["effort"] == {"error": "수집 실패"}
+    page = board.render(snap, "DOC-77")
+    assert "| 최근 30일 머지 PR 비중 | 수집 실패 |" in page and "## 요약" in page
