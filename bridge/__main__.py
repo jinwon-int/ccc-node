@@ -153,6 +153,24 @@ def _build_session_started_recorder(settings: Settings, manager: Any):
     return record
 
 
+def _build_session_forget_recorder(settings: Settings, manager: Any):
+    """Clear a persisted Danso id whose journal never came into being (#3238).
+
+    Compare-and-clear: only the exact id this bridge recorded is removed, so a
+    concurrent /new or a later session is never touched.
+    """
+    if settings.agent_provider != "danso":
+        return None
+    from telegram_bot.core.session_scope import storage_key
+
+    async def forget(user_id: int, chat_id: int, ident: str) -> bool:
+        key = storage_key(settings.telegram_session_scope, user_id, chat_id)
+        return bool(await manager.patch_session_if(
+            key, expected={"provider": "danso", "session_id": ident}, updates={"session_id": None}))
+
+    return forget
+
+
 def _build_distill_environment(
     settings: Settings,
     provider: str,
@@ -627,6 +645,7 @@ def _build_standard_context(
         agent_runtime=agent_runtime,
         clock=clock,
         session_started_recorder=_build_session_started_recorder(settings, session_manager),
+        session_forget_recorder=_build_session_forget_recorder(settings, session_manager),
         # The frontend name namespaces private memory audiences (#1780);
         # "telegram" keeps the historical digest.
         memory_route=settings.channel,

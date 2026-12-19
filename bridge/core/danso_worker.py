@@ -756,12 +756,15 @@ class DansoRuntime:
             st = journal.lstat()
             if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o600:
                 raise ValueError('invalid stored session')
-        return DansoSession(self, ident, cwd, request.effort)
+        return DansoSession(self, ident, cwd, request.effort, fresh=not request.session_id)
 
 
 class DansoSession:
-    def __init__(self, runtime: DansoRuntime, ident: str, cwd: Path, effort: str | None) -> None:
+    def __init__(self, runtime: DansoRuntime, ident: str, cwd: Path, effort: str | None,
+                 *, fresh: bool = False) -> None:
         self.runtime, self.session_id, self.cwd, self.effort = runtime, ident, cwd, effort
+        # Created by this bridge rather than resumed, and no journal seen yet (#3238).
+        self._fresh = fresh
         self._lock = asyncio.Lock()
         self._process: asyncio.subprocess.Process | None = None
         self._active = False
@@ -778,6 +781,21 @@ class DansoSession:
 
     def set_dispatch_guard(self, guard: Callable[[], bool] | None) -> None:
         self._dispatch_guard = guard
+
+    def _journal_path(self) -> Path:
+        return self.runtime.root / (self.session_id + '.jsonl')
+
+    def never_journaled(self) -> bool:
+        """True only for an idle session this bridge created whose journal never appeared.
+
+        Danso creates the journal when it opens the session, before any
+        provider request or tool call. A run that ended earlier (for example a
+        context-budget configuration refusal) therefore left no work behind and
+        nothing to resume (#3238). A turn in flight, a resumed session, or one
+        whose journal was ever seen is never reported.
+        """
+        return (self._fresh and not self._active and self._process is None
+                and not self._lock.locked() and not os.path.lexists(self._journal_path()))
 
     def authorize_task_resume(self) -> None:
         """Arm exactly one bridge-authorized no-prompt resume dispatch."""
@@ -1253,6 +1271,10 @@ class DansoSession:
                 task.cancel()
             await asyncio.gather(*readers, return_exceptions=True)
             self._process, self._active, self._bootstrap_task = None, False, None
+            if self._fresh and os.path.lexists(self._journal_path()):
+                # Once a journal exists the session may hold work; a later loss
+                # of that file keeps the explicit /new recovery.
+                self._fresh = False
             self._task_progress_ready = False
             self._task_progress_seen = False
             self._task_pause_requested = False

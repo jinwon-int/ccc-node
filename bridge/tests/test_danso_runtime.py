@@ -1330,21 +1330,91 @@ async def test_missing_journal_is_explicit_and_new_session_is_the_recovery(confi
     from telegram_bot.__main__ import build_context
     context = build_context(configured)
     context.session_manager.initialize()
-    binary = Path(configured.danso_cli_path)
-    normal = binary.read_text()
-    binary.write_text("#!/bin/sh\nexit 2\n")
-    failed = await context.project_chat.process_message("ok", 7, 9)
-    assert not failed.success
+    first = await context.project_chat.process_message("ok", 7, 9)
+    assert first.success, first.error
+    await context.project_chat.close()
     stored = await context.session_manager.get_session("7:9")
-    assert stored["session_id"] == failed.session_id
-    assert not list(context.agent_runtime.root.glob("*.jsonl"))
-    binary.write_text(normal)
-    resumed = await context.project_chat.process_message("ok", 7, 9, session_id=stored["session_id"])
+    assert stored["session_id"] == first.session_id
+    # The journal existed and may describe executed work; once it is lost the
+    # next resume stays an explicit /new decision, never a silent restart.
+    (context.agent_runtime.root / (first.session_id + ".jsonl")).unlink()
+    (Path(configured.danso_workspace) / "argv.json").unlink()
+    restarted = build_context(configured)
+    restarted.session_manager.initialize()
+    resumed = await restarted.project_chat.process_message("ok", 7, 9, session_id=stored["session_id"])
     assert not resumed.success and "use /new" in resumed.error
     assert not (Path(configured.danso_workspace) / "argv.json").exists()
-    fresh = await context.project_chat.process_message("ok", 7, 9, new_session=True)
+    assert (await restarted.session_manager.get_session("7:9"))["session_id"] == stored["session_id"]
+    fresh = await restarted.project_chat.process_message("ok", 7, 9, new_session=True)
     assert fresh.success and fresh.session_id != stored["session_id"]
+    await restarted.project_chat.close()
+
+
+_CONTEXT_REFUSAL = (
+    "#!/bin/sh\n"
+    "echo 'instructions, skill names/locations and memory exceed 65536 bytes' >&2\n"
+    "echo 'DANSO_ERROR={\"category\":\"configuration\",\"exit_code\":2,\"version\":1}' >&2\n"
+    "exit 2\n"
+)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("restart", [False, True])
+async def test_first_turn_refused_before_journal_forgets_the_session(configured, restart):
+    """#3238: a run Danso refused before opening its journal leaves no session behind."""
+    from telegram_bot.__main__ import build_context
+    context = build_context(configured)
+    context.session_manager.initialize()
+    binary = Path(configured.danso_cli_path)
+    normal = binary.read_text()
+    binary.write_text(_CONTEXT_REFUSAL)
+    failed = await context.project_chat.process_message("ok", 7, 9)
+    assert not failed.success
+    assert not list(context.agent_runtime.root.glob("*.jsonl"))
+    stored = await context.session_manager.get_session("7:9")
+    assert stored.get("session_id") is None and stored["provider"] == "danso"
+    binary.write_text(normal)
+    if restart:
+        await context.project_chat.close()
+        context = build_context(configured)
+        context.session_manager.initialize()
+    after_fix = await context.project_chat.process_message("ok", 7, 9, session_id=stored.get("session_id"))
+    assert after_fix.success, after_fix.error
+    assert after_fix.session_id != failed.session_id
+    assert (await context.session_manager.get_session("7:9"))["session_id"] == after_fix.session_id
     await context.project_chat.close()
+
+
+@pytest.mark.anyio
+async def test_forget_never_clears_a_newer_session(configured):
+    from telegram_bot.__main__ import _build_session_forget_recorder, build_context
+    context = build_context(configured)
+    context.session_manager.initialize()
+    await context.session_manager.patch_session("7:9", updates={"provider": "danso", "session_id": "newer"})
+    forget = _build_session_forget_recorder(configured, context.session_manager)
+    assert not await forget(7, 9, "older")
+    assert (await context.session_manager.get_session("7:9"))["session_id"] == "newer"
+    assert await forget(7, 9, "newer")
+    assert (await context.session_manager.get_session("7:9")).get("session_id") is None
+    await context.project_chat.close()
+
+
+@pytest.mark.anyio
+async def test_never_journaled_only_for_an_idle_session_created_here(configured):
+    runtime = build_danso_runtime(configured)
+    request = SessionRequest(working_directory=str(configured.danso_workspace))
+    session = await runtime.start_or_resume(request)
+    assert session.never_journaled()
+    async with session._lock:
+        assert not session.never_journaled()  # a turn holds the lock until cleanup
+    events = [e async for e in session.send_turn("ok")]
+    assert events[-1].kind == "completion"
+    journal = runtime.root / (session.session_id + ".jsonl")
+    assert journal.exists() and not session.never_journaled()
+    resumed = await runtime.start_or_resume(SessionRequest(
+        working_directory=str(configured.danso_workspace), session_id=session.session_id))
+    journal.unlink()
+    assert not session.never_journaled() and not resumed.never_journaled()
 
 
 def test_workspace_cannot_expose_package_or_redirected_bot_env(configured, monkeypatch):
