@@ -437,6 +437,36 @@ The Telegram Codex runtime invokes the same materializer before every `thread/st
 
 There is no Codex user-session A2A launch path in current ccc-node main. The #478 Codex distill backend is an isolated extraction boundary that intentionally ignores user config/rules and is therefore **not** routed through `ccc-codex`. Any future A2A worker that starts a user-facing Codex session must use the same wrapper/materializer contract.
 
+### MemPalace with a local openai-compat embedding server (#3131)
+
+MemPalace 3.12 can embed through any OpenAI-compatible `/v1/embeddings` server
+(`embedding_model: "openai-compat"`, `embedding_api_url`, `embedding_api_model`),
+for example a local llama.cpp `llama-server --embedding --pooling last`. Its
+client sends up to 64 inputs per request with a fixed 120-second timeout and
+sends every input whole. A CPU or small-GPU server cannot answer that in time,
+and llama-server rejects an input longer than its context, so `sweep`, `mine`
+and `repair` fail on such a palace.
+
+`hooks/nunchi/mempalace_ef.py` runs the MemPalace CLI with that client tuned in
+the running process only (the installed package is never edited). A node opts
+in through its MemPalace `config.json` (the directory MemPalace resolves, e.g.
+`~/.mempalace/config.json`) or the environment, which wins:
+
+| config key | environment | meaning |
+|---|---|---|
+| `ccc_ef_timeout` | `CCC_MEMPALACE_EF_TIMEOUT` | seconds per embedding request |
+| `ccc_ef_batch` | `CCC_MEMPALACE_EF_BATCH` | inputs per embedding request |
+| `ccc_ef_max_chars` | `CCC_MEMPALACE_EF_MAX_CHARS` | embed only the first N characters; the stored drawer text is never cut |
+
+When any of them is set, `mempalace-refresh.sh` runs `sweep`, `mine` and
+`repair-status` as `<interpreter from the mempalace shebang> -I mempalace_ef.py
+…`. A node without these keys runs the stock CLI exactly as before. A value
+that is not a positive integer, or an unreadable config, makes the wrapper exit
+2 and the refresh falls back to the stock CLI with a warning on stderr. Search
+needs no tuning: a query is one short input. Re-indexing an existing palace is
+a separate, one-off step (MemPalace's `repair rebuild-index` uses the same
+client and cannot resume).
+
 ### Managed gotgan refresh (#2331 P3-2)
 
 `gotgan` (곳간) is nunchi's own verbatim store (`hooks/nunchi/gotgan.py`,

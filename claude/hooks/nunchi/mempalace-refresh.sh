@@ -246,6 +246,25 @@ if [ -z "$mp" ] || [ ! -f "$mp" ] || [ ! -x "$mp" ]; then
   write_status degraded 0 "$started" "$(date +%s)"
   exit 0
 fi
+# A palace embedded by a local openai-compat server (llama.cpp) cannot be swept by
+# the stock CLI: MemPalace fixes that client at 64 inputs per request and 120 s,
+# which a CPU or small-GPU server cannot meet, and a long drawer overruns the
+# server context. A node that opts in with ccc_ef_* keys in its MemPalace config
+# runs sweep/mine/repair through mempalace_ef.py, which tunes only this process.
+mp_cmd=("$mp")
+ef_py="$script_dir/mempalace_ef.py"
+if [ -f "$ef_py" ]; then
+  mp_python="$(head -n 1 "$mp" 2>/dev/null | sed -n 's/^#![[:space:]]*\([^[:space:]]*\)[[:space:]]*$/\1/p')"
+  if [ -n "$mp_python" ] && [ -f "$mp_python" ] && [ -x "$mp_python" ]; then
+    ef_rc=0
+    "$mp_python" -I "$ef_py" --check-enabled </dev/null || ef_rc=$?
+    if [ "$ef_rc" = 0 ]; then
+      mp_cmd=("$mp_python" -I "$ef_py")
+    elif [ "$ef_rc" != 1 ]; then
+      echo "mempalace_ef: tuning settings unreadable (rc=$ef_rc); using the stock CLI" >&2
+    fi
+  fi
+fi
 timeout_cli="${CCC_NUNCHI_TIMEOUT_CLI:-$(command -v timeout || true)}"
 if [ -z "$timeout_cli" ] || [ ! -f "$timeout_cli" ] || [ ! -x "$timeout_cli" ]; then
   echo "timeout command missing" >&2
@@ -340,9 +359,9 @@ write_status running -1 "$started" 0
 cd "$HOME"
 set +e
 if [ "$provider" = codex ]; then
-  "$timeout_cli" -k 30s "$timeout_sec" "$mp" mine "$target" --mode convos --wing codex
+  "$timeout_cli" -k 30s "$timeout_sec" "${mp_cmd[@]}" mine "$target" --mode convos --wing codex
 elif [ "$provider" = piri ]; then
-  "$timeout_cli" -k 30s "$timeout_sec" "$mp" mine "$target" --mode convos --wing piri
+  "$timeout_cli" -k 30s "$timeout_sec" "${mp_cmd[@]}" mine "$target" --mode convos --wing piri
 else
   # claude and danso both take the generic sweep. Danso journals are byte-for-byte
   # the Pi v3 shape piri uses (bridge/memory/danso_snapshot.py delegates message
@@ -350,7 +369,7 @@ else
   # a verified mempalace wing, and mining them as `piri` would misattribute every
   # fact. Accepting the provider here is what keeps the hourly cron from failing
   # `usage` on a Danso node (#1698); a real danso wing is separate work.
-  "$timeout_cli" -k 30s "$timeout_sec" "$mp" sweep "$target"
+  "$timeout_cli" -k 30s "$timeout_sec" "${mp_cmd[@]}" sweep "$target"
 fi
 rc=$?
 set -e
@@ -371,7 +390,7 @@ index_status_json() {
   fi
   if ! report="$(
     set +e
-    "$timeout_cli" -k 5s "$repair_timeout" "$mp" repair-status </dev/null 2>&1 | head -c 1048576
+    "$timeout_cli" -k 5s "$repair_timeout" "${mp_cmd[@]}" repair-status </dev/null 2>&1 | head -c 1048576
     exit "${PIPESTATUS[0]}"
   )"; then
     printf '%s' "$unknown"
