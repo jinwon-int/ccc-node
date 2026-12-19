@@ -839,6 +839,32 @@ def test_no_result_needs_three_hours_and_no_fleet_comment_since_due(tmp_path):
     assert board.classify(legacy, past_grace.date(), past_grace) == "date"  # snapshot from before the field
 
 
+def test_early_result_just_before_a_timed_due_is_refresh_not_noresult(tmp_path):
+    # A scheduled job at 09:10 posts its result at 09:14 for a 10:00 due: that is the
+    # result, so the item needs its marker moved (표식 갱신 필요), not 「결과 없음」.
+    timed = ("2026-12-14T00:00:00Z", "seoseo-ai", m(waiting="date", node="beta", due="2026-12-15T10:00",
+                                                    next_text="read the 09:10 summary"))
+    bare = ("2026-12-14T00:00:00Z", "seoseo-ai", m(waiting="date", node="beta", due="2026-12-16",
+                                                   next_text="morning check"))
+    items = _noresult_items(tmp_path, [
+        (1, [timed, ("2026-12-15T00:14:00Z", "jinon86", "## result (scheduled)")]),   # 09:14 KST, 46 min early
+        (2, [timed, ("2026-12-14T23:00:00Z", "jinon86", "## result")]),                # 08:00 KST, window edge
+        (3, [timed, ("2026-12-14T22:59:00Z", "jinon86", "note")]),                     # 07:59 KST, too early
+        (4, [timed, ("2026-12-15T00:14:00Z", "stranger", "any news?")]),               # outside comment
+        (5, [bare, ("2026-12-15T14:00:00Z", "jinon86", "eve")]),                       # 23:00 KST eve, bare date
+    ])
+    from datetime import timedelta
+    timed_past = _kst_at("2026-12-15T10:00") + timedelta(hours=3, minutes=1)
+    bare_past = _kst_at("2026-12-16T00:00") + timedelta(hours=3, minutes=1)
+    got = {n: board.classify(items[n], timed_past.date(), timed_past) for n in (1, 2, 3, 4)}
+    got[5] = board.classify(items[5], bare_past.date(), bare_past)
+    assert got == {1: "refresh", 2: "refresh", 3: "noresult", 4: "noresult", 5: "noresult"}
+    assert [board.no_result_after_due(items[n], timed_past) for n in (1, 2, 3, 4)] == [False, False, True, True]
+    # before the due itself nothing changes: still a plain dated wait
+    before = _kst_at("2026-12-15T09:30")
+    assert board.classify(items[1], before.date(), before) == "date"
+
+
 def test_watch_noresult_alerts_once_per_due_and_retries(tmp_path):
     from datetime import timedelta
 

@@ -71,6 +71,11 @@ MARKED_BUCKETS = ("owner", "date", "node", "external", "refresh", "noresult", "o
 # #3136: a dated wait whose due passed this long ago with no fleet comment since is
 # 「결과 없음」 — the scheduled step most likely never ran or never reported.
 NORESULT_GRACE = timedelta(hours=3)
+# A scheduled job often posts its result shortly *before* a timed due (job 09:10,
+# due 10:00). A fleet comment newer than the marker inside this window before a
+# timed due counts as that result (→ 표식 갱신 필요, not 결과 없음). Earlier notes
+# and bare-date dues keep the #3136 rule: only a comment at or after due counts.
+EARLY_RESULT_WINDOW = timedelta(hours=2)
 NORESULT_EVENT = "WorkBoardNoResult"
 NORESULT_STATE = "work-board-noresult.json"
 NORESULT_LIST_MAX = 10
@@ -398,10 +403,20 @@ def _due_at(due: str) -> Optional[datetime]:
     return None
 
 
+def _early_result(status: dict, due_at: Optional[datetime], later: Optional[datetime],
+                  marked: Optional[datetime]) -> bool:
+    """A fleet comment newer than the marker within ``EARLY_RESULT_WINDOW`` before a
+    timed due (``YYYY-MM-DDTHH:MM``): the scheduled job reported a little early."""
+    if due_at is None or later is None or marked is None or "T" not in (status.get("due") or ""):
+        return False
+    return later > marked and due_at - EARLY_RESULT_WINDOW <= later < due_at
+
+
 def result_after_due(item: dict, now: datetime) -> bool:
-    """A dated wait whose time has come and whose issue got a fleet comment at or
-    after ``due`` that is newer than the marker: the scheduled step most likely
-    reported its result, but nobody moved the marker on."""
+    """A dated wait whose time has come and whose issue got a fleet comment newer
+    than the marker, at or after ``due`` — or just before a timed due
+    (``EARLY_RESULT_WINDOW``): the scheduled step most likely reported its result,
+    but nobody moved the marker on."""
     status = item.get("status") or {}
     if status.get("waiting") != "date":
         return False
@@ -410,6 +425,8 @@ def result_after_due(item: dict, now: datetime) -> bool:
     marked = _kst(item.get("status_at") or "")
     if due_at is None or later is None or due_at > now:
         return False
+    if _early_result(status, due_at, later, marked):
+        return True
     return later >= due_at and (marked is None or later > marked)
 
 
@@ -425,6 +442,8 @@ def no_result_after_due(item: dict, now: datetime) -> bool:
     if due_at is None or now - due_at <= NORESULT_GRACE:
         return False
     later = _kst(item.get("last_fleet_comment_at") or "")
+    if _early_result(status, due_at, later, _kst(item.get("status_at") or "")):
+        return False
     return later is None or later < due_at
 
 
@@ -547,9 +566,11 @@ def _render_summary(out: list, issues: list, prs: list, by_bucket: dict, stale: 
 
 
 BUCKET_NOTE = {
-    "refresh": "날짜 대기 표식의 기한이 지났고, 기한 뒤에 표식보다 새 코멘트가 달렸다. 예약된 확인의 결과가 올라왔을 "
+    "refresh": "날짜 대기 표식의 기한이 지났고, 기한 뒤(시각이 있는 기한은 2시간 전부터)에 표식보다 새 코멘트가 달렸다. "
+               "예약된 확인의 결과가 올라왔을 "
                "가능성이 크다 — 결과를 보고 닫거나 새 표식을 남긴다.",
-    "noresult": "날짜 대기 표식의 기한이 3시간 넘게 지났는데 기한 뒤 플릿 코멘트가 하나도 없다. 예약된 확인이 "
+    "noresult": "날짜 대기 표식의 기한이 3시간 넘게 지났는데 기한 뒤(시각이 있는 기한은 2시간 전부터) 플릿 코멘트가 "
+                "하나도 없다. 예약된 확인이 "
                 "돌지 않았거나 결과를 올리지 않았을 가능성이 크다 — 담당 노드가 예약 상태를 확인하고 결과를 올리거나 "
                 "표식을 고친다. 허브에 30분 감시(`watch-noresult`)가 설치돼 있으면 새로 생긴 건을 오너 알림 채널로 한 번씩 "
                 "알린다(#3136).",
@@ -848,7 +869,7 @@ BRIEF_SECTIONS = (
     ("due", "기한이 온 날짜 대기", "기한이 오늘이거나 지났다. 예약된 확인의 결과를 보고 닫거나 새 표식을 남겨라."),
     ("noresult", "결과 없음", "기한이 3시간 넘게 지났는데 기한 뒤 코멘트가 없다. 예약이 돌았는지(타이머 · agent-cron · "
                              "로그) 확인하고 결과를 올리거나, 미뤄졌으면 새 기한으로 표식을 고쳐라."),
-    ("refresh", "표식 갱신 필요", "기한 뒤에 결과 코멘트가 달렸는데 표식이 그대로다. 결과를 보고 닫거나 표식을 고쳐라."),
+    ("refresh", "표식 갱신 필요", "기한 뒤(시각이 있는 기한은 2시간 전부터) 결과 코멘트가 달렸는데 표식이 그대로다. 결과를 보고 닫거나 표식을 고쳐라."),
     ("overdue", "기한 지남", "기한이 하루 넘게 지났고 새 표식이 없다."),
     ("owner", "오너 차례로 남긴 것", "아직 오너 답이 필요한지 확인해라. 이미 풀렸으면 표식을 고쳐라. 답이 필요하면 "
                                  "「답변 필요」 카드 하나로 묶어 올려라."),
