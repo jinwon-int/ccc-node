@@ -4328,10 +4328,11 @@ class Doctor:
                             break
         return names
 
-    _CHAIN_KEYS = ("CCC_BRIDGE_EXECUTION_PROFILE", "CCC_BRIDGE_CLAUDE_UNRESTRICTED", "CCC_BRIDGE_MEMORY_MODE")
+    _CHAIN_KEYS = ("CCC_BRIDGE_EXECUTION_PROFILE", "CCC_BRIDGE_CLAUDE_UNRESTRICTED", "CCC_BRIDGE_MEMORY_MODE",
+                   "CCC_AGENT_PROVIDER")
 
     def _resolve_bridge_settings(self, env: dict[str, str], home: str | None) -> dict[str, str]:
-        """The three chain keys as that bridge resolves them (``Config.load`` order).
+        """The chain keys (and the agent provider) as that bridge resolves them (``Config.load`` order).
 
         Process environment first (a Termux run script's ``env -i`` line), then the
         env file it names (``CCC_BOT_ENV_FILE``), then ``<home>/.telegram_bot/.env``,
@@ -4358,6 +4359,11 @@ class Doctor:
         values on an ``env -i`` line that wins over ``.env``). A deliberate setup
         is acknowledged with ``state/doctor/bridge-settings-chain.ack`` whose first
         non-comment line says why and since when.
+
+        ``setting_sources`` is a Claude session option: a bridge whose
+        ``CCC_AGENT_PROVIDER`` is not ``claude`` (danso, codex, ...) never opens a
+        Claude session, so settings.json hooks were never in its path and the row
+        is "not applicable" — until that bridge is switched to ``claude``.
         """
         item = "bridge settings chain"
         procs, unknown = self.hande_bridge_processes()
@@ -4367,6 +4373,7 @@ class Doctor:
                          "run the doctor as root or as the account that runs ccc-hande-bridge")
             return
         dropped: dict[str, list[str]] = {}
+        other: dict[str, str] = {}  # PID -> non-Claude provider: no Claude session, no settings chain
         for pid, _home in procs:
             try:
                 env = self._environ_map(self._proc_environ(pid))
@@ -4374,11 +4381,23 @@ class Doctor:
                 self.add("경고", item, f"unknown (environment unreadable for PID: {pid})",
                          "run the doctor as root or as the account that runs ccc-hande-bridge")
                 return
-            reasons = self.settings_chain_dropped(self._resolve_bridge_settings(env, _home))
+            resolved = self._resolve_bridge_settings(env, _home)
+            provider = (resolved.get("CCC_AGENT_PROVIDER") or "claude").strip().lower()
+            if provider != "claude":
+                other[pid] = provider
+                continue
+            reasons = self.settings_chain_dropped(resolved)
             if reasons:
                 dropped[pid] = reasons
         if not dropped:
-            self.add("정상", item, f"settings chain loaded (PID: {' '.join(p for p, _ in procs)})", "none")
+            parts = []
+            loaded = [p for p, _ in procs if p not in other]
+            if loaded:
+                parts.append(f"settings chain loaded (PID: {' '.join(loaded)})")
+            if other:
+                parts.append("not applicable (" + "; ".join(f"PID {pid}: provider={prov}" for pid, prov in other.items())
+                             + " — settings.json hooks load only in Claude sessions; checked again if switched to claude)")
+            self.add("정상", item, "; ".join(parts), "none")
             return
         ack = self.claude_dir / "state" / "doctor" / "bridge-settings-chain.ack"
         reason = "; ".join(f"PID {pid}: {', '.join(r)}" for pid, r in dropped.items())

@@ -103,6 +103,45 @@ class SettingsChainTest(Base):
         self.assertEqual(row.klass, "정상")
         self.assertIn("acknowledged", row.status)
 
+    def test_non_claude_provider_is_not_applicable(self) -> None:
+        # A danso main session never opens a Claude session, so audience-scoped memory
+        # dropping setting_sources is not a lost hook (a fleet DRIFT false positive).
+        self._bridge(environ(CCC_BRIDGE_EXECUTION_PROFILE="owner-operator", CCC_BRIDGE_MEMORY_MODE="audience-scoped",
+                             CCC_AGENT_PROVIDER="danso"))
+        self.doctor.check_bridge_settings_chain()
+        [row] = self.rows("bridge settings chain")
+        self.assertEqual(row.klass, "정상")
+        self.assertIn("not applicable", row.status)
+        self.assertIn("provider=danso", row.status)
+        self.assertNotIn("redact.sh", row.status)
+
+    def test_provider_from_env_file_and_explicit_claude(self) -> None:
+        (self.repo / "bridge" / ".env").write_text("CCC_AGENT_PROVIDER=codex\n")
+        self._bridge(environ(CCC_BRIDGE_EXECUTION_PROFILE="owner-operator", CCC_BRIDGE_CLAUDE_UNRESTRICTED="true"))
+        self.doctor.check_bridge_settings_chain()
+        [row] = self.rows("bridge settings chain")
+        self.assertEqual((row.klass, "provider=codex" in row.status), ("정상", True))
+        # The process environment wins: switched back to claude, the dropped chain warns again.
+        self.doctor.rows.clear()
+        self._bridge(environ(CCC_BRIDGE_EXECUTION_PROFILE="owner-operator", CCC_BRIDGE_CLAUDE_UNRESTRICTED="true",
+                             CCC_AGENT_PROVIDER="Claude"))
+        self.doctor.check_bridge_settings_chain()
+        [row] = self.rows("bridge settings chain")
+        self.assertEqual(row.klass, "경고")
+        self.assertIn("CCC_BRIDGE_CLAUDE_UNRESTRICTED=true", row.status)
+
+    def test_mixed_bridges_report_both(self) -> None:
+        envs = {"1": environ(CCC_BRIDGE_EXECUTION_PROFILE="owner-operator", CCC_AGENT_PROVIDER="danso",
+                             CCC_BRIDGE_MEMORY_MODE="audience-scoped"),
+                "2": environ(CCC_BRIDGE_EXECUTION_PROFILE="owner-operator")}
+        self.doctor.hande_bridge_processes = lambda: ([("1", str(self.tmp)), ("2", str(self.tmp))], [])  # type: ignore[method-assign]
+        self.doctor._proc_environ = lambda pid: envs[pid]  # type: ignore[method-assign]
+        self.doctor.check_bridge_settings_chain()
+        [row] = self.rows("bridge settings chain")
+        self.assertEqual(row.klass, "정상")
+        self.assertIn("settings chain loaded (PID: 2)", row.status)
+        self.assertIn("PID 1: provider=danso", row.status)
+
     def test_loaded_chain_and_no_bridge(self) -> None:
         self._bridge(environ(CCC_BRIDGE_EXECUTION_PROFILE="owner-operator", CCC_BRIDGE_CLAUDE_UNRESTRICTED="false"))
         self.doctor.check_bridge_settings_chain()
