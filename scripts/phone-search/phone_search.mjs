@@ -16,6 +16,7 @@
 //   phone_search.mjs query   [--config F] [--engine ENGINE] [--device NAME] [-n N] <query...>
 //                            ENGINE: naver|google|coupang|naver_shopping|aliexpress
 //   phone_search.mjs status  [--config F]
+//   phone_search.mjs usage   [--config F] [--days N]   (count-only daily usage, #3234; also GET /usage?days=N)
 //
 // The device list lives OUTSIDE the repository (default
 // ~/.config/phone-search/devices.json, see devices.example.json). Every device
@@ -54,6 +55,7 @@ export const DEFAULTS = Object.freeze({
   max_results: 10,
   lease_ttl: "3m",
   home_ssids: [],
+  usage_keep_days: 90,
 });
 
 export const ENGINES = Object.freeze(["naver", "google", "coupang", "naver_shopping", "aliexpress"]);
@@ -822,13 +824,150 @@ export function isGoogleRedirect(u) {
   try { const x = new URL(u); return /(^|\.)google\.[a-z.]+$/.test(x.hostname) && (x.pathname === "/goto" || x.pathname === "/url"); } catch { return false; }
 }
 
+// ---------------------------------------------------------------- usage counter
+// Count-only daily usage (#3234). What was asked never reaches these files: no
+// query text, no results, no caller. Engine names outside ENGINES are written
+// as "other" and device names come only from the config, so no request string
+// is ever stored. One JSON file per KST day under usage_dir.
+
+export const USAGE_SCHEMA = "phone-search.usage.v1";
+export const USAGE_OUTCOMES = Object.freeze(["ok", "empty", "cached", "blocked", "login", "no_device", "bad_request", "error"]);
+const USAGE_FILE = /^(\d{4}-\d{2}-\d{2})\.json$/;
+
+/** "YYYY-MM-DD" of a timestamp in Asia/Seoul (UTC+9, no DST). */
+export function kstDate(ms) {
+  return new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+/** Directory of the daily files, or null when the counter is off (usage_dir: false). */
+export function usageDir(cfg) {
+  if (cfg.usage_dir === false) return null;
+  if (typeof cfg.usage_dir === "string" && cfg.usage_dir) return cfg.usage_dir;
+  return path.join(os.homedir(), ".local", "state", "phone-search", "usage");
+}
+
+export function emptyUsage(date) {
+  return { schema: USAGE_SCHEMA, date, tz: "Asia/Seoul", total: 0, by_outcome: {}, by_engine: {}, by_device: {}, live_ms: {} };
+}
+
+/** How one search ended, for the counter. */
+export function usageOutcome(value, error) {
+  if (error) {
+    if (USAGE_OUTCOMES.includes(error.usage)) return error.usage;
+    return error.http === 400 ? "bad_request" : "error";
+  }
+  if (value?.cached) return "cached";
+  return Array.isArray(value?.results) && value.results.length > 0 ? "ok" : "empty";
+}
+
+/** Add one search to a day's counts (pure; mutates and returns `day`). */
+export function addUsage(day, { engine, device, outcome, took_ms }) {
+  const inc = (obj, k) => { obj[k] = (obj[k] ?? 0) + 1; };
+  const o = USAGE_OUTCOMES.includes(outcome) ? outcome : "error";
+  const e = ENGINES.includes(engine) ? engine : "other";
+  day.total += 1;
+  inc(day.by_outcome, o);
+  inc((day.by_engine[e] ??= {}), o);
+  if (typeof device === "string" && device) inc((day.by_device[device] ??= {}), o);
+  if ((o === "ok" || o === "empty") && Number.isFinite(took_ms) && took_ms >= 0) {
+    const m = (day.live_ms[e] ??= { count: 0, sum: 0, max: 0 });
+    const t = Math.round(took_ms);
+    m.count += 1; m.sum += t; m.max = Math.max(m.max, t);
+  }
+  return day;
+}
+
+function readUsageDay(dir, date) {
+  try {
+    const d = JSON.parse(fs.readFileSync(path.join(dir, `${date}.json`), "utf8"));
+    if (d?.schema === USAGE_SCHEMA && d.date === date && Number.isInteger(d.total)) return d;
+  } catch {}
+  return emptyUsage(date);
+}
+
+/** Delete daily files older than keepDays before `today` (only names this counter writes). */
+export function pruneUsage(dir, today, keepDays) {
+  if (!(Number.isInteger(keepDays) && keepDays > 0)) return [];
+  const cutoff = kstDate(Date.parse(`${today}T00:00:00+09:00`) - keepDays * 86400 * 1000);
+  const removed = [];
+  for (const name of fs.readdirSync(dir)) {
+    const m = USAGE_FILE.exec(name);
+    if (m && m[1] < cutoff) { fs.rmSync(path.join(dir, name), { force: true }); removed.push(name); }
+  }
+  return removed;
+}
+
+/**
+ * Writes each search into today's file. Read-modify-write per search (the
+ * service and a CLI `query` may share the directory); a failure never fails the
+ * search — it is reported once on stderr.
+ */
+export class UsageCounter {
+  constructor(cfg, { now = Date.now } = {}) {
+    this.dir = usageDir(cfg);
+    this.keep = cfg.usage_keep_days;
+    this.now = now;
+    this.prunedFor = null;
+    this.warned = false;
+  }
+
+  record(entry) {
+    if (!this.dir) return;
+    try {
+      const at = this.now();
+      const date = kstDate(at);
+      fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+      const day = addUsage(readUsageDay(this.dir, date), entry);
+      day.updated_at = new Date(at).toISOString();
+      const file = path.join(this.dir, `${date}.json`);
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(day) + "\n", { mode: 0o600 });
+      fs.renameSync(tmp, file);
+      if (this.prunedFor !== date) { this.prunedFor = date; pruneUsage(this.dir, date, this.keep); }
+    } catch (e) {
+      if (!this.warned) {
+        this.warned = true;
+        process.stderr.write(`phone-search: usage counter write failed (searches continue; further failures not reported): ${e.message || e}\n`);
+      }
+    }
+  }
+}
+
+/** Totals over the last `days` KST days ending today (missing days count as zero). */
+export function summarizeUsage(dir, { days = 7, now = Date.now() } = {}) {
+  days = Math.max(1, Math.min(366, Math.trunc(Number(days)) || 7));
+  const today = kstDate(now);
+  const dates = [];
+  for (let i = days - 1; i >= 0; i--) dates.push(kstDate(Date.parse(`${today}T00:00:00+09:00`) - i * 86400 * 1000));
+  const out = { schema: "phone-search.usage-summary.v1", from: dates[0], to: today, tz: "Asia/Seoul", total: 0,
+    by_outcome: {}, by_engine: {}, by_device: {}, live_ms: {}, days: [] };
+  const add = (into, from) => { for (const [k, v] of Object.entries(from ?? {})) if (Number.isFinite(v)) into[k] = (into[k] ?? 0) + v; };
+  for (const date of dates) {
+    const d = dir ? readUsageDay(dir, date) : emptyUsage(date);
+    out.total += d.total;
+    out.days.push({ date, total: d.total });
+    add(out.by_outcome, d.by_outcome);
+    for (const [e, v] of Object.entries(d.by_engine ?? {})) add((out.by_engine[e] ??= {}), v);
+    for (const [n, v] of Object.entries(d.by_device ?? {})) add((out.by_device[n] ??= {}), v);
+    for (const [e, v] of Object.entries(d.live_ms ?? {})) {
+      const m = (out.live_ms[e] ??= { count: 0, sum: 0, max: 0 });
+      if (Number.isFinite(v?.count)) m.count += v.count;
+      if (Number.isFinite(v?.sum)) m.sum += v.sum;
+      if (Number.isFinite(v?.max)) m.max = Math.max(m.max, v.max);
+    }
+  }
+  for (const m of Object.values(out.live_ms)) m.avg = m.count ? Math.round(m.sum / m.count) : 0;
+  return out;
+}
+
 // ---------------------------------------------------------------- service
 
 export class PhoneSearch {
-  constructor(cfg) {
+  constructor(cfg, { usage } = {}) {
     this.cfg = cfg;
     this.state = Object.fromEntries(cfg.devices.map((d) => [d.name, {}]));
     this.cache = new Map();
+    this.usage = usage ?? new UsageCounter(cfg);
   }
 
   async status() {
@@ -843,7 +982,22 @@ export class PhoneSearch {
     }));
   }
 
-  async search(query, { engine = "naver", n = this.cfg.max_results, device, resolve = true } = {}) {
+  /** One search, counted (#3234): every return and every throw lands in today's usage file. */
+  async search(query, opts = {}) {
+    let value;
+    try {
+      value = await this.searchOnce(query, opts);
+    } catch (e) {
+      this.usage.record({ engine: opts.engine ?? "naver", device: e?.device, outcome: usageOutcome(undefined, e ?? {}) });
+      throw e;
+    }
+    const outcome = usageOutcome(value);
+    this.usage.record(outcome === "cached" ? { engine: value.engine, outcome }
+      : { engine: value.engine, device: value.device, outcome, took_ms: value.took_ms });
+    return value;
+  }
+
+  async searchOnce(query, { engine = "naver", n = this.cfg.max_results, device, resolve = true } = {}) {
     if (!ENGINES.includes(engine)) throw Object.assign(new Error(`engine must be one of ${ENGINES.join(", ")}`), { http: 400 });
     query = String(query ?? "").trim();
     if (!query || query.length > 200) throw Object.assign(new Error("query must be 1..200 chars"), { http: 400 });
@@ -876,7 +1030,7 @@ export class PhoneSearch {
     const dev = pickDevice(candidates, this.state, this.cfg.pick);
     if (!dev) {
       const why = Object.fromEntries(candidates.map((c) => [c.dev.name, c.verdict.reason]));
-      throw Object.assign(new Error(`no device available: ${JSON.stringify(why)}`), { http: 503 });
+      throw Object.assign(new Error(`no device available: ${JSON.stringify(why)}`), { http: 503, usage: "no_device" });
     }
     const probe = candidates.find((c) => c.dev === dev).probe;
     const st = this.state[dev.name];
@@ -889,11 +1043,11 @@ export class PhoneSearch {
       const page = await withPhoneChrome({ ...this.cfg, mark }, dev, probe, (ws) => searchOverCdp(ws, engine, query, { ...this.cfg, want: n, mark, resolve }));
       if (page.captcha) {
         st.cooldownUntil = Date.now() + this.cfg.cooldown_sec * 1000;
-        throw Object.assign(new Error(`${engine} showed a CAPTCHA/block page on ${dev.name}; device resting ${this.cfg.cooldown_sec}s`), { http: 503 });
+        throw Object.assign(new Error(`${engine} showed a CAPTCHA/block page on ${dev.name}; device resting ${this.cfg.cooldown_sec}s`), { http: 503, usage: "blocked" });
       }
       if (page.login) {
         // Not a block (the device need not rest): this entry page now wants a login, which we never do.
-        throw Object.assign(new Error(`${engine} sent the isolated browser to a login page on ${dev.name}; the engine's entry page needs updating`), { http: 502 });
+        throw Object.assign(new Error(`${engine} sent the isolated browser to a login page on ${dev.name}; the engine's entry page needs updating`), { http: 502, usage: "login" });
       }
       let raw = page.results ?? [];
       if (engine === "google") {
@@ -904,6 +1058,10 @@ export class PhoneSearch {
       const value = { engine, query, device: dev.name, took_ms: Date.now() - t0, phase_ms: phases, cached: false, ...(notes.length ? { note: notes.join("; ") } : {}), results: normalizeResults(raw.filter(Boolean), n) };
       if (shouldCache(value)) this.cache.set(key, { at: Date.now(), value });
       return value;
+    } catch (e) {
+      // The counter files a failure under the device that ran it (a config name, never request text).
+      if (e && typeof e === "object" && e.device === undefined) e.device = dev.name;
+      throw e;
     } finally {
       st.busy = false;
       st.lastUsed = Date.now();
@@ -920,6 +1078,7 @@ function parseArgs(argv) {
     else if (a === "--engine") o.engine = argv[++i];
     else if (a === "--device") o.device = argv[++i];
     else if (a === "-n") o.n = Number(argv[++i]);
+    else if (a === "--days") o.days = Number(argv[++i]);
     else o._.push(a);
   }
   return o;
@@ -934,6 +1093,7 @@ function serve(ps, listen) {
       if (req.method !== "GET") return send(405, { error: "GET only" });
       if (u.pathname === "/search") return send(200, await ps.search(u.searchParams.get("q"), { engine: u.searchParams.get("engine") || "naver", n: u.searchParams.get("n"), device: u.searchParams.get("device") || undefined, resolve: u.searchParams.get("resolve") !== "0" }));
       if (u.pathname === "/devices") return send(200, await ps.status());
+      if (u.pathname === "/usage") return send(200, summarizeUsage(usageDir(ps.cfg), { days: u.searchParams.get("days") ?? 7 }));
       if (u.pathname === "/health") return send(200, { ok: true });
       return send(404, { error: "not found" });
     } catch (e) {
@@ -946,12 +1106,13 @@ function serve(ps, listen) {
 async function main() {
   const o = parseArgs(process.argv.slice(2));
   const cmd = o._.shift();
-  if (!cmd || !["serve", "query", "status"].includes(cmd)) {
-    process.stderr.write(`usage: phone_search.mjs serve|query|status [--config F] [--listen H:P] [--engine ${ENGINES.join("|")}] [--device NAME] [-n N] [query...]\n`);
+  if (!cmd || !["serve", "query", "status", "usage"].includes(cmd)) {
+    process.stderr.write(`usage: phone_search.mjs serve|query|status|usage [--config F] [--listen H:P] [--engine ${ENGINES.join("|")}] [--device NAME] [-n N] [--days N] [query...]\n`);
     process.exit(2);
   }
   const ps = new PhoneSearch(loadConfig(o.config));
   if (cmd === "serve") return serve(ps, o.listen);
+  if (cmd === "usage") { process.stdout.write(JSON.stringify(summarizeUsage(usageDir(ps.cfg), { days: o.days ?? 7 }), null, 2) + "\n"); return; }
   if (cmd === "status") { process.stdout.write(JSON.stringify(await ps.status(), null, 2) + "\n"); return; }
   const r = await ps.search(o._.join(" "), { engine: o.engine, n: o.n, device: o.device });
   process.stdout.write(JSON.stringify(r, null, 2) + "\n");

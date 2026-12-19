@@ -12,6 +12,7 @@ phone_search.mjs serve  [--config F] [--listen 127.0.0.1:8791]   # HTTP API
 phone_search.mjs query  [--config F] [--engine ENGINE] [--device NAME] [-n N] <words...>
                         # ENGINE: naver | google | coupang | naver_shopping | aliexpress
 phone_search.mjs status [--config F]                              # per-device verdicts
+phone_search.mjs usage  [--config F] [--days N]                   # count-only usage, last N KST days (default 7)
 phone_search_mcp.mjs                                              # MCP stdio tool -> serve
 ```
 
@@ -21,6 +22,7 @@ HTTP (`serve`, binds `127.0.0.1` unless told otherwise; there is no auth, keep i
 |---|---|
 | `GET /search?q=<words>&engine=<ENGINE>&n=10[&device=NAME][&resolve=0]` | `{engine, query, device, took_ms, phase_ms, cached, note?, results:[{title, url, snippet[, display, url_resolved][, product fields]}]}` |
 | `GET /devices` | `[{name, ok, reason?}]` — why each device can or cannot take a query now |
+| `GET /usage[?days=7]` | count-only totals for the last N KST days (1..366) — see [Usage counter](#usage-counter-3234) |
 | `GET /health` | `{ok:true}` |
 
 Errors: `400` bad input, `503` no device available (body lists each device's reason) or the
@@ -133,7 +135,31 @@ Live checks, every query: adb reachable, **USB debugging on** (Chrome opens its 
 then), no secure lock screen, not busy, not cooling down.
 
 Top-level defaults: `pick` `"lru"` (or `"order"`), `min_interval_sec` 10, `cache_ttl_sec` 3600, `cooldown_sec` 1800,
-`nav_timeout_ms` 15000, `deadline_ms` 60000, `max_results` 10, `lease_ttl` `"3m"`.
+`nav_timeout_ms` 15000, `deadline_ms` 60000, `max_results` 10, `lease_ttl` `"3m"`, `usage_dir`
+(default `~/.local/state/phone-search/usage`, `false` = off), `usage_keep_days` 90.
+
+## Usage counter (#3234)
+
+Every search — through `serve` or a CLI `query` — adds one count to a file per KST day,
+`<usage_dir>/YYYY-MM-DD.json` (mode 0600, written atomically):
+
+```
+{"schema":"phone-search.usage.v1","date":"2026-12-19","tz":"Asia/Seoul","total":4,
+ "by_outcome":{"ok":2,"cached":1,"blocked":1},
+ "by_engine":{"naver":{"ok":2,"cached":1},"coupang":{"blocked":1}},
+ "by_device":{"<config name>":{"ok":2,"blocked":1}},
+ "live_ms":{"naver":{"count":2,"sum":9100,"max":5200}},"updated_at":"…"}
+```
+
+- Outcomes: `ok` (results), `empty` (a page with none), `cached`, `blocked` (CAPTCHA/block page),
+  `login`, `no_device`, `bad_request`, `error`. `live_ms` covers only real page loads (`ok`/`empty`).
+- **Nothing that was asked is stored**: no query text, no results, no caller. An engine outside the
+  list is counted as `other`, and a device appears only under its config name (cached answers and
+  failures before a device was picked have none), so no request string reaches the file.
+- Files older than `usage_keep_days` are deleted (only `YYYY-MM-DD.json` names). A write failure
+  never fails the search; it is reported once on stderr.
+- Read it with `phone_search.mjs usage --days 30` on the service host, or `GET /usage?days=30`
+  (from another node: `ssh -W 127.0.0.1:8791 <service host>`, the same path the MCP tool uses).
 
 ## Limits and care
 
