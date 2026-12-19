@@ -4,10 +4,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
 import {
-  COUPANG_BLOCK_TEXT, DEFAULTS, ENGINES, ENGINE_NOTES, EXTRACTORS, SHOPPING_ENGINES, buildSearchUrl, cacheKey, eligibility,
-  groupDigits, inWindow, isGoogleRedirect, kstMinutes, loadConfig, mobileUserAgent, normalizeResults,
-  parseProbe, parseWindow, pickDevice, shopFields, shopSnippet, shouldCache, shq, sshArgv, tunnelArgv,
+  COUPANG_BLOCK_TEXT, DEFAULTS, ENGINES, ENGINE_NOTES, EXTRACTORS, PhoneSearch, SHOPPING_ENGINES, USAGE_SCHEMA, UsageCounter,
+  addUsage, buildSearchUrl, cacheKey, eligibility, emptyUsage,
+  groupDigits, inWindow, isGoogleRedirect, kstDate, kstMinutes, loadConfig, mobileUserAgent, normalizeResults,
+  parseProbe, parseWindow, pickDevice, pruneUsage, shopFields, shopSnippet, shouldCache, shq, sshArgv, summarizeUsage,
+  tunnelArgv, usageDir, usageOutcome,
 } from "./phone_search.mjs";
 
 // 2026-12-17 12:00 KST == 03:00 UTC
@@ -253,5 +256,162 @@ test("loadConfig: pick defaults to lru and rejects unknown modes", () => {
   assert.equal(loadConfig(f).pick, "order");
   fs.writeFileSync(f, JSON.stringify({ pick: "random", devices: [] }));
   assert.throws(() => loadConfig(f), /pick must be one of/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------- usage counter (#3234)
+
+const usageTmp = (tag) => fs.mkdtempSync(path.join(os.tmpdir(), `ps-usage-${tag}-`));
+const readDay = (dir, date) => JSON.parse(fs.readFileSync(path.join(dir, `${date}.json`), "utf8"));
+
+test("kstDate: the KST day turns at 15:00 UTC", () => {
+  assert.equal(kstDate(Date.UTC(2026, 11, 18, 14, 59, 59)), "2026-12-18");
+  assert.equal(kstDate(Date.UTC(2026, 11, 18, 15, 0, 0)), "2026-12-19");
+  assert.equal(kstDate(NOON_KST), "2026-12-17");
+});
+
+test("usageDir: default under the home state dir, configurable, false turns it off", () => {
+  assert.equal(usageDir({}), path.join(os.homedir(), ".local", "state", "phone-search", "usage"));
+  assert.equal(usageDir({ usage_dir: "/x/y" }), "/x/y");
+  assert.equal(usageDir({ usage_dir: false }), null);
+  assert.equal(DEFAULTS.usage_keep_days, 90);
+});
+
+test("usageOutcome classifies every way a search ends", () => {
+  assert.equal(usageOutcome({ results: [{}] }), "ok");
+  assert.equal(usageOutcome({ results: [] }), "empty");
+  assert.equal(usageOutcome({ results: [{}], cached: true }), "cached");
+  assert.equal(usageOutcome(undefined, { http: 400 }), "bad_request");
+  assert.equal(usageOutcome(undefined, { http: 503, usage: "no_device" }), "no_device");
+  assert.equal(usageOutcome(undefined, { http: 503, usage: "blocked" }), "blocked");
+  assert.equal(usageOutcome(undefined, { http: 502, usage: "login" }), "login");
+  assert.equal(usageOutcome(undefined, { usage: "made-up" }), "error");
+  assert.equal(usageOutcome(undefined, new Error("cdp closed")), "error");
+});
+
+test("addUsage: counts per outcome/engine/device; live time only for real page loads", () => {
+  const d = emptyUsage("2026-12-19");
+  addUsage(d, { engine: "naver", device: "p1", outcome: "ok", took_ms: 1000 });
+  addUsage(d, { engine: "naver", device: "p1", outcome: "empty", took_ms: 3000 });
+  addUsage(d, { engine: "naver", outcome: "cached" });
+  addUsage(d, { engine: "coupang", device: "p2", outcome: "blocked" });
+  addUsage(d, { engine: "bing<script>", outcome: "bad_request" });
+  addUsage(d, { engine: "google", outcome: "weird" });
+  assert.equal(d.total, 6);
+  assert.deepEqual(d.by_outcome, { ok: 1, empty: 1, cached: 1, blocked: 1, bad_request: 1, error: 1 });
+  assert.deepEqual(d.by_engine, { naver: { ok: 1, empty: 1, cached: 1 }, coupang: { blocked: 1 }, other: { bad_request: 1 }, google: { error: 1 } });
+  assert.deepEqual(d.by_device, { p1: { ok: 1, empty: 1 }, p2: { blocked: 1 } });
+  assert.deepEqual(d.live_ms, { naver: { count: 2, sum: 4000, max: 3000 } });
+});
+
+test("PhoneSearch.search counts successes and failures without storing request text", async () => {
+  const dir = usageTmp("search");
+  const at = Date.UTC(2026, 11, 19, 4, 0, 0);
+  const ps = new PhoneSearch({ ...DEFAULTS, devices: [] }, { usage: new UsageCounter({ ...DEFAULTS, usage_dir: dir }, { now: () => at }) });
+  ps.searchOnce = async (q, o) => ({ engine: o.engine ?? "naver", query: q, device: "p1", took_ms: 1234, cached: false, results: [{ title: "t", url: "https://e.x/secret-result" }] });
+  const v = await ps.search("secret 질의 내용", { engine: "naver" });
+  assert.equal(v.query, "secret 질의 내용", "the caller still gets the full answer");
+  ps.searchOnce = async (q, o) => ({ engine: o.engine, query: q, device: "p1", took_ms: 9, cached: true, results: [{ title: "t", url: "u" }] });
+  await ps.search("secret again", { engine: "google" });
+  ps.searchOnce = async () => { throw Object.assign(new Error("block on p2"), { http: 503, usage: "blocked", device: "p2" }); };
+  await assert.rejects(ps.search("secret blocked", { engine: "coupang" }), /block on p2/);
+  ps.searchOnce = async () => { throw Object.assign(new Error("engine must be one of …"), { http: 400 }); };
+  await assert.rejects(ps.search("secret bad", { engine: "bing-secret-engine", device: "secret-device" }), /engine must be/);
+
+  const raw = fs.readFileSync(path.join(dir, "2026-12-19.json"), "utf8");
+  for (const s of ["secret", "질의", "e.x", "bing", "4000"]) assert.ok(!raw.includes(s), `usage file must not contain ${s}`);
+  const d = JSON.parse(raw);
+  assert.equal(d.schema, USAGE_SCHEMA);
+  assert.equal(d.total, 4);
+  assert.deepEqual(d.by_outcome, { ok: 1, cached: 1, blocked: 1, bad_request: 1 });
+  assert.deepEqual(d.by_engine, { naver: { ok: 1 }, google: { cached: 1 }, coupang: { blocked: 1 }, other: { bad_request: 1 } });
+  assert.deepEqual(d.by_device, { p1: { ok: 1 }, p2: { blocked: 1 } }, "cached hits and request-named devices are not filed under a device");
+  assert.deepEqual(d.live_ms, { naver: { count: 1, sum: 1234, max: 1234 } });
+  assert.equal(fs.statSync(path.join(dir, "2026-12-19.json")).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(dir), ["2026-12-19.json"], "no temp file left behind");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("UsageCounter: a second writer (restart or CLI query) adds to the same day; days roll over", () => {
+  const dir = usageTmp("rw");
+  let at = Date.UTC(2026, 11, 19, 14, 0, 0); // 23:00 KST
+  const now = () => at;
+  new UsageCounter({ usage_dir: dir }, { now }).record({ engine: "naver", device: "p1", outcome: "ok", took_ms: 10 });
+  new UsageCounter({ usage_dir: dir }, { now }).record({ engine: "naver", device: "p1", outcome: "ok", took_ms: 30 });
+  assert.equal(readDay(dir, "2026-12-19").total, 2);
+  assert.deepEqual(readDay(dir, "2026-12-19").live_ms.naver, { count: 2, sum: 40, max: 30 });
+  at += 2 * 3600 * 1000; // 01:00 KST next day
+  new UsageCounter({ usage_dir: dir }, { now }).record({ engine: "google", outcome: "no_device" });
+  assert.equal(readDay(dir, "2026-12-20").total, 1);
+  assert.equal(readDay(dir, "2026-12-19").total, 2);
+  fs.writeFileSync(path.join(dir, "2026-12-20.json"), "{not json");
+  new UsageCounter({ usage_dir: dir }, { now }).record({ engine: "google", outcome: "ok", took_ms: 1 });
+  assert.equal(readDay(dir, "2026-12-20").total, 1, "an unreadable day starts over instead of failing");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("UsageCounter: off when usage_dir is false; a write failure never fails the search", async () => {
+  const off = new UsageCounter({ usage_dir: false });
+  off.record({ engine: "naver", outcome: "ok" }); // no throw, nothing written
+  const dir = usageTmp("fail");
+  const blocker = path.join(dir, "not-a-dir");
+  fs.writeFileSync(blocker, "x");
+  const errs = [];
+  const orig = process.stderr.write;
+  process.stderr.write = (s) => { errs.push(String(s)); return true; };
+  try {
+    const ps = new PhoneSearch({ ...DEFAULTS, devices: [] }, { usage: new UsageCounter({ usage_dir: path.join(blocker, "usage") }) });
+    ps.searchOnce = async () => ({ engine: "naver", device: "p1", took_ms: 1, cached: false, results: [{}] });
+    assert.equal((await ps.search("q")).engine, "naver");
+    assert.equal((await ps.search("q")).engine, "naver");
+  } finally {
+    process.stderr.write = orig;
+  }
+  assert.equal(errs.filter((s) => s.includes("usage counter write failed")).length, 1, "reported once");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("pruneUsage removes only this counter's day files older than the keep window", () => {
+  const dir = usageTmp("prune");
+  for (const n of ["2026-09-19.json", "2026-09-20.json", "2026-12-18.json", "notes.txt", "2026-01-01.json.bak"]) fs.writeFileSync(path.join(dir, n), "{}");
+  assert.deepEqual(pruneUsage(dir, "2026-12-19", 90), ["2026-09-19.json"]);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["2026-01-01.json.bak", "2026-09-20.json", "2026-12-18.json", "notes.txt"]);
+  assert.deepEqual(pruneUsage(dir, "2026-12-19", 0), [], "0 or invalid keeps everything");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("summarizeUsage totals the last N KST days, zero-filling missing ones", () => {
+  const dir = usageTmp("sum");
+  const c = (iso) => new UsageCounter({ usage_dir: dir }, { now: () => Date.parse(iso) });
+  c("2026-12-17T03:00:00Z").record({ engine: "naver", device: "p1", outcome: "ok", took_ms: 1000 });
+  c("2026-12-19T03:00:00Z").record({ engine: "naver", device: "p2", outcome: "ok", took_ms: 3000 });
+  c("2026-12-19T03:00:01Z").record({ engine: "coupang", device: "p2", outcome: "blocked" });
+  c("2026-12-10T03:00:00Z").record({ engine: "google", outcome: "ok", took_ms: 5 }); // outside the window
+  const s = summarizeUsage(dir, { days: 3, now: Date.parse("2026-12-19T10:00:00Z") });
+  assert.equal(s.from, "2026-12-17");
+  assert.equal(s.to, "2026-12-19");
+  assert.equal(s.total, 3);
+  assert.deepEqual(s.days, [{ date: "2026-12-17", total: 1 }, { date: "2026-12-18", total: 0 }, { date: "2026-12-19", total: 2 }]);
+  assert.deepEqual(s.by_outcome, { ok: 2, blocked: 1 });
+  assert.deepEqual(s.by_device, { p1: { ok: 1 }, p2: { ok: 1, blocked: 1 } });
+  assert.deepEqual(s.live_ms, { naver: { count: 2, sum: 4000, max: 3000, avg: 2000 } });
+  assert.equal(summarizeUsage(dir, { days: "junk", now: Date.parse("2026-12-19T10:00:00Z") }).days.length, 7);
+  assert.equal(summarizeUsage(dir, { days: 9999 }).days.length, 366);
+  assert.equal(summarizeUsage(null, { days: 2 }).total, 0, "counter off: an all-zero summary");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("CLI `usage --days N` prints the summary for the configured directory", () => {
+  const dir = usageTmp("cli");
+  const usage = path.join(dir, "usage");
+  new UsageCounter({ usage_dir: usage }).record({ engine: "naver", device: "p1", outcome: "ok", took_ms: 7 });
+  const cfg = path.join(dir, "devices.json");
+  fs.writeFileSync(cfg, JSON.stringify({ usage_dir: usage, devices: [] }));
+  const r = spawnSync(process.execPath, [path.join(import.meta.dirname, "phone_search.mjs"), "usage", "--config", cfg, "--days", "2"], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const s = JSON.parse(r.stdout);
+  assert.equal(s.days.length, 2);
+  assert.equal(s.total, 1);
+  assert.deepEqual(s.by_engine, { naver: { ok: 1 } });
   fs.rmSync(dir, { recursive: true, force: true });
 });
