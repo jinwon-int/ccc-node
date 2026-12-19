@@ -2,16 +2,40 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from pathlib import Path
 from typing import Awaitable, Callable, Mapping
 
+from telegram_bot.core.danso_context_budget import FILE_LIMIT, MIN_MEMORY_FILE, memory_file_budget
 from telegram_bot.core.danso_worker import _read, _stop, _wait_owned
 from telegram_bot.core.memory_audience import MemoryAudience
 from telegram_bot.utils.config import Settings
 from telegram_bot.utils.secure_fs import ensure_private_directory, read_owner_only_bytes, SecureFsError
 from telegram_bot.utils.secure_fs import atomic_write_text
 from telegram_bot.utils.report_style import read_report_style
+
+logger = logging.getLogger(__name__)
+# Last logged memory budget per Danso HOME: log a change, not every turn.
+_logged_budget: dict[str, int | None] = {}
+
+
+def _danso_home(settings: Settings) -> Path | None:
+    """The worker HOME build_danso_runtime gives every Danso process, if known."""
+    state = getattr(settings, "danso_state_dir", None)
+    return Path(state) / "home" if state else None
+
+
+def _memory_budget(settings: Settings) -> int | None:
+    """Room for caller memory beside this node's Danso prompt (#3230); None if unknown."""
+    home = _danso_home(settings)
+    return None if home is None else memory_file_budget(home)
+
+
+def _context_file_limit(settings: Settings) -> int:
+    """Byte limit for one caller context file beside this node's Danso prompt (#3230)."""
+    budget = _memory_budget(settings)
+    return FILE_LIMIT if budget is None else min(FILE_LIMIT, budget)
 
 
 def report_style_context_loader(
@@ -35,9 +59,10 @@ def report_style_context_loader(
             data, _ = read_owner_only_bytes(memory, max_bytes=32768, exact_mode=0o600,
                                            require_nonempty=True)
             body += data.decode("utf-8")
-        if len(body.encode("utf-8")) > 32768:
-            # Native system-context files have a finite budget. Preserve the
-            # valid memory snapshot when optional prose policy cannot fit.
+        if len(body.encode("utf-8")) > _context_file_limit(settings):
+            # Native system-context files have a finite budget, shared with the
+            # instructions and skill catalog (#3230). Preserve the valid memory
+            # snapshot when optional prose policy cannot fit.
             return memory
         ensure_private_directory(root)
         target = root / "report-style-context.md"
@@ -46,7 +71,26 @@ def report_style_context_loader(
     return load_context
 
 
-async def prepare_memory_context(settings: Settings, audience: MemoryAudience) -> Path:
+async def prepare_memory_context(settings: Settings, audience: MemoryAudience) -> Path | None:
+    """Materialize the audience snapshot sized to the room Danso has left.
+
+    Danso refuses a run whose instructions, skill catalog and caller memory
+    exceed its combined context limit (#3230). Memory is the only optional
+    part, so it is sized to the remaining room, and omitted (None) when almost
+    nothing is left; the turn then runs without memory instead of failing.
+    """
+    budget = _memory_budget(settings)
+    key = str(_danso_home(settings))
+    if budget != _logged_budget.get(key, FILE_LIMIT):
+        _logged_budget[key] = budget
+        if budget is None:
+            logger.warning("Danso context budget unknown; memory keeps the %d-byte file limit", FILE_LIMIT)
+        elif budget < MIN_MEMORY_FILE:
+            logger.warning("Danso memory omitted: %d bytes left for memory in the context budget", budget)
+        else:
+            logger.info("Danso memory budget %d bytes (instructions and skills share the context)", budget)
+    if budget is not None and budget < MIN_MEMORY_FILE:
+        return None
     route = audience.danso_environment(settings)
     home = Path(route["CCC_DANSO_BOOTSTRAP_HOME"])
     ensure_private_directory(home)
@@ -60,6 +104,10 @@ async def prepare_memory_context(settings: Settings, audience: MemoryAudience) -
                        CCC_EXTERNAL_WAIT_HOME=str(audience.state_dir / "external-wait"))
     environment.update(CODEX_HOME=str(home), CODEX_SQLITE_HOME=str(home),
                        CCC_MEMORY_MATERIALIZER_PROVIDER="danso")
+    if budget is not None and budget < FILE_LIMIT:
+        # The materializer truncates the snapshot until the whole file fits.
+        environment.update(CCC_CODEX_AGENTS_BUDGET_BYTES=str(budget),
+                           CCC_CODEX_MEMORY_MAX_BYTES=str(min(budget, int(route["CCC_CODEX_MEMORY_MAX_BYTES"]))))
     # This is the local CCC Python materializer, not a Codex CLI/model call.
     # Require this refresh to succeed; never silently use an older snapshot.
     if not await _run_materializer_command(

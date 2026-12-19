@@ -434,7 +434,7 @@ class DansoRuntime(WorkerRuntime):
                     native_args = native_memory_command_args(self.memory_settings, audience)
                 else:
                     memory_settings = self.memory_settings  # keeps the narrowing inside the closure
-                    async def load_context() -> Path:
+                    async def load_context() -> Path | None:
                         return await prepare_memory_context(memory_settings, audience)
                     loader = load_context
                 kwargs = dict(self._worker_kwargs)
