@@ -159,6 +159,7 @@ class ProjectChatHandler(
         agent_runtime: Any = None,
         clock: Any = None,
         session_started_recorder: Callable[..., Awaitable[None]] | None = None,
+        session_forget_recorder: Callable[..., Awaitable[bool]] | None = None,
         memory_route: str = "telegram",
     ):
         # ``settings=None`` is retained only for legacy unit-test adapters. The
@@ -173,6 +174,7 @@ class ProjectChatHandler(
         if getattr(self._config, "agent_provider", "claude") == "grok":
             raise ValueError("Grok requires its fixed-owner frontend; generic project routing is disabled")
         self._session_started_recorder = session_started_recorder
+        self._session_forget_recorder = session_forget_recorder
         root_value = getattr(
             self._config,
             "project_root",

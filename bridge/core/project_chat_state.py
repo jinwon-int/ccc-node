@@ -1135,6 +1135,33 @@ class ProjectChatStateMixin:
                 except Exception:
                     logger.debug("Tool span reset failed", exc_info=True)
             await self._close_agent_session(entry.session)
+            await self._forget_unjournaled_session(key, entry.session)
+
+    async def _forget_unjournaled_session(self, key: StreamKey, session: Any) -> None:
+        """Clear a persisted session id whose provider journal never existed (#3238).
+
+        The identity is persisted before the first dispatch so a tool can never
+        run unrecorded. When the provider refused the run before opening its
+        journal (Danso context-budget configuration error), keeping that id
+        makes the next message fail as "journal unavailable" even after the
+        cause is fixed. Only the provider can say the journal never existed;
+        sessions that ever had one keep the explicit /new recovery. Never raises.
+        """
+        forget = getattr(self, "_session_forget_recorder", None)
+        probe = getattr(session, "never_journaled", None)
+        if forget is None or not callable(probe):
+            return
+        try:
+            if not probe():
+                return
+            user_id, chat_id = key
+            if await forget(user_id, chat_id, session.session_id):
+                logger.warning(
+                    "Danso session ended before its journal existed; "
+                    "the next message starts a new session"
+                )
+        except Exception:
+            logger.warning("Unjournaled session cleanup failed", exc_info=True)
 
     async def _close_agent_session(self, session: Any) -> None:
         close = getattr(session, "close", None)
