@@ -72,11 +72,23 @@ class SkillCandidateBackendError(RuntimeError):
     ``exit_status`` mirrors CodexDistillBackendError: the provider's exit status
     on a nonzero exit and nothing else. Kept out of ``code`` so downstream
     exact-match classification stays intact.
+
+    ``provider_requests`` is the provider request count the runtime reported
+    for the failed attempt, or None when unknown. An explicit 0 means the
+    attempt never reached a provider (a local refusal), so the collector may
+    return its usage reservation (#3232).
     """
 
-    def __init__(self, code: str, *, exit_status: int | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        *,
+        exit_status: int | None = None,
+        provider_requests: int | None = None,
+    ) -> None:
         self.code = code
         self.exit_status = exit_status
+        self.provider_requests = provider_requests
         super().__init__(code)
 
 

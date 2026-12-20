@@ -43,9 +43,10 @@ _RETRY_BASE_SECONDS = 5 * 60.0
 _RETRY_MAX_SECONDS = 24 * 60 * 60.0
 _SAFE_ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # Consecutive provider-started failures after which a job is quarantined: no
-# further retries and therefore no further worst-case usage reservations. Every
-# provider-started failure keeps its reservation (conservative accounting), so
-# this cap is what bounds the cost of a persistently failing job.
+# further retries and therefore no further worst-case usage reservations. A
+# provider-started failure keeps its reservation (conservative accounting)
+# unless the backend reports zero provider requests (#3232), so this cap is
+# what bounds the cost of a persistently failing job.
 MAX_SKILL_CANDIDATE_ATTEMPTS = 5
 
 
@@ -74,6 +75,18 @@ def _body_free_error_code(error: BaseException) -> str:
     if isinstance(code, str) and _SAFE_ERROR_CODE_RE.fullmatch(code):
         return code
     return "skill_candidate_worker_failed"
+
+
+def _reached_no_provider(error: BaseException) -> bool:
+    """True only when the backend reported zero provider requests (#3232).
+
+    A local refusal (Danso exit 2 before any request, or the backend's own
+    size preflight) spent nothing, so its reservation is returned. Unknown
+    counts keep the conservative charge.
+    """
+
+    requests = getattr(error, "provider_requests", None)
+    return type(requests) is int and requests == 0
 
 
 def skill_candidate_failure_fields(error: BaseException) -> tuple[str, int | None]:
@@ -274,6 +287,10 @@ class SkillCandidateCollectorWorker:
                         logger.exception(
                             "Failed to persist skill-candidate retry state"
                         )
+                    # The retry record (backoff, quarantine) stays either way;
+                    # only the spend is returned when no provider was reached.
+                    if _reached_no_provider(exc):
+                        self._refund_unused(reservation)
                 else:
                     self._refund_unused(reservation)
                 raise

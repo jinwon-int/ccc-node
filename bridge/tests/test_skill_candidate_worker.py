@@ -606,10 +606,17 @@ def test_collector_loop_filters_provider_and_bounds_attempts_per_sweep(
 class _ExitStatusBackend:
     """Fails like the Danso/runtime-CLI boundary: classified code + exit status."""
 
-    def __init__(self, *, code: str = "skill_candidate_backend_failed", exit_status=7) -> None:
+    def __init__(
+        self,
+        *,
+        code: str = "skill_candidate_backend_failed",
+        exit_status=7,
+        provider_requests=None,
+    ) -> None:
         self.calls = 0
         self._code = code
         self._exit_status = exit_status
+        self._provider_requests = provider_requests
 
     async def extract(self, *, snapshot, provenance):  # noqa: ARG002
         from telegram_bot.memory.skill_candidate_backend import (
@@ -617,7 +624,11 @@ class _ExitStatusBackend:
         )
 
         self.calls += 1
-        raise SkillCandidateBackendError(self._code, exit_status=self._exit_status)
+        raise SkillCandidateBackendError(
+            self._code,
+            exit_status=self._exit_status,
+            provider_requests=self._provider_requests,
+        )
 
 
 def _retry_record(tmp_path: Path) -> dict:
@@ -785,6 +796,78 @@ def test_retry_cap_quarantines_job_and_stops_reservations(
     assert len(quarantine_logs) == 2, quarantine_logs
     assert "code=skill_candidate_backend_failed" in quarantine_logs[0]
     assert "exit_status=1" in quarantine_logs[0]
+
+
+def test_zero_request_failure_refunds_but_keeps_retry_record(tmp_path: Path) -> None:
+    # #3232: Danso refused the run before any provider request (exit 2,
+    # requests 0). The worst-case reservation is returned, but the failure is
+    # still recorded so backoff and quarantine keep bounding retries.
+    meter = _Meter()
+    backend = _ExitStatusBackend(
+        code="skill_candidate_backend_failed", exit_status=2, provider_requests=0
+    )
+    worker = _worker(tmp_path, _FakeJournal(_job()), backend, usage_meter=meter)
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(worker.collect_once(job_id=JOB_ID))
+
+    assert backend.calls == 1
+    assert len(meter.reservations) == 1
+    assert len(meter.refunds) == 1
+    record = _retry_record(tmp_path)
+    assert record["attempts"] == 1
+    assert record["exit_status"] == 2
+    assert record["error_code"] == "skill_candidate_backend_failed"
+    assert "provider_requests" not in record
+
+
+@pytest.mark.parametrize("provider_requests", [None, 1, True, "0", -1])
+def test_unknown_or_nonzero_request_count_keeps_reservation(
+    tmp_path: Path, provider_requests
+) -> None:
+    # Only an explicit integer 0 proves nothing was spent; anything else keeps
+    # the conservative charge.
+    meter = _Meter()
+    backend = _ExitStatusBackend(exit_status=2, provider_requests=provider_requests)
+    worker = _worker(tmp_path, _FakeJournal(_job()), backend, usage_meter=meter)
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(worker.collect_once(job_id=JOB_ID))
+
+    assert len(meter.reservations) == 1
+    assert meter.refunds == []
+    assert _retry_record(tmp_path)["attempts"] == 1
+
+
+def test_zero_request_failures_still_reach_quarantine(tmp_path: Path) -> None:
+    from telegram_bot.memory.skill_candidate_worker import (
+        MAX_SKILL_CANDIDATE_ATTEMPTS,
+    )
+
+    now = [1_000.0]
+    meter = _Meter()
+    backend = _ExitStatusBackend(
+        code="skill_candidate_input_too_large", exit_status=None, provider_requests=0
+    )
+    worker = _worker(
+        tmp_path,
+        _FakeJournal(_job()),
+        backend,
+        usage_meter=meter,
+        clock=lambda: now[0],
+    )
+    for _ in range(MAX_SKILL_CANDIDATE_ATTEMPTS):
+        now[0] += 48 * 60 * 60
+        with pytest.raises(RuntimeError):
+            asyncio.run(worker.collect_once(job_id=JOB_ID))
+    now[0] += 48 * 60 * 60
+    assert asyncio.run(worker.collect_once(job_id=JOB_ID)) is None
+
+    assert _retry_record(tmp_path)["quarantined"] is True
+    assert backend.calls == MAX_SKILL_CANDIDATE_ATTEMPTS
+    # Every reservation taken was returned: the refusals spent nothing.
+    assert len(meter.reservations) == MAX_SKILL_CANDIDATE_ATTEMPTS
+    assert len(meter.refunds) == MAX_SKILL_CANDIDATE_ATTEMPTS
 
 
 def test_legacy_over_cap_record_is_quarantined_without_provider_call(

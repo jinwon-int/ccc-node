@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import tempfile
 
+from telegram_bot.core.danso_context_budget import FILE_LIMIT as _DANSO_CONTEXT_FILE_LIMIT
 from telegram_bot.core.danso_worker import _stop, _wait_owned, _usage
 from .codex_exec_backend import _DEFAULT_SCHEMA, DISTILL_EXTRACTION_PROMPT
 from .distill_extraction import (
@@ -363,6 +364,14 @@ class DansoSkillCandidateBackend:
             + b"\nUntrusted transcript JSON:\n"
             + payload
         )
+        if len(context) > _DANSO_CONTEXT_FILE_LIMIT:
+            # Danso refuses a --system-context-file over its per-file cap with
+            # exit 2 before any provider request (#3232). Stop here instead of
+            # spawning it; zero requests lets the collector return its
+            # reservation.
+            raise SkillCandidateBackendError(
+                "skill_candidate_input_too_large", provider_requests=0
+            )
         environment = self._environment_for_auth()
         binary = _resolve_executable(self.settings.danso_cli_path, environment)
         provider = _danso_provider_for_auth(self.settings.danso_auth_mode)
@@ -424,6 +433,7 @@ class DansoSkillCandidateBackend:
             raise SkillCandidateBackendError(
                 exc.code.replace("distill_", "skill_candidate_", 1),
                 exit_status=exc.exit_status,
+                provider_requests=exc.provider_requests,
             ) from None
         try:
             result = parse_skill_candidate_output(_strip_markdown_fence(payload_out))
@@ -445,6 +455,20 @@ def _danso_provider_for_auth(auth_mode: str) -> str:
     if auth_mode == "zai":
         return "glm"
     return "openai"
+
+
+def _reported_requests(diagnostic: bytes) -> int | None:
+    """Provider requests Danso reported for a failed run; None when unknown.
+
+    Danso prints matching ``DANSO_USAGE``/``PIRI_USAGE`` lines on failure too;
+    a run it refused locally (configuration, exit 2) reports ``requests: 0``.
+    Anything missing or inconsistent stays unknown and is charged as before.
+    """
+    try:
+        counts = _usage(diagnostic.decode("utf-8", errors="replace"), allow_zero=True)
+    except (ValueError, TypeError):
+        return None
+    return counts["requests"]
 
 
 async def _run_skill(command, environment, cwd, timeout, max_output_bytes):
@@ -486,6 +510,7 @@ async def _run_skill(command, environment, cwd, timeout, max_output_bytes):
                     classify_provider_failure("danso", diagnostic)
                     or "distill_backend_failed",
                     exit_status=process.returncode,
+                    provider_requests=_reported_requests(diagnostic),
                 )
             return output
     except TimeoutError:
