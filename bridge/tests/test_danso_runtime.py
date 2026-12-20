@@ -1759,12 +1759,16 @@ async def test_zai_glm_thinking_omit_reaches_native_child_env(configured, tmp_pa
     ("vendor/glm-4.6", "https://glm-compatible.example/api/v1", True),
     # Vendor-prefixed names only with an explicit host; Z.AI itself uses glm-*.
     ("vendor-org-glm-5-2", None, False),
-    # The zai lane stays GLM-only even on a custom host.
+    # Venice hosts DeepSeek behind the same OpenAI-compatible lane; the
+    # default Z.AI lane (no base URL) still rejects vendor names.
+    ("deepseek-v4-1-flash-1214", "https://glm-compatible.example/api/v1", True),
+    ("deepseek-v4-1-flash-1214", None, False),
+    # Non-hosted vendors stay rejected even on a custom host.
     ("vendor-org-llama-4", "https://glm-compatible.example/api/v1", False),
     ("glmish-5", "https://glm-compatible.example/api/v1", False),
     ("vendor-org-glm-", "https://glm-compatible.example/api/v1", False),
 ])
-def test_zai_model_names_accept_hosted_glm_only_with_explicit_base(configured, tmp_path, model, base, ok):
+def test_zai_model_names_accept_hosted_glm_or_deepseek_with_explicit_base(configured, tmp_path, model, base, ok):
     environ = {
         "TELEGRAM_BOT_TOKEN": "123456:synthetic",
         "ALLOWED_USER_IDS": "[7]",

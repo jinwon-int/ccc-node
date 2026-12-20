@@ -176,8 +176,9 @@ example) usually rejects Z.AI's vendor `thinking` body field with HTTP 400;
 select `DANSO_GLM_THINKING=omit` there (needs a danso build that accepts
 `omit`). Such hosts often prefix the vendor in the model name; with an explicit
 `DANSO_GLM_BASE_URL` the bridge accepts `…-glm-…` and `…/glm-…` names as well as
-`glm-…`, and the lane stays GLM-only. The key is the host's API key, kept in the
-same private environment file as any other provider credential:
+`glm-…`, and `deepseek-…` names for hosts that also serve DeepSeek (Venice).
+Without an explicit base URL the lane stays GLM-only. The key is the host's API
+key, kept in the same private environment file as any other provider credential:
 
 ```dotenv
 CCC_DANSO_AUTH_MODE=zai

@@ -191,14 +191,23 @@ def _danso_workspace(settings: Settings) -> Path:
 
 # Z.AI names its models `glm-…`. An OpenAI-compatible host that serves GLM
 # under an explicit DANSO_GLM_BASE_URL may prefix the vendor
-# (`zai-org-glm-5-2`, `z-ai/glm-4.6`); the lane stays GLM-only either way.
+# (`zai-org-glm-5-2`, `z-ai/glm-4.6`). The same hosts also serve other
+# vendors' OpenAI-compatible models — Venice hosts DeepSeek
+# (`deepseek-v4-1-flash-1214`) behind the identical lane — so `deepseek-…`
+# names are accepted behind an explicit base URL too. The default Z.AI lane
+# (no base URL) stays GLM-only.
 _HOSTED_GLM_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*[-/]glm-[A-Za-z0-9][A-Za-z0-9._-]*$")
+_HOSTED_DEEPSEEK_MODEL = re.compile(r"^deepseek-[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def _is_glm_model(model: str, *, explicit_base: bool) -> bool:
+    """GLM names anywhere; hosted vendor names only behind an explicit base URL."""
     if model.startswith("glm-"):
         return True
-    return explicit_base and _HOSTED_GLM_MODEL.fullmatch(model) is not None
+    if not explicit_base:
+        return False
+    return (_HOSTED_GLM_MODEL.fullmatch(model) is not None
+            or _HOSTED_DEEPSEEK_MODEL.fullmatch(model) is not None)
 
 
 def _configuration(settings: Settings) -> tuple[str, Path]:  # noqa: C901 -- provider prerequisites plus opt-in long-task profile
@@ -214,7 +223,7 @@ def _configuration(settings: Settings) -> tuple[str, Path]:  # noqa: C901 -- pro
         settings.danso_model = "glm-5.3-flash"
     if settings.danso_auth_mode == "zai":
         if not _is_glm_model(settings.danso_model, explicit_base=bool(settings.danso_glm_base_url)):
-            raise ValueError("Danso zai mode supports GLM models")
+            raise ValueError("Danso zai mode supports GLM models (or deepseek-* with an explicit base URL)")
     elif settings.danso_model != "gpt-6-astra":
         raise ValueError("Danso Telegram currently supports gpt-6-astra")
     if not settings.danso_state_dir or not Path(settings.danso_state_dir).is_absolute():
