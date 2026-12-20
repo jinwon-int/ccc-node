@@ -1,0 +1,1 @@
+- doctor: the `bridge boot path` check now also reads `ccc-hande-bridge.service` (system and per-user units). Hande-only nodes no longer get a false "no unit declares it" warning, and a hande unit aimed at a stale checkout is reported as 수동필요 (#3249).
