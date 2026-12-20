@@ -101,11 +101,23 @@ _PIRI_ENV_NAMES: Final = (
 
 
 class RuntimeDistillBackendError(RuntimeError):
-    """Stable body-free error emitted by a non-Codex extractor boundary."""
+    """Stable body-free error emitted by a non-Codex extractor boundary.
 
-    def __init__(self, code: str, *, exit_status: int | None = None) -> None:
+    ``provider_requests`` is the provider request count the runtime itself
+    reported for the failed run (Danso's ``DANSO_USAGE`` line), or None when
+    it is unknown. Only an explicit 0 says the run never reached a provider.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        *,
+        exit_status: int | None = None,
+        provider_requests: int | None = None,
+    ) -> None:
         self.code = code
         self.exit_status = exit_status
+        self.provider_requests = provider_requests
         super().__init__(code)
 
 
