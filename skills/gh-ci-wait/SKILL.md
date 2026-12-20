@@ -47,9 +47,23 @@ python -m telegram_bot.core.external_wait_cli register \
   new wait for that SHA before promising another continuation. A wait is
   one-shot and exact-head-bound: the old `wait_id` never follows the new head,
   even when the PR number and promised next step are unchanged.
-- `--summary` is the one-line, body-free next step (no secrets, no logs).
-  It becomes the continuation prompt: write it so future-you can act on it
-  (e.g. "squash-merge PR #123 when green" or "inspect failing checks and fix").
+- `--summary` is **required** (#3247): the one-line, body-free next step (no
+  secrets, no logs). It becomes the continuation prompt: write it so future-you
+  can act on it (e.g. "squash-merge PR #123 when green" or "inspect failing
+  checks and fix"). An empty summary is refused with rc `2` — it used to
+  register `ok` and then end as `NOT continued — no next step was recorded`.
+- **Next step needs an approval? Still write it.** Merging into a repo that
+  deploys on merge, a release, an environment approval: the summary names the
+  approval you will ask for, e.g. "CI green → ask the owner to approve merging
+  PR #123 (deploys on merge)" or "if red, fix; if green, ask for the merge
+  approval". The resumed turn asks; CI green never approves anything (above).
+  Leaving the summary empty does not make the step safer — it only stops the
+  conversation from asking.
+- `--no-resume 1` is the explicit opt-out: the result is announced to the
+  conversation (`Registered without auto-continue`) and the session is **not**
+  resumed. Use it only when nothing should follow (the owner said they will
+  take it from there); the summary is then optional and shown as a note.
+  A `--no-resume` wait is not a dropped promise at SessionStart.
 - Optional `--timeout-seconds` (default 6h).
 - **After enqueueing into a merge queue, add `--source merge-queue`.** A queue
   that drops a PR (its speculative group run failed) leaves it OPEN, approved,
@@ -97,6 +111,7 @@ CLI's source, not to memory — the CLI is a separate component and may move:
 | success shape `{"ok": true, "wait_id": ...}` | `grep -n '"wait_id": wait_id' bridge/core/external_wait_cli.py` (the `_emit` block) |
 | one-shot, exact-head-bound | `grep -n 'TERMINAL_SUPERSEDED\|head_sha' bridge/core/external_wait_cli.py` — a newer head finishes the old wait as superseded |
 | `route-unavailable` token | `grep -n 'route-unavailable' bridge/core/external_wait_cli.py` |
+| `--summary` required unless `--no-resume 1` (GitHub sources) | `grep -n 'def _promise_of\|SKIP_NO_RESUME' bridge/core/external_wait_cli.py bridge/core/external_wait_monitor.py` |
 | `--source merge-queue` and its `merged`/`evicted`/`closed` outcomes | `grep -n '_SOURCE_ALIASES\|_poll_merge_queue' bridge/core/external_wait_cli.py bridge/core/external_wait_monitor.py` |
 | `--source actions-run`, its terminal mapping, `waiting` not terminal | `grep -n 'actions-run\|def actions_run_terminal\|ACTIONS_RUN_' bridge/core/external_wait_cli.py bridge/core/external_wait_monitor.py` |
 
@@ -207,6 +222,10 @@ continuation never ran. Each entry carries a `skip_reason`. Branch on it:
   **current** CI status, and act on what you find now: if it is green and
   mergeable, proceed manually (subject to the usual approvals); if it is still
   pending, register a fresh wait for the **current** head SHA.
+- `no_promise_recorded` — the wait was registered with no next step (before
+  `--summary` became required, #3247), so nothing could continue. Read the
+  **current** state of the PR or run, do the step the conversation was heading
+  for (asking for any approval it needs), then close the row with `ack`.
 - any other `skip_reason` (route/provider/user mismatch) — do not re-register
   blindly. Inspect the live registry with `... external_wait_cli list` and
   confirm the route metadata is restorable first. Re-registering onto a broken

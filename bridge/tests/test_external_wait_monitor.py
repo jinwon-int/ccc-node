@@ -597,6 +597,43 @@ async def test_resume_is_skipped_without_a_promised_next_step(tmp_path: Path) ->
 
 
 @pytest.mark.anyio
+async def test_no_resume_wait_announces_without_resuming(tmp_path: Path) -> None:
+    """#3247: a --no-resume wait is told, never resumed, and does not read as a drop."""
+    clock = Clock()
+    registry = _registry(tmp_path, clock, summary="owner merges by hand", no_resume=True)
+    wait_id = registry.records()[0]["wait_id"]
+    transport = FakeTransport([PrState("abc1234", "success")])
+    recorder = Recorder()
+    monitor = _monitor(registry, transport, recorder, clock)
+
+    await monitor._tick()
+    await monitor._tick()
+
+    assert recorder.resumes == []
+    assert len(recorder.notifications) == 1
+    text = recorder.notifications[0][1]
+    assert "--no-resume" in text and "NOT continued" not in text
+    assert "Next: owner merges by hand" in text
+    wake = registry.get(wait_id)["wake"]
+    assert wake["resumed"] is False and wake["skip_reason"] == "no_resume"
+
+
+def test_no_resume_notification_is_not_worded_as_a_failure() -> None:
+    record = {
+        "terminal_status": TERMINAL_SUCCESS,
+        "repo": "jinwon-int/ccc-node",
+        "pr_number": 3247,
+        "head_sha": "abc1234def",
+        "summary": "",
+    }
+    text = wake_notification_text(record, resumed=False, skip_reason="no_resume")
+    assert text.splitlines()[0].startswith("✅ CI green")
+    assert "NOT continued" not in text and "Reply when you want the next step." in text
+    empty = wake_notification_text(record, resumed=False, skip_reason="no_promise_recorded")
+    assert "NOT continued — no next step was recorded" in empty
+
+
+@pytest.mark.anyio
 async def test_notifier_failure_retries_until_delivered(tmp_path: Path) -> None:
     clock = Clock()
     registry = _registry(tmp_path, clock)

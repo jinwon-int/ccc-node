@@ -368,3 +368,100 @@ def test_register_rejects_an_unknown_source(home: Path, capsys: pytest.CaptureFi
     payload = json.loads(capsys.readouterr().out.strip())
     assert payload["code"] == "validation" and "merge-queue" in payload["message"]
     assert ExternalWaitRegistry(default_registry_path(home)).records() == []
+
+
+# --- #3247: an empty promise is refused ---------------------------------------------
+
+
+def _without_summary(*extra: str) -> list[str]:
+    args = _register_args()
+    i = args.index("--summary")
+    return args[:i] + args[i + 2 :] + list(extra)
+
+
+def test_register_without_summary_is_refused_before_any_lookup(
+    home: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _publish(home)
+
+    def _no_gh(repo: str, head_sha: str) -> str:
+        raise AssertionError("the empty promise must be refused before resolving the SHA")
+
+    monkeypatch.setattr(external_wait_cli, "resolve_full_head_sha", _no_gh)
+
+    rc = external_wait_cli.main(_without_summary())
+
+    assert rc == 2
+    payload = json.loads(capsys.readouterr().out.strip())
+    assert payload["ok"] is False and payload["code"] == "validation"
+    assert "--summary is required" in payload["message"] and "--no-resume 1" in payload["message"]
+    assert ExternalWaitRegistry(default_registry_path(home)).records() == []
+
+
+def test_register_with_a_blank_summary_is_refused(home: Path, capsys: pytest.CaptureFixture) -> None:
+    _publish(home)
+    args = _register_args()
+    args[args.index("--summary") + 1] = "   "
+
+    assert external_wait_cli.main(args) == 2
+    assert json.loads(capsys.readouterr().out.strip())["code"] == "validation"
+
+
+def test_merge_queue_register_without_summary_is_refused(home: Path, capsys: pytest.CaptureFixture) -> None:
+    _publish(home)
+
+    assert external_wait_cli.main(_without_summary("--source", "merge-queue")) == 2
+    assert json.loads(capsys.readouterr().out.strip())["ok"] is False
+
+
+def test_no_resume_registers_a_wait_that_says_it_will_not_continue(
+    home: Path, capsys: pytest.CaptureFixture
+) -> None:
+    _publish(home)
+
+    rc = external_wait_cli.main(_without_summary("--no-resume", "1"))
+
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out.strip())
+    assert payload["ok"] is True and payload["no_resume"] is True
+    assert "does not resume (--no-resume)" in payload["message"]
+    assert "conversation resumes" not in payload["message"]
+    record = ExternalWaitRegistry(default_registry_path(home)).get(payload["wait_id"])
+    assert record["no_resume"] is True and record["summary"] == ""
+
+
+def test_a_resuming_wait_record_keeps_its_old_shape(home: Path, capsys: pytest.CaptureFixture) -> None:
+    _publish(home)
+
+    assert external_wait_cli.main(_register_args()) == 0
+    payload = json.loads(capsys.readouterr().out.strip())
+    assert payload["no_resume"] is False
+    assert "no_resume" not in ExternalWaitRegistry(default_registry_path(home)).get(payload["wait_id"])
+
+
+def test_re_registering_an_empty_wait_fills_in_the_next_step(home: Path, capsys: pytest.CaptureFixture) -> None:
+    """A wait armed before #3247 with no summary is mended by registering again."""
+    _publish(home)
+    registry = ExternalWaitRegistry(default_registry_path(home))
+    legacy = registry.register(
+        repo="jinwon-int/ccc-node",
+        pr_number=123,
+        head_sha="abc1234".ljust(40, "0"),
+        user_id=7,
+        chat_id=70,
+        session_id="sess-1",
+        summary="",
+        timeout_seconds=600,
+        poll_interval_seconds=30,
+    )
+
+    assert external_wait_cli.main(_register_args()) == 0
+    payload = json.loads(capsys.readouterr().out.strip())
+
+    assert payload["wait_id"] == legacy
+    assert registry.get(legacy)["summary"] == "merge when green"
+    # A recorded promise is never rewritten by a later registration.
+    args = _register_args()
+    args[args.index("--summary") + 1] = "something else"
+    assert external_wait_cli.main(args) == 0
+    assert registry.get(legacy)["summary"] == "merge when green"

@@ -246,6 +246,22 @@ def _monitoring_line(rec: Dict[str, Any]) -> str:
     return f"{head} (registered {_hhmm(created)}, up to {_duration(expires - created)})"
 
 
+#: What a finished wait that will not continue says instead (#3247).
+_NOT_CONTINUING = " → reply to continue"
+
+
+def _not_continuing(rec: Dict[str, Any]) -> bool:
+    """A ``--no-resume`` wait, or one whose wake journaled a skipped resume (#3247).
+
+    The ``→ continuing`` / ``→ investigating`` arrows promise a resumed turn;
+    the wake notice said "NOT continued" while this line still claimed one.
+    """
+    if rec.get("no_resume"):
+        return True
+    wake = rec.get("wake")
+    return isinstance(wake, dict) and wake.get("resumed") is False and bool(wake.get("skip_reason"))
+
+
 def _terminal_line(rec: Dict[str, Any]) -> str:
     status = str(rec.get("terminal_status") or rec.get("state") or "")
     if _is_local(rec):
@@ -254,6 +270,8 @@ def _terminal_line(rec: Dict[str, Any]) -> str:
         wording = _DETACHED_TERMINAL_LINE.get(status, "ℹ️ detached job watch ended")
     else:
         wording = _TERMINAL_LINE.get(status, "ℹ️ CI watch ended")
+    if " → " in wording and _not_continuing(rec):
+        wording = wording.split(" → ", 1)[0] + _NOT_CONTINUING
     completed = float(rec.get("completed_epoch") or 0)
     stamp = f" ({_hhmm(completed)})" if completed else ""
     return f"{wording} · {_label(rec)}{stamp}"
