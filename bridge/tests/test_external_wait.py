@@ -15,6 +15,7 @@ from telegram_bot.core.external_wait import (
     TERMINAL_SUCCESS,
     ExternalWaitRegistry,
     ExternalWaitValidationError,
+    SOURCE_LOCAL_TASK,
     clear_active_turn,
     default_active_turns_path,
     default_registry_path,
@@ -583,3 +584,24 @@ def test_describe_route_unavailable_separates_none_from_ambiguous(tmp_path: Path
     assert both["fresh_routes"] == 2 and both["reason"] == "ambiguous"
     # Body-free: counts and the path only, never conversation ids.
     assert "70" not in json.dumps({k: v for k, v in both.items() if k != "routes_path"})
+
+
+def test_no_resume_is_for_github_waits_only(tmp_path: Path) -> None:
+    """#3247: local tasks never resume and detached jobs have their own notify-only."""
+    registry = ExternalWaitRegistry(default_registry_path(tmp_path))
+    with pytest.raises(ExternalWaitValidationError):
+        registry.register(
+            repo="",
+            pr_number=None,
+            head_sha="",
+            user_id=7,
+            chat_id=70,
+            session_id="s",
+            summary="",
+            timeout_seconds=600,
+            poll_interval_seconds=30,
+            source=SOURCE_LOCAL_TASK,
+            task_id="b6gw3sysl",
+            no_resume=True,
+        )
+    assert registry.records() == []

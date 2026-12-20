@@ -704,6 +704,10 @@ _SKIP_REASON_TEXT = {
     "resume_interrupted": "the bridge restarted during the continuation turn",
 }
 
+#: ``--no-resume`` waits (#3247) promised nothing: not a dropped continuation.
+SKIP_NO_RESUME = "no_resume"
+_NO_RESUME_LINE = "Registered without auto-continue (--no-resume). Reply when you want the next step."
+
 
 def wake_notification_text(
     record: Dict[str, Any], *, resumed: bool, skip_reason: Optional[str] = None
@@ -736,6 +740,8 @@ def wake_notification_text(
         lines.append(f"Next: {summary}")
     if resumed:
         lines.append("Continuing automatically.")
+    elif skip_reason == SKIP_NO_RESUME:
+        lines.append(_NO_RESUME_LINE)
     else:
         why = _SKIP_REASON_TEXT.get(skip_reason or "", "auto-resume did not run")
         lines.append(f"NOT continued — {why}. Reply to continue.")
@@ -1378,6 +1384,8 @@ class ExternalWaitMonitor:
             TERMINAL_EVICTED,
         }:
             return "non_terminal_rollup"
+        if record.get("no_resume"):
+            return SKIP_NO_RESUME  # announced up front: nothing continues (#3247)
         summary = str(record.get("summary") or "").strip()
         if not summary:
             return "no_promise_recorded"  # nothing was promised

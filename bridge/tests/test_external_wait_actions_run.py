@@ -513,3 +513,29 @@ def test_resolve_actions_run_parses_gh_output(monkeypatch) -> None:
     monkeypatch.setattr(external_wait_cli.subprocess, "run", _missing)
     with pytest.raises(ExternalWaitValidationError):
         external_wait_cli.resolve_actions_run("o/r", RUN_ID)
+
+
+def _cli_without_summary(*extra: str) -> list[str]:
+    args = _cli()
+    i = args.index("--summary")
+    return args[:i] + args[i + 2 :] + list(extra)
+
+
+def test_cli_refuses_an_actions_run_without_a_next_step(home: Path, capsys, monkeypatch) -> None:
+    """#3247: no summary and no --no-resume is refused before the run lookup."""
+
+    def _no_gh(repo: str, run_id: int) -> dict:
+        raise AssertionError("refused before resolving the run")
+
+    monkeypatch.setattr(external_wait_cli, "resolve_actions_run", _no_gh)
+    assert external_wait_cli.main(_cli_without_summary()) == 2
+    assert "--summary is required" in json.loads(capsys.readouterr().out.strip())["message"]
+    assert ExternalWaitRegistry(default_registry_path(home)).records() == []
+
+
+def test_cli_registers_a_no_resume_actions_run(home: Path, capsys, monkeypatch) -> None:
+    monkeypatch.setattr(external_wait_cli, "resolve_actions_run", _fake_run())
+    assert external_wait_cli.main(_cli_without_summary("--no-resume", "1")) == 0
+    payload = json.loads(capsys.readouterr().out.strip())
+    assert payload["no_resume"] is True and "--no-resume" in payload["message"]
+    assert ExternalWaitRegistry(default_registry_path(home)).get(payload["wait_id"])["no_resume"] is True

@@ -31,7 +31,9 @@ Two categories are reported, because they need different actions:
     ``session_moved`` is the one the 4-hour rotation produces. Once the step
     is done by hand, ``external_wait_cli ack <wait_id>`` closes the row
     (#2730); a later PR-less registration of the same promise
-    (``source`` + summary) that resumed closes it too.
+    (``source`` + summary) that resumed closes it too. A ``--no-resume``
+    wait (#3247) promised no continuation: once its notice was delivered it
+    is not listed.
 
 Usage::
 
@@ -136,6 +138,17 @@ def _resumed(rec: Dict[str, Any]) -> bool:
     return isinstance(wake, dict) and wake.get("resumed") is True
 
 
+def _owed(rec: Dict[str, Any], wake: Dict[str, Any]) -> bool:
+    """A finished wake whose continuation never ran is still owed.
+
+    #3247: a delivered ``--no-resume`` wake promised no continuation, so it is
+    owed nothing; an undelivered one still never reached the owner.
+    """
+    if rec.get("no_resume") and wake.get("state") == "done":
+        return False
+    return wake.get("state") in ("done", "failed") and wake.get("resumed") is False
+
+
 def classify(records: List[Dict[str, Any]]) -> Tuple[List[Dict], List[Dict]]:
     """Split into (still monitoring, promise dropped).
 
@@ -192,7 +205,7 @@ def classify(records: List[Dict[str, Any]]) -> Tuple[List[Dict], List[Dict]]:
             skey = _summary_key(rec)
             if skey is not None and str(rec.get("created_at") or "") < latest_fulfilled.get(skey, ""):
                 continue
-        if wake.get("state") in ("done", "failed") and wake.get("resumed") is False:
+        if _owed(rec, wake):
             dropped.append(rec)
     key = lambda r: str(r.get("created_at") or "")  # noqa: E731
     return sorted(monitoring, key=key), sorted(dropped, key=key)

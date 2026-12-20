@@ -388,7 +388,10 @@ async def test_monitor_terminal_transition_edits_the_delivered_status(
     # The wake notice went through the outbox; the status was edited in place.
     assert len(transport.notices) == 2 and "598" in transport.notices[1][1]
     assert transport.edits and transport.edits[-1][1] == event
-    assert transport.edits[-1][2].startswith("❌ CI failed → investigating · PR #598 CI")
+    # No resumer here, so the wake skipped the resume (resume_disabled): the
+    # line must not promise an investigation that will not run (#3247).
+    assert registry.get(wait_id)["wake"]["skip_reason"] == "resume_disabled"
+    assert transport.edits[-1][2].startswith("❌ CI failed → reply to continue · PR #598 CI")
 
 
 # --- restart --------------------------------------------------------------------------

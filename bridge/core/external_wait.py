@@ -337,6 +337,34 @@ def detached_liveness_fields(unit_scope: Any, scheduled_at: Any) -> Dict[str, An
     return fields
 
 
+def _no_resume_fields(source: str, no_resume: bool) -> Dict[str, Any]:
+    """``{"no_resume": True}`` for a GitHub wait that must not resume (#3247).
+
+    Local tasks never resume and detached jobs have their own notify-only
+    mode, so the flag is refused there instead of being silently ignored.
+    """
+    if not no_resume:
+        return {}
+    if source in (SOURCE_LOCAL_TASK, SOURCE_DETACHED_JOB):
+        raise ExternalWaitValidationError("no_resume applies to GitHub waits only")
+    return {"no_resume": True}
+
+
+def _adopt_missing_summary(rec: Dict[str, Any], summary: str, no_resume: bool) -> None:
+    """Fill in the next step of an open wait that was armed without one (#3247).
+
+    Registering the same wait again used to return its id unchanged, so a
+    wait armed with no summary could not be mended. A recorded promise is
+    never rewritten; adopting one without ``no_resume`` lets the wait resume.
+    """
+    if not summary or str(rec.get("summary") or "").strip():
+        return
+    rec["summary"] = summary
+    if not no_resume:
+        rec.pop("no_resume", None)
+    rec["updated_at"] = _utc_now_iso()
+
+
 def _adopt_notify_only(rec: Dict[str, Any], requested: bool, now: float, timeout_seconds: float) -> None:
     """An open wait registered again with a budget the conversation cannot wait on (#3079).
 
@@ -551,8 +579,14 @@ class ExternalWaitRegistry:
         log_offset: Any = None,
         unit_scope: Any = None,
         scheduled_at: Any = None,
+        no_resume: bool = False,
     ) -> Optional[str]:  # None when the fail-open registry write failed
         """Register one wait; returns its id (idempotent per natural key).
+
+        ``no_resume`` (#3247, GitHub sources) records a wait whose terminal
+        result is announced to the conversation but never resumes it: the
+        agent said up front that nothing continues automatically. Stored as
+        ``no_resume: true`` only when set, so other records keep their shape.
 
         ``unit_scope`` and ``scheduled_at`` (#2728, detached jobs) tell the
         monitor which systemd manager owns the unit and that a ``.timer``
@@ -628,6 +662,7 @@ class ExternalWaitRegistry:
             pr_number = validate_pr_number(pr_number)
             head_sha = validate_head_sha(head_sha)
             natural = (source, repo, pr_number, head_sha, int(user_id), int(chat_id))
+        extra.update(_no_resume_fields(source, no_resume))
         summary = validate_summary(summary)
         now = self._clock() if now is None else float(now)
 
@@ -655,6 +690,7 @@ class ExternalWaitRegistry:
                 if _natural_of(rec) == natural:
                     _adopt_liveness_fields(rec, liveness)
                     _adopt_notify_only(rec, notify_only, now, timeout_seconds)
+                    _adopt_missing_summary(rec, summary, no_resume)
                     return wait_id
             wait_id = uuid.uuid4().hex[:12]
             records[wait_id] = {
@@ -1270,12 +1306,14 @@ def render_waits(records: List[Dict[str, Any]]) -> str:
             lines.append(
                 f"{marker} `{rec.get('wait_id')}` — {rec.get('repo')} Actions run {rec.get('run_id')}"
                 f" ({label}){f' @ {sha}' if sha else ''} · {state}"
+                f"{' · no-resume' if rec.get('no_resume') else ''}"
             )
         else:
             kind = " (merge queue)" if rec.get("source") == SOURCE_GITHUB_MERGE_QUEUE else ""
             lines.append(
                 f"{marker} `{rec.get('wait_id')}` — {rec.get('repo')}#{rec.get('pr_number')}"
                 f"{kind} @ {str(rec.get('head_sha') or '')[:8]} · {state}"
+                f"{' · no-resume' if rec.get('no_resume') else ''}"
             )
         summary = str(rec.get("summary") or "").strip()
         if summary:

@@ -243,5 +243,22 @@ out="$(python3 "$MOD" "$TMP/both.json")"
 ok "#2740 delivered and undelivered drops are listed under separate headings" \
   '[ "$(grep -c "알림은 갔으나\|알림조차" <<<"$out")" = 2 ] && grep -q "o/r#30" <<<"$out" && grep -q "o/r#31" <<<"$out"'
 
+# ---- #3247 --no-resume ------------------------------------------------------
+# A --no-resume wait promised no continuation: a delivered notice owes nothing.
+w noresume '{"n1":{"wait_id":"n1","state":"success","repo":"o/r","pr_number":40,"no_resume":true,
+  "wake":{"state":"done","resumed":false,"skip_reason":"no_resume"}}}'
+out="$(python3 "$MOD" "$TMP/noresume.json")"
+ok "#3247 a delivered --no-resume wake is silent" '[ -z "$out" ]'
+# ...but one whose notice never landed still never reached the owner.
+w noresume_failed '{"n2":{"wait_id":"n2","state":"success","repo":"o/r","pr_number":41,"no_resume":true,
+  "wake":{"state":"failed","attempts":10,"resumed":false,"skip_reason":"notify_failed"}}}'
+out="$(python3 "$MOD" "$TMP/noresume_failed.json")"
+ok "#3247 an undelivered --no-resume wake is still listed" 'grep -q "o/r#41" <<<"$out"'
+# An empty-summary wait (no flag) stays a dropped promise, as before.
+w nosummary '{"n3":{"wait_id":"n3","state":"success","repo":"o/r","pr_number":42,"summary":"",
+  "wake":{"state":"done","resumed":false,"skip_reason":"no_promise_recorded"}}}'
+out="$(python3 "$MOD" "$TMP/nosummary.json")"
+ok "#3247 an empty-summary skipped wake is still a dropped promise" 'grep -q "o/r#42" <<<"$out" && grep -q "no_promise_recorded" <<<"$out"'
+
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

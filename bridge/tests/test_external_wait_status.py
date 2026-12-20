@@ -122,6 +122,31 @@ def test_render_all_terminal_recent_uses_headline_style(status: str, wording: st
     assert text is not None and text.startswith(wording) and "⏳" not in text
 
 
+@pytest.mark.parametrize(
+    ("status", "wake", "extra", "wording"),
+    [
+        # #3247: a skipped resume must not promise one on the status line.
+        (TERMINAL_SUCCESS, {"state": "done", "resumed": False, "skip_reason": "no_promise_recorded"}, {},
+         "✅ CI green → reply to continue"),
+        (TERMINAL_FAILURE, {"state": "done", "resumed": False, "skip_reason": "session_moved"}, {},
+         "❌ CI failed → reply to continue"),
+        (TERMINAL_SUCCESS, None, {"no_resume": True}, "✅ CI green → reply to continue"),
+        (TERMINAL_SUCCESS, {"state": "done", "resumed": True}, {}, "✅ CI green → continuing"),
+        # A wake not journaled yet (resume in flight) keeps the promise.
+        (TERMINAL_SUCCESS, {"state": "pending"}, {}, "✅ CI green → continuing"),
+        # Lines without an arrow are untouched.
+        (TERMINAL_EXPIRED, {"state": "done", "resumed": False, "skip_reason": "non_terminal_rollup"}, {},
+         "⏰ expired"),
+    ],
+)
+def test_terminal_line_follows_whether_the_wait_continues(
+    status: str, wake: dict | None, extra: dict, wording: str
+) -> None:
+    rec = {**_wait(state=status, completed=NOW - 10), "wake": wake, **extra}
+    text = render_wait_status([rec], NOW)
+    assert text is not None and text.startswith(wording + " · PR #598 CI")
+
+
 def test_render_all_terminal_stale_is_none() -> None:
     stale = _wait(state=TERMINAL_SUCCESS, completed=NOW - 1801)
     assert render_wait_status([stale], NOW) is None

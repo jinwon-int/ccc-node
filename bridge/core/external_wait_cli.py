@@ -19,6 +19,9 @@ Usage (inside an agent turn)::
         --repo owner/name --pr 123 --head-sha def5678 --source merge-queue \
         --summary "clean up the branch once it lands"
     python -m telegram_bot.core.external_wait_cli register \
+        --repo owner/name --pr 123 --head-sha def5678 --no-resume 1 \
+        [--summary "owner merges it by hand"]
+    python -m telegram_bot.core.external_wait_cli register \
         --repo owner/name --source actions-run --run-id 41058887647 \
         --summary "download the bundle and verify it"
     python -m telegram_bot.core.external_wait_cli register \
@@ -87,6 +90,15 @@ that timer is armed the job has not started, so a missing or quiet log is not
 timer unit, not the text, decides. Without these flags the probe is the system
 ``.service`` alone, as before. ``lost`` is confirmed by a second probe a
 moment later, so one racing ``systemctl`` answer does not end the wait.
+
+``--summary`` is required for the GitHub sources (checks, merge queue,
+Actions run; #3247): it is the step the resumed turn takes, and a wait without
+one used to register ``ok`` and then skip the resume (``no_promise_recorded``).
+When the step needs an approval, write that ("ask the owner to approve the
+merge of PR #123") — the resumed turn asks; CI never approves anything. Pass
+``--no-resume 1`` only when nothing should continue: the result is announced
+to the conversation and the session is not resumed (the summary, if given, is
+shown as the note). Registering an open wait again fills in a missing summary.
 
 A new registration for the same PR at a different head supersedes this
 conversation's older pending waits for that PR (#1110): a stale head must
@@ -265,6 +277,29 @@ def _parse_args(argv: Sequence[str]) -> dict[str, Any]:
 
 def _truthy(value: Any) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+_NO_RESUME_NOTE = "; announces the result and does not resume (--no-resume)"
+
+
+def _promise_of(args: dict[str, Any]) -> tuple[str, bool]:
+    """``(summary, no_resume)`` for a GitHub wait; refuses an empty promise (#3247).
+
+    The monitor resumes the conversation with the summary as the next step,
+    and skips the resume when it is empty. Accepting an empty summary returned
+    ``ok`` and a ``wait_id`` for a promise that could never be kept, so the
+    owner later saw "NOT continued — no next step was recorded". A wait that
+    should only announce its result says so with ``--no-resume 1``.
+    """
+    summary = validate_summary(args.get("summary"))
+    no_resume = _truthy(args.get("no_resume"))
+    if not summary and not no_resume:
+        raise ExternalWaitValidationError(
+            "--summary is required: write the step the resumed turn should take "
+            "(when it needs an approval, say so, e.g. \"ask the owner to approve the "
+            "merge of PR #123\"); pass --no-resume 1 only when nothing should continue"
+        )
+    return summary, no_resume
 
 
 def _supersede_stale_waits(
@@ -486,7 +521,7 @@ def _register_actions_run(home: Path, args: dict[str, Any], route: dict[str, Any
     try:
         repo = validate_repo(str(args.get("repo", "")))
         run_id = validate_run_id(args.get("run_id"))
-        summary = validate_summary(args.get("summary"))
+        summary, no_resume = _promise_of(args)
         timeout = float(args.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS))
         wanted_head = str(args.get("head_sha", "") or "").strip()
         wanted_head = validate_head_sha(wanted_head) if wanted_head else ""
@@ -517,6 +552,7 @@ def _register_actions_run(home: Path, args: dict[str, Any], route: dict[str, Any
         run_id=run_id,
         run_label=run.get("name"),
         run_number=run.get("run_number"),
+        no_resume=no_resume,
     )
     if not wait_id:
         _emit({"ok": False, "code": "registry-error"})
@@ -534,9 +570,14 @@ def _register_actions_run(home: Path, args: dict[str, Any], route: dict[str, Any
             "timeout_seconds": int(timeout),
             "source": SOURCE_GITHUB_ACTIONS_RUN,
             "superseded": [],
+            "no_resume": no_resume,
             "message": (
-                "watching the Actions run; conversation resumes when it completes "
-                f"(wait_id={wait_id})"
+                (
+                    "watching the Actions run" + _NO_RESUME_NOTE
+                    if no_resume
+                    else "watching the Actions run; conversation resumes when it completes"
+                )
+                + f" (wait_id={wait_id})"
             ),
         }
     )
@@ -572,8 +613,8 @@ def _cmd_register(home: Path, args: dict[str, Any]) -> int:
     try:
         repo = validate_repo(str(args.get("repo", "")))
         pr_number = validate_pr_number(args.get("pr"))
+        summary, no_resume = _promise_of(args)
         head_sha = resolve_full_head_sha(repo, validate_head_sha(str(args.get("head_sha", ""))))
-        summary = validate_summary(args.get("summary"))
         timeout = float(args.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS))
         source = _source_of(args.get("source"))
     except ExternalWaitValidationError as exc:
@@ -595,6 +636,7 @@ def _cmd_register(home: Path, args: dict[str, Any]) -> int:
         timeout_seconds=timeout,
         poll_interval_seconds=DEFAULT_POLL_INTERVAL_SECONDS,
         source=source,
+        no_resume=no_resume,
     )
     if not wait_id:
         _emit({"ok": False, "code": "registry-error"})
@@ -619,17 +661,21 @@ def _cmd_register(home: Path, args: dict[str, Any]) -> int:
             "timeout_seconds": int(timeout),
             "source": source,
             "superseded": superseded,
+            "no_resume": no_resume,
             "message": (
                 (
-                    "watching the merge queue; conversation resumes when the PR "
-                    f"lands, is dropped, or closes (wait_id={wait_id})"
+                    ("watching the merge queue" + _NO_RESUME_NOTE)
+                    if no_resume
+                    else "watching the merge queue; conversation resumes when the PR lands, is dropped, or closes"
                 )
                 if source == SOURCE_GITHUB_MERGE_QUEUE
                 else (
-                    f"watching GitHub checks; conversation resumes on terminal "
-                    f"state (wait_id={wait_id})"
+                    ("watching GitHub checks" + _NO_RESUME_NOTE)
+                    if no_resume
+                    else "watching GitHub checks; conversation resumes on terminal state"
                 )
-            ),
+            )
+            + f" (wait_id={wait_id})",
         }
     )
     return RC_OK
@@ -657,6 +703,7 @@ def _cmd_list(home: Path) -> int:
                     "resumed": (rec.get("wake") or {}).get("resumed"),
                     "skip_reason": (rec.get("wake") or {}).get("skip_reason"),
                     "manual_ack": isinstance((rec.get("wake") or {}).get("manual_ack"), dict),
+                    "no_resume": bool(rec.get("no_resume")),
                 }
                 for rec in sorted(records, key=lambda r: str(r.get("created_at") or ""))
             ],
