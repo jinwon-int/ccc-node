@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Awaitable, Callable, Mapping
 
+from telegram_bot.core.answer_format import question_rule
 from telegram_bot.core.danso_context_budget import FILE_LIMIT, MIN_MEMORY_FILE, memory_file_budget
 from telegram_bot.core.danso_worker import _read, _stop, _wait_owned
 from telegram_bot.core.memory_audience import MemoryAudience
@@ -26,16 +27,28 @@ def _danso_home(settings: Settings) -> Path | None:
     return Path(state) / "home" if state else None
 
 
-def _memory_budget(settings: Settings) -> int | None:
-    """Room for caller memory beside this node's Danso prompt (#3230); None if unknown."""
+def _context_room(settings: Settings) -> int | None:
+    """Room for the caller context file beside this node's Danso prompt (#3230); None if unknown."""
     home = _danso_home(settings)
     return None if home is None else memory_file_budget(home)
 
 
+def _rule_reserve() -> int:
+    """Bytes the question rule (#3244) and its separator take out of the context file."""
+    rule = question_rule(os.environ)
+    return len(rule.encode("utf-8")) + 2 if rule else 0
+
+
+def _memory_budget(settings: Settings) -> int | None:
+    """Room for caller memory once the question rule has its place (#3230, #3244); None if unknown."""
+    room = _context_room(settings)
+    return None if room is None else room - _rule_reserve()
+
+
 def _context_file_limit(settings: Settings) -> int:
     """Byte limit for one caller context file beside this node's Danso prompt (#3230)."""
-    budget = _memory_budget(settings)
-    return FILE_LIMIT if budget is None else min(FILE_LIMIT, budget)
+    room = _context_room(settings)
+    return FILE_LIMIT if room is None else min(FILE_LIMIT, room)
 
 
 def report_style_context_loader(
@@ -43,27 +56,40 @@ def report_style_context_loader(
     root: Path,
     memory_loader: Callable[[], Awaitable[Path | None]] | None = None,
 ) -> Callable[[], Awaitable[Path | None]]:
-    """Compose style before untrusted memory; keep every audience file separate.
+    """Compose the question rule and style before untrusted memory; keep every audience file separate.
 
-    Invoked for every native dispatch, including resumed turns. The optional
-    style never requires memory mode or access to the private provider HOME.
+    Invoked for every native dispatch, including resumed turns. The question rule
+    (#3244) comes first so a long operator-rules file cannot bury it; memory is
+    sized to leave it room. The optional style never requires memory mode or
+    access to the private provider HOME, and is the first thing dropped when the
+    file would not fit.
     """
     async def load_context() -> Path | None:
         memory = await memory_loader() if memory_loader is not None else None
+        rule = question_rule(os.environ)
         style = read_report_style(Path(settings.claude_settings_path).expanduser().parent,
                                   environ=os.environ)
-        if not style:
+        if not rule and not style:
             return memory
-        body = style + "\n\n"
+        tail: list[str] = []
         if memory is not None:
             data, _ = read_owner_only_bytes(memory, max_bytes=32768, exact_mode=0o600,
                                            require_nonempty=True)
-            body += data.decode("utf-8")
-        if len(body.encode("utf-8")) > _context_file_limit(settings):
+            tail.append(data.decode("utf-8"))
+        limit = _context_file_limit(settings)
+
+        def fits(parts: list[str]) -> bool:
+            return len("\n\n".join(parts).encode("utf-8")) <= limit
+
+        head = [rule] if rule else []
+        if style and fits([*head, style, *tail]):
+            head.append(style)
+        if not head or not fits([*head, *tail]):
             # Native system-context files have a finite budget, shared with the
             # instructions and skill catalog (#3230). Preserve the valid memory
             # snapshot when optional prose policy cannot fit.
             return memory
+        body = "\n\n".join([*head, *tail])
         ensure_private_directory(root)
         target = root / "report-style-context.md"
         atomic_write_text(target, body, mode=0o600)

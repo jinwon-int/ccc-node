@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from telegram_bot.core import danso_context_budget as budget
+from telegram_bot.core.danso_memory import _rule_reserve
 from telegram_bot.core.memory_audience import MemoryAudience
 from test_danso_memory import memory_settings  # noqa: F401
 from test_danso_runtime import configured, anyio_backend  # noqa: F401
@@ -100,13 +101,35 @@ async def test_memory_is_sized_to_the_remaining_room(memory_settings, monkeypatc
     assert await prepare_memory_context(memory_settings, _audience(memory_settings)) is not None
     room = budget.memory_file_budget(home)
     assert budget.MIN_MEMORY_FILE <= room < budget.FILE_LIMIT
-    assert captured["CCC_CODEX_AGENTS_BUDGET_BYTES"] == str(room)
-    assert int(captured["CCC_CODEX_MEMORY_MAX_BYTES"]) == min(room, 24576)
+    # #3244: the question rule takes its place in the same context file first.
+    memory_room = room - _rule_reserve()
+    assert captured["CCC_CODEX_AGENTS_BUDGET_BYTES"] == str(memory_room)
+    assert int(captured["CCC_CODEX_MEMORY_MAX_BYTES"]) == min(memory_room, 24576)
 
 
 @pytest.mark.anyio
 async def test_roomy_node_keeps_the_previous_limits(memory_settings, monkeypatch):  # noqa: F811
     from telegram_bot.core.danso_memory import prepare_memory_context
+    _danso_rules(memory_settings, 100)
+    captured = {}
+
+    async def materialize(path, command, timeout, *, environment):
+        captured.update(environment)
+        file = Path(environment["CCC_DANSO_BOOTSTRAP_CONTEXT_FILE"])
+        file.write_text("memory")
+        file.chmod(0o600)
+        return True
+    monkeypatch.setattr("telegram_bot.core.danso_memory._run_materializer_command", materialize)
+    await prepare_memory_context(memory_settings, _audience(memory_settings))
+    # #3244: a roomy node still gives the question rule its place beside a full-size file.
+    assert captured["CCC_CODEX_AGENTS_BUDGET_BYTES"] == str(budget.FILE_LIMIT - _rule_reserve())
+    assert captured["CCC_CODEX_MEMORY_MAX_BYTES"] == "24576"
+
+
+@pytest.mark.anyio
+async def test_roomy_node_without_question_rule_keeps_the_previous_limits(memory_settings, monkeypatch):  # noqa: F811
+    from telegram_bot.core.danso_memory import prepare_memory_context
+    monkeypatch.setenv("CCC_DANSO_QUESTION_RULE", "0")
     _danso_rules(memory_settings, 100)
     captured = {}
 
