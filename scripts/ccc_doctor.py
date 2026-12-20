@@ -2878,6 +2878,22 @@ class Doctor:
                 return value
         return None
 
+    # Units that can start a bridge at boot. Hande-only nodes start it from
+    # ccc-hande-bridge.service; checking only the Telegram unit warned "no unit
+    # declares it" on nine healthy nodes and never compared the hande unit's
+    # checkout at all (#3249).
+    BRIDGE_BOOT_UNIT_NAMES = ("ccc-telegram-bridge.service", "ccc-hande-bridge.service")
+
+    def bridge_boot_units(self) -> list[Path]:
+        """System and per-user unit files that could start a bridge on boot."""
+
+        units: list[Path] = []
+        for name in self.BRIDGE_BOOT_UNIT_NAMES:
+            units.append(Path("/etc/systemd/system") / name)
+            units.append(Path.home() / ".config/systemd/user" / name)
+            units.extend(sorted(Path("/home").glob(f"*/.config/systemd/user/{name}")))
+        return list(dict.fromkeys(units))
+
     def check_bridge_boot_path(self) -> None:
         """The unit that starts the bridge must point at the live checkout (#55 follow-up).
 
@@ -2902,12 +2918,8 @@ class Doctor:
         if not self.has_systemd():
             self.check_bridge_boot_path_termux(running)
             return
-        units = [Path("/etc/systemd/system/ccc-telegram-bridge.service")]
-        units += sorted(
-            Path("/home").glob("*/.config/systemd/user/ccc-telegram-bridge.service")
-        )
         checked = 0
-        for unit in units:
+        for unit in self.bridge_boot_units():
             declared = self.unit_bridge_root(unit)
             if declared is None:
                 continue

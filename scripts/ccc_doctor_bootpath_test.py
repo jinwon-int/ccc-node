@@ -81,6 +81,11 @@ class BootPathVerdictTest(unittest.TestCase):
         doctor = make_doctor()
         doctor.running_bridge_root = lambda: running  # type: ignore[method-assign]
         doctor.unit_bridge_root = lambda _unit: unit_root  # type: ignore[method-assign]
+        # Hermeticity: the host's real /etc and /home unit files must not
+        # decide the verdict; one stand-in path is enough for these cases.
+        doctor.bridge_boot_units = lambda: [  # type: ignore[method-assign]
+            Path("/etc/systemd/system/ccc-telegram-bridge.service")
+        ]
         # Hermeticity: check_bridge_boot_path branches on the HOST's systemd
         # before touching the stubbed lookups — without this stub the suite
         # leaked into the Termux branch and false-failed on any systemd-less
@@ -114,6 +119,42 @@ class BootPathVerdictTest(unittest.TestCase):
     def test_node_without_a_bridge_is_not_flagged(self) -> None:
         row = self._row(self._run(running=None, unit_root="/opt/ccc-node"))
         self.assertEqual(row.klass, "정상")
+
+
+class HandeBootUnitTest(unittest.TestCase):
+    """Hande-only nodes start the bridge from ccc-hande-bridge.service (#3249)."""
+
+    TELEGRAM = Path("/etc/systemd/system/ccc-telegram-bridge.service")
+    HANDE = Path("/etc/systemd/system/ccc-hande-bridge.service")
+
+    def _run(self, running: str, roots: dict[Path, str | None]) -> Doctor:
+        doctor = make_doctor()
+        doctor.running_bridge_root = lambda: running  # type: ignore[method-assign]
+        doctor.unit_bridge_root = lambda unit: roots.get(unit)  # type: ignore[method-assign]
+        doctor.bridge_boot_units = lambda: [self.TELEGRAM, self.HANDE]  # type: ignore[method-assign]
+        doctor.has_systemd = lambda: True  # type: ignore[method-assign]
+        doctor.check_bridge_boot_path()
+        rows = [r for r in doctor.rows if r.item == "bridge boot path"]
+        self.assertEqual(len(rows), 1, "expected exactly one boot-path row")
+        return rows[0]
+
+    def test_hande_unit_alone_declares_the_bridge(self) -> None:
+        # The fleet false positive: no Telegram unit, a healthy hande unit.
+        row = self._run("/opt/ccc-node", {self.HANDE: "/opt/ccc-node"})
+        self.assertEqual(row.klass, "정상")
+
+    def test_stale_hande_unit_is_manual_action(self) -> None:
+        row = self._run("/opt/ccc-node", {self.HANDE: "/root/ccc-node"})
+        self.assertEqual(row.klass, "수동필요")
+        self.assertIn("ccc-hande-bridge.service", row.status)
+
+    def test_boot_units_cover_both_names(self) -> None:
+        names = {unit.name for unit in make_doctor().bridge_boot_units()}
+        self.assertEqual(
+            names, {"ccc-telegram-bridge.service", "ccc-hande-bridge.service"}
+        )
+        system = [u for u in make_doctor().bridge_boot_units() if u.parent == Path("/etc/systemd/system")]
+        self.assertEqual(len(system), 2)
 
 
 if __name__ == "__main__":
