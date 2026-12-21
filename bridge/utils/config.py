@@ -917,13 +917,13 @@ class Config(
         alias="CCC_CLAUDE_PROGRESS_THINKING",
         description=(
             "Render the progress-update thinking blocks that Claude Fable 5.x / "
-            "Mythos 5.x / Opus 5.5 return between tool calls as user-visible "
+            "Mythos 5.x / Opus 5.5 / 5.6 return between tool calls as user-visible "
             "interim text (#2161). Those models no longer emit that narration "
             "as text blocks; off keeps every thinking block private."
         ),
     )
     claude_progress_thinking_models: str = Field(
-        default="claude-fable-5,claude-mythos-5,claude-opus-5-5",
+        default="claude-fable-5,claude-mythos-5,claude-opus-5-5,claude-opus-5-6",
         alias="CCC_CLAUDE_PROGRESS_THINKING_MODELS",
         description=(
             "Comma-separated model-id prefixes whose non-empty thinking blocks "

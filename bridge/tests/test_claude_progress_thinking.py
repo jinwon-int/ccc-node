@@ -1,6 +1,6 @@
 """#2161: progress-update thinking blocks become user-visible interim text.
 
-On Claude Fable 5.x / Mythos 5.x / Opus 5.5 the narration written between
+On Claude Fable 5.x / Mythos 5.x / Opus 5.5 / 5.6 the narration written between
 tool calls arrives as a non-empty ``thinking`` block right before the
 ``tool_use`` it introduces, not as a ``text`` block. The adapter must route
 those blocks through the text path (own message boundary, so the next tool
@@ -33,6 +33,7 @@ from telegram_bot.core.claude_session_turn_events import (
     is_progress_thinking_model,
     progress_thinking_model_prefixes,
 )
+from telegram_bot.utils.config import Config
 
 FABLE = "claude-fable-5-1"
 NOTE = "브리지 로그를 찾았습니다. 이제 상태 라인을 확인합니다."
@@ -82,6 +83,22 @@ def test_interrupted_sentinel_is_not_narrated() -> None:
         _Host(), FABLE, [ThinkingBlock(thinking=PROGRESS_INTERRUPTED_SENTINEL, signature="sig")]
     )
     assert [type(e) for e in events] == [ReasoningDeltaEvent]
+
+
+def test_progress_note_on_opus_56_is_visible_by_default() -> None:
+    # #3269: switching the main model to Opus 5.6 silently hid the narration.
+    events = _route(
+        _Host(), "claude-opus-5-6", [ThinkingBlock(thinking=NOTE, signature="sig"), _tool()]
+    )
+    assert [type(e) for e in events] == [TextDeltaEvent, MessageCompletedEvent, ToolStartedEvent]
+    assert events[0].text == NOTE
+
+
+def test_config_default_matches_the_adapter_default() -> None:
+    # Two copies of the list: the bridge always passes the config one, so an
+    # entry added only to the constant would change nothing at runtime (#3269).
+    default = Config.model_fields["claude_progress_thinking_models"].default
+    assert progress_thinking_model_prefixes(default) == PROGRESS_THINKING_MODEL_PREFIXES
 
 
 def test_other_models_keep_thinking_private() -> None:
@@ -144,6 +161,7 @@ def test_prefix_helpers() -> None:
     assert is_progress_thinking_model("claude-fable-5-1", prefixes)
     assert is_progress_thinking_model("claude-mythos-5-1", prefixes)
     assert is_progress_thinking_model("claude-opus-5-5", prefixes)
+    assert is_progress_thinking_model("claude-opus-5-6", prefixes)
     assert not is_progress_thinking_model("claude-opus-5", prefixes)
     assert not is_progress_thinking_model("", prefixes)
     assert not is_progress_thinking_model(None, prefixes)
