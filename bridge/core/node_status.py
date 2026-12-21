@@ -5,8 +5,11 @@ checkout state and bridge process (``ccc-bridge-locate.sh --json``), service/
 transport/provider health (``bridge/start.sh --status`` text, parsed), and
 scheduler/task occupancy (``agent-cron.sh status --json``).  On a node whose
 frontend list (#2342) retires Telegram, service health comes from the declared
-frontends' own ``health.json`` instead (#2771).  The module is
-stdlib-only so it also runs remotely over ssh with any python3.
+frontends' own ``health.json`` instead (#2771).  Both are read under the
+bridge process's own user and HOME (``bridge_account``), not the caller's:
+over ssh as root, a bridge running as another user keeps them in its HOME
+(#3219).  The module is stdlib-only so it also runs remotely over ssh with
+any python3.
 
 Principles from issue #1694: every section carries ``status: ok|unknown``
 plus its observation latency; a failed or unparseable collector becomes
@@ -27,6 +30,11 @@ import socket
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Mapping
+
+try:
+    from telegram_bot.core.bridge_account import PROC_ROOT_ENV, resolve_account, self_account
+except ImportError:  # pragma: no cover - worktree aliasing / remote CLI
+    from bridge_account import PROC_ROOT_ENV, resolve_account, self_account  # type: ignore[no-redef]
 
 RUNNER = Callable[[list[str], float], "subprocess.CompletedProcess[bytes]"]
 
@@ -228,6 +236,41 @@ def _retired_telegram_service(
     return service
 
 
+def _frontend_env(env: Mapping[str, str], account: dict[str, Any] | None) -> Mapping[str, str]:
+    """Where the frontend list is read from (#3219).
+
+    An explicit ``CCC_FRONTENDS`` in this process still wins. Otherwise a
+    resolved bridge account's own list applies: its ``CCC_FRONTENDS`` when
+    set, else ``<bridge HOME>/.claude/frontends`` — not the caller's HOME.
+    """
+
+    if account is None or str(env.get("CCC_FRONTENDS", "")).strip():
+        return env
+    return {"CCC_FRONTENDS": str(account.get("frontends") or ""), "HOME": str(account["home"])}
+
+
+def _foreign_probe_block(account: dict[str, Any] | None, bridge_path: str) -> str | None:
+    """Why ``start.sh --status`` must not run on ``bridge_path``, or None.
+
+    ``start.sh`` creates ``<path>/.telegram_bot/logs`` before it reads
+    status. Run as root against another user's bridge path whose directory
+    is missing, that would leave a root-owned directory in that user's HOME
+    — a write this read-only tool must never make (#1694, #3219).
+    """
+
+    if account is None or not hasattr(os, "geteuid") or account.get("uid") == os.geteuid():
+        return None
+    try:
+        present = (Path(bridge_path) / ".telegram_bot" / "logs").is_dir()
+    except OSError:
+        # e.g. a non-root caller and a root bridge: /root is not searchable.
+        # Unknown is not "present" — do not probe.
+        present = False
+    if present:
+        return None
+    return "not probed: bridge runs as another user and its .telegram_bot/logs is missing or unreadable"
+
+
 def collect_local(
     *,
     env: Mapping[str, str] | None = None,
@@ -270,26 +313,47 @@ def collect_local(
         "pid": located.get("pid", "unknown"),
         **{key: value for key, value in section.items()},
     }
+    # Judge by the bridge process's own account, not this process's (#3219):
+    # over ssh as root, a bridge running as another user keeps its pid file,
+    # frontend list and health files under that user's HOME.
+    proc_root = str(environment.get(PROC_ROOT_ENV, "")).strip() or "/proc"
+    account = resolve_account(located.get("pid"), proc_root=proc_root)
+    if account is not None:
+        bridge.update(user=account["user"], uid=account["uid"], home=account["home"], home_source=account["source"])
+    else:
+        own = self_account(environment)
+        bridge.update(user=own["user"], uid=own["uid"], home=str(Path.home()), home_source="self")
     sections["bridge_process"] = bridge
 
-    default_project = str(environment.get("CCC_BRIDGE_DEFAULT_PATH", "")).strip() or str(Path.home())
-    bridge_home = project_path or default_project
-    section, stdout = _run_section(
-        "service",
-        _collector_cmd("bridge_status", repo / "bridge" / "start.sh", environment)
-        + ["--path", bridge_home, "--status"],
-        runner,
-    )
-    service: dict[str, Any] = {**section}
+    explicit = project_path or str(environment.get("CCC_BRIDGE_DEFAULT_PATH", "")).strip()
+    if explicit:
+        bridge_path, frontend_home = explicit, Path(explicit)
+    elif account is not None:
+        bridge_path = str(located.get("projectPath") or "").strip() or account["home"]
+        frontend_home = Path(account["home"])
+    else:
+        bridge_path = str(Path.home())
+        frontend_home = Path(bridge_path)
+    blocked = _foreign_probe_block(account, bridge_path) if not explicit else None
+    if blocked is not None:
+        section, stdout = {"status": "unknown", "error": blocked}, ""
+    else:
+        section, stdout = _run_section(
+            "service",
+            _collector_cmd("bridge_status", repo / "bridge" / "start.sh", environment)
+            + ["--path", bridge_path, "--status"],
+            runner,
+        )
+    service: dict[str, Any] = {**section, "path": bridge_path}
     parsed = _parse_bridge_status(stdout) if section["status"] == "ok" else None
     if parsed is not None:
         service.update(parsed)
     else:
         partial = True
-    frontends = _declared_frontends(environment)
+    frontends = _declared_frontends(_frontend_env(environment, account) if not explicit else environment)
     if frontends is not None and "telegram" not in frontends:
         service.update(
-            _retired_telegram_service(parsed, frontends, Path(bridge_home), _dt.datetime.now().timestamp())
+            _retired_telegram_service(parsed, frontends, frontend_home, _dt.datetime.now().timestamp())
         )
     sections["service"] = service
 

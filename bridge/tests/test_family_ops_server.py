@@ -45,6 +45,8 @@ def ops_env(tmp_path: Path) -> dict[str, str]:
         "CCC_NODE_STATUS_LOCATE": f"bash {bin_dir / 'locate.sh'}",
         "CCC_NODE_STATUS_BRIDGE_STATUS": f"bash {bin_dir / 'bridge-status.sh'}",
         "CCC_NODE_STATUS_AGENT_CRON": f"bash {bin_dir / 'agent-cron.sh'}",
+        # The fixture pid must not resolve against this host's real /proc (#3219).
+        "CCC_BRIDGE_ACCOUNT_PROC_ROOT": str(tmp_path / "no-proc"),
     }
 
 

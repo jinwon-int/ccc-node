@@ -55,7 +55,9 @@ SCHEDULER_JSON = json.dumps(
     }
 )
 
-FLEET_ENV = {"CCC_NODE_ISOLATION_PROFILE": "fleet"}
+# No /proc seam by default: the collector must not read this host's real
+# /proc/<pid> for the fixture pid (#3219 tests below build their own).
+FLEET_ENV = {"CCC_NODE_ISOLATION_PROFILE": "fleet", "CCC_BRIDGE_ACCOUNT_PROC_ROOT": "/nonexistent/ccc-test-proc"}
 
 
 def _completed(cmd: list[str], stdout: str = "", returncode: int = 0, stderr: str = ""):
@@ -97,6 +99,8 @@ def test_collect_local_aggregates_all_sections() -> None:
     assert sections["service"]["telegram"] == "healthy"
     assert sections["service"]["turn_occupancy"].startswith("occupied")
     assert sections["scheduler"]["summary"]["due"] == 1
+    # No readable bridge process: judged as before, and labelled so (#3219).
+    assert sections["bridge_process"]["home_source"] == "self"
     assert all(section["status"] == "ok" for name, section in sections.items() if name != "model")
     # No structured model source yet (#1694): unknown, never guessed.
     assert sections["model"] == {"status": "unknown", "reason": "no structured source"}
@@ -264,6 +268,141 @@ def test_ccc_frontends_env_wins_and_undeclared_keeps_legacy(tmp_path: Path) -> N
     (tmp_path / ".claude" / "frontends").unlink()
     service = collect_local(env=env, runner=runner, project_path=str(tmp_path))["sections"]["service"]
     assert "frontends" not in service and service["healthy"] is False
+
+
+# -- bridge account: judge by the bridge process's user and HOME (#3219) -----
+
+BRIDGE_UID = 61234  # not this test process's uid, nor a real account
+
+
+def _fake_proc(root: Path, pid: int, *, uid: int, environ: dict[str, str] | None, argv: list[str]) -> None:
+    entry = root / str(pid)
+    entry.mkdir(parents=True)
+    (entry / "status").write_text(f"Name:\tpython\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+    (entry / "cmdline").write_bytes(b"\0".join(part.encode() for part in argv) + b"\0")
+    if environ is not None:
+        (entry / "environ").write_bytes(b"\0".join(f"{k}={v}".encode() for k, v in environ.items()) + b"\0")
+
+
+def _dual_domain(tmp_path: Path, *, uid: int = BRIDGE_UID, environ: bool = True, logs_dir: bool = True):
+    """ssh account's HOME (comment-only frontend list) + a bridge user's HOME."""
+
+    caller_home = tmp_path / "caller"
+    (caller_home / ".claude").mkdir(parents=True)
+    (caller_home / ".claude" / "frontends").write_text("# telegram retired\n# matrix  # retired\n", encoding="utf-8")
+    bridge_home = tmp_path / "home" / "bridgeuser"
+    (bridge_home / ".claude").mkdir(parents=True)
+    (bridge_home / ".claude" / "frontends").write_text("# telegram retired\nhande\n", encoding="utf-8")
+    _write_health(bridge_home, "hande")
+    if logs_dir:
+        (bridge_home / ".telegram_bot" / "logs").mkdir(parents=True)
+    proc = tmp_path / "proc"
+    argv = ["/opt/ccc-node/bridge/venv/bin/python", "-m", "telegram_bot", "--path", str(bridge_home)]
+    env_items = {"HOME": str(bridge_home), "USER": "bridgeuser", "SOME_TOKEN": "must-not-leak"}
+    _fake_proc(proc, 123, uid=uid, environ=env_items if environ else None, argv=argv)
+    locate = json.loads(LOCATE_JSON)
+    locate["bridges"][0]["projectPath"] = str(bridge_home)
+    env = {**FLEET_ENV, "HOME": str(caller_home), "CCC_BRIDGE_ACCOUNT_PROC_ROOT": str(proc)}
+    return env, json.dumps(locate), bridge_home
+
+
+def _status_runner(locate: str, probed: list[str]) -> Any:
+    def status(cmd: list[str], timeout: float):
+        probed.append(cmd[cmd.index("--path") + 1])
+        return _completed(cmd, stdout=RETIRED_STATUS_TEXT)
+
+    return _fake_runner({"ccc-bridge-locate": locate, "--status": status, "agent-cron": SCHEDULER_JSON})
+
+
+def test_bridge_running_as_another_user_is_judged_in_its_home(tmp_path: Path, monkeypatch) -> None:
+    """The 2026-12-18 case: root over ssh saw `process not running` and
+    `frontends: {}` for a bridge that runs as another user."""
+
+    monkeypatch.setattr("telegram_bot.core.bridge_account._getpwuid", lambda uid: None)
+    env, locate, bridge_home = _dual_domain(tmp_path)
+    probed: list[str] = []
+    result = collect_local(env=env, runner=_status_runner(locate, probed))
+    bridge = result["sections"]["bridge_process"]
+    assert (bridge["user"], bridge["uid"], bridge["home"], bridge["home_source"]) == (
+        "bridgeuser",
+        BRIDGE_UID,
+        str(bridge_home),
+        "process",
+    )
+    assert probed == [str(bridge_home)]
+    service = result["sections"]["service"]
+    assert service["path"] == str(bridge_home)
+    assert set(service["frontends"]) == {"hande"}  # the bridge's list, not the caller's
+    assert service["frontends"]["hande"]["healthy"] is True
+    assert service["healthy"] is True
+    assert result["status"] == "ok"
+    # Only HOME/USER/LOGNAME/CCC_FRONTENDS are read from the environment.
+    assert "must-not-leak" not in json.dumps(result)
+
+
+def test_unreadable_bridge_environ_falls_back_to_its_passwd_home(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    env, locate, bridge_home = _dual_domain(tmp_path, environ=False)
+    entry = SimpleNamespace(pw_name="bridgeuser", pw_dir=str(bridge_home))
+    monkeypatch.setattr(
+        "telegram_bot.core.bridge_account._getpwuid", lambda uid: entry if uid == BRIDGE_UID else None
+    )
+    probed: list[str] = []
+    result = collect_local(env=env, runner=_status_runner(locate, probed))
+    bridge = result["sections"]["bridge_process"]
+    assert (bridge["user"], bridge["home"], bridge["home_source"]) == ("bridgeuser", str(bridge_home), "passwd")
+    assert result["sections"]["service"]["healthy"] is True
+
+
+def test_foreign_bridge_path_without_logs_dir_is_not_probed(tmp_path: Path, monkeypatch) -> None:
+    """start.sh --status creates .telegram_bot/logs; as root that would leave a
+    root-owned directory in the bridge user's HOME. Report unknown instead."""
+
+    monkeypatch.setattr("telegram_bot.core.bridge_account._getpwuid", lambda uid: None)
+    env, locate, bridge_home = _dual_domain(tmp_path, logs_dir=False)
+    probed: list[str] = []
+    result = collect_local(env=env, runner=_status_runner(locate, probed))
+    service = result["sections"]["service"]
+    assert probed == []
+    assert service["status"] == "unknown"
+    assert service["error"].startswith("not probed")
+    assert not (bridge_home / ".telegram_bot").exists()
+    assert service["frontends"]["hande"]["healthy"] is True  # still read from the bridge HOME
+    assert result["status"] == "unknown"
+
+
+def test_unreadable_foreign_bridge_path_is_not_probed_and_does_not_raise(tmp_path: Path, monkeypatch) -> None:
+    """A non-root caller and a root bridge: checking /root/... raises
+    PermissionError. The collector must report unknown, not fail the call."""
+
+    monkeypatch.setattr("telegram_bot.core.bridge_account._getpwuid", lambda uid: None)
+    env, locate, _ = _dual_domain(tmp_path)
+    real_is_dir = Path.is_dir
+
+    def is_dir(self: Path) -> bool:
+        if ".telegram_bot" in self.parts:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    probed: list[str] = []
+    result = collect_local(env=env, runner=_status_runner(locate, probed))
+    assert probed == []
+    assert result["sections"]["service"]["error"].startswith("not probed")
+    assert result["status"] == "unknown"
+
+
+def test_bridge_on_the_callers_own_account_is_probed_directly(tmp_path: Path, monkeypatch) -> None:
+    """Root VPS and Termux nodes: the bridge runs as the ssh account itself."""
+
+    monkeypatch.setattr("telegram_bot.core.bridge_account._getpwuid", lambda uid: None)
+    env, locate, bridge_home = _dual_domain(tmp_path, uid=os.geteuid(), logs_dir=False)
+    probed: list[str] = []
+    result = collect_local(env=env, runner=_status_runner(locate, probed))
+    assert probed == [str(bridge_home)]
+    assert result["sections"]["bridge_process"]["home_source"] == "process"
+    assert result["status"] == "ok"
 
 
 def test_policy_denied() -> None:

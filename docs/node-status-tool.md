@@ -12,6 +12,7 @@ tool lands separately.
 | Path | Role |
 |---|---|
 | `bridge/core/node_status.py` | Common collectors + ssh aggregation. stdlib-only. |
+| `bridge/core/bridge_account.py` | Bridge account resolver (user · HOME of the bridge process, #3219). stdlib-only; also behind `scripts/ccc-bridge-account.sh`. |
 | `bridge/core/family_ops_server.py` | `family-ops` stdio MCP server (`node_status`). |
 | `bridge/core/mcp_stdio.py` | Shared MCP stdio framing/protocol (also used by `family-skills`). |
 | `scripts/ccc-node-status.py` | JSON CLI; `stdout` results only, `stderr` diagnostics. |
@@ -26,8 +27,9 @@ tool lands separately.
   "status": "ok",
   "sections": {
     "source":         {"head": "...", "branch": "main", "dirty": 0, "status": "ok", "latency_ms": 12},
-    "bridge_process": {"running": true, "pid": 123, "status": "ok"},
-    "service":        {"bot_status": "available", "service": "available", "telegram": "healthy",
+    "bridge_process": {"running": true, "pid": 123, "user": "root", "uid": 0, "home": "/root",
+                       "home_source": "process", "status": "ok"},
+    "service":        {"path": "/root", "bot_status": "available", "service": "available", "telegram": "healthy",
                        "piri": "healthy", "turn_occupancy": "...", "healthy": true, "status": "ok"},
     "scheduler":      {"summary": {"total": 2, "due": 1}, "at": "...", "status": "ok"},
     "model":          {"status": "unknown", "reason": "no structured source"}
@@ -43,6 +45,35 @@ Sources (all read-only, reused — nothing new is probed):
   (Telegram), provider-adjacent health (Piri), turn occupancy (parsed
   text; never request/message bodies),
 - `scripts/agent-cron.sh status --json` → task occupancy summary.
+
+### Whose HOME (#3219)
+
+Service and frontend state are judged under the **bridge process's own
+account**, not the caller's. Run over ssh as root on a node whose bridge runs
+as another user, the old code read root's HOME and reported the bridge as
+`unavailable (process not running)` with `frontends: {}`.
+
+- `bridge_process.user` · `uid` · `home` · `home_source` come from the
+  located bridge PID: `process` = `HOME` from `/proc/<pid>/environ` (same
+  user or root), `passwd` = the uid's passwd home when the environment is not
+  readable, `self` = no readable bridge process — judged as before, under this
+  process's HOME. Only `HOME`, `USER`, `LOGNAME` and `CCC_FRONTENDS` are read
+  from that environment.
+- `start.sh --status` gets the bridge's own `--path` (else its HOME);
+  `service.path` shows which. The frontend list is the bridge's
+  `CCC_FRONTENDS`, else `<bridge HOME>/.claude/frontends` (a `CCC_FRONTENDS`
+  set for this process still wins), and each frontend's `health.json` is read
+  under the bridge HOME. An explicit project path (`CCC_BRIDGE_DEFAULT_PATH`)
+  keeps the old behavior.
+- `start.sh` creates `<path>/.telegram_bot/logs` before it reads status. When
+  the bridge runs as another user and that directory is missing, the probe is
+  skipped (`service.status: unknown`, `error: not probed: …`) rather than
+  leave a root-owned directory in that user's HOME.
+
+Rollouts and fleet checks use the same resolver through
+`scripts/ccc-bridge-account.sh` (`--field home`; exit 0 resolved · 2 no
+running bridge · 4 ambiguous). On a peer, without depending on where its
+checkout lives: `ssh <node> python3 - --field home < bridge/core/bridge_account.py`.
 
 Every section carries `status: ok|unknown` and, when ok, its latency. A
 timeout, nonzero exit, unparseable or oversize output becomes `unknown`

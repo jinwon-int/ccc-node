@@ -732,7 +732,7 @@ ok "fleet notes: the bridge still routes general search to SearXNG first (notes 
 ok "fleet notes: the cheatsheet template points at the notes and carries no routing lines" \
   'grep -q "^- \*\*웹 라우팅\*\*: .*플릿 공통 안내" "$ROOT/claude/hooks/tools-cheatsheet.md" && ! grep -qE "^- \*\*(웹검색|개발 자료|웹 fetch/scrape)\*\*" "$ROOT/claude/hooks/tools-cheatsheet.md"'
 ok "fleet notes: the bridge-account rule for fleet rollouts and checks is shipped (#3219)" \
-  'grep -q "실제 브리지 프로세스의 사용자·HOME" "$ROOT/claude/hooks/lib/tools-fleet-notes.txt" && grep -qF "</dev/null" "$ROOT/claude/hooks/lib/tools-fleet-notes.txt"'
+  'grep -q "실제 브리지 프로세스의 사용자·HOME" "$ROOT/claude/hooks/lib/tools-fleet-notes.txt" && grep -qF "scripts/ccc-bridge-account.sh" "$ROOT/claude/hooks/lib/tools-fleet-notes.txt" && grep -qF "</dev/null" "$ROOT/claude/hooks/lib/tools-fleet-notes.txt"'
 # #3183: the shared-phone rule reaches existing nodes only through these notes
 # (the cheatsheet is seeded once): phone-adb first, a direct link disconnected.
 ok "fleet notes: the shipped file names phone-adb and the disconnect rule for a direct link" \
