@@ -17,7 +17,9 @@
 #      EXCEPT push / fleet-alert relay / webhook nudge, plus a last drop-in pinning
 #      CCC_PUSH_ENABLED=false. So the hande bridge gets exactly the provider,
 #      model, effort, execution profile and allowlist the Matrix bridge has.
-#   4. ~/.claude/frontends += hande; ~/.claude/self-update.services += unit;
+#   4. ~/.claude/frontends += hande (a node with no list gets `telegram` too — the
+#      implicit default every reader assumes — unless it has a Telegram retirement
+#      marker, #3252); ~/.claude/self-update.services += unit;
 #      ~/.claude/self-update.prepare-cmd = `exec bash <checkout>/scripts/
 #      bridge-venv-generation.sh` ONLY when that file does not exist yet (#3185 c):
 #      the unit runs <checkout>/bridge/venv directly, so a lock change reaches it
@@ -219,6 +221,21 @@ EOF
 say "drop-ins: copied=$copied skipped=$skipped (+ hande pin)"
 
 # ---- 4. operator lists -------------------------------------------------------------
+# #3252: with no frontend list every reader assumes the Telegram bridge runs (ccc-doctor
+# frontends() → None, fleet-bridge-watch / node_status fallbacks). Creating the list with
+# only `hande` would silently retire that channel from every check, so a missing list
+# keeps its meaning: `telegram` is declared too — unless the node already carries a
+# Telegram retirement marker (state/telegram-retire-*, the watcher's own fallback).
+keep_implicit_telegram() { # <frontends file> <installer name>
+  local file="$1" by="$2" marker
+  [ -e "$file" ] && return 0
+  for marker in "$CLAUDE_DIR"/state/telegram-retire-*; do
+    if [ -d "$marker" ]; then say "frontends: no list and Telegram retired (${marker##*/}) — declaring hande only"; return 0; fi
+  done
+  say "frontends: no list yet — declaring the implicit Telegram bridge too (drop the line if this node has none)"
+  append_once "$file" "telegram" "# $(date +%F) no frontend list before hande: the implicit Telegram bridge stays declared (ccc-node #3252, $by)"
+}
+keep_implicit_telegram "$CLAUDE_DIR/frontends" install-hande-bridge.sh
 append_once "$CLAUDE_DIR/frontends" "hande" "# $(date +%F) hande frontend (ccc-node #2380, install-hande-bridge.sh)"
 append_once "$CLAUDE_DIR/self-update.services" "$UNIT_NAME" "# $(date +%F) hande frontend unit (ccc-node #2380, install-hande-bridge.sh)"
 

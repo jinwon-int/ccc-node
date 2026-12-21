@@ -23,7 +23,8 @@
 #      no socket_group), approval/tool timeouts, steward on.
 #   3. runit service $SVDIR/ccc-hande-bridge/{run,finish,log/run} (+ `down` with
 #      --no-start) and the socket dir $PREFIX/var/run/ccc-hande (0700).
-#   4. ~/.claude/frontends += hande (the restart-cmd termux-restart-frontends.sh
+#   4. ~/.claude/frontends += hande (a node with no list gets `telegram` too unless it
+#      has a Telegram retirement marker, #3252; the restart-cmd termux-restart-frontends.sh
 #      follows bridge-current for ccc-hande-bridge once the service dir exists).
 #   5. Readiness report (sv status, socket, health.json).
 #
@@ -216,6 +217,21 @@ elif [ "$DRY_RUN" = 0 ] && [ -e "$SVC_DIR/down" ]; then
 fi
 
 # ---- 4. operator list ----------------------------------------------------------------------
+# #3252: with no frontend list every reader assumes the Telegram bridge runs (ccc-doctor
+# frontends() → None, fleet-bridge-watch / node_status fallbacks). Creating the list with
+# only `hande` would silently retire that channel from every check, so a missing list
+# keeps its meaning: `telegram` is declared too — unless the node already carries a
+# Telegram retirement marker (state/telegram-retire-*, the watcher's own fallback).
+keep_implicit_telegram() { # <frontends file> <installer name>
+  local file="$1" by="$2" marker
+  [ -e "$file" ] && return 0
+  for marker in "$CLAUDE_DIR"/state/telegram-retire-*; do
+    if [ -d "$marker" ]; then say "frontends: no list and Telegram retired (${marker##*/}) — declaring hande only"; return 0; fi
+  done
+  say "frontends: no list yet — declaring the implicit Telegram bridge too (drop the line if this node has none)"
+  append_once "$file" "telegram" "# $(date +%F) no frontend list before hande: the implicit Telegram bridge stays declared (ccc-node #3252, $by)"
+}
+keep_implicit_telegram "$CLAUDE_DIR/frontends" install-hande-bridge-termux.sh
 append_once "$CLAUDE_DIR/frontends" "hande" "# $(date +%F) hande frontend (ccc-node #2526, install-hande-bridge-termux.sh)"
 
 # ---- 5. start + report -----------------------------------------------------------------------

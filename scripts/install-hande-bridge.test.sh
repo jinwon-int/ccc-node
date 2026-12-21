@@ -156,6 +156,19 @@ out2="$(run_install --node nodea --family-user @kid:hande --family-user @mom:han
 ok "second run exits 0" '[ "$rc" = 0 ]'
 ok "second run does not duplicate list lines" '[ "$(grep -cx hande "$CLAUDE/frontends")" = 1 ] && [ "$(grep -cx ccc-hande-bridge.service "$CLAUDE/self-update.services")" = 1 ]'
 
+# ---- #3252: no frontend list → the implicit Telegram bridge stays declared ------------------
+mv "$CLAUDE/frontends" "$TMP/frontends.keep"
+out3="$(run_install --node nodea --family-user @kid:hande --family-user @mom:hande 2>&1)"; rc=$?
+ok "#3252 no list: telegram is declared before hande (meaning kept)" \
+  '[ "$rc" = 0 ] && [ "$(grep -v "^#" "$CLAUDE/frontends" | tr "\n" " ")" = "telegram hande " ] && grep -q "declaring the implicit Telegram bridge" <<<"$out3"'
+rm -f "$CLAUDE/frontends"; mkdir -p "$CLAUDE/state/telegram-retire-20261026"
+out3="$(run_install --node nodea --family-user @kid:hande --family-user @mom:hande 2>&1)"; rc=$?
+ok "#3252 no list + Telegram retirement marker: hande only" \
+  '[ "$rc" = 0 ] && [ "$(grep -v "^#" "$CLAUDE/frontends" | tr "\n" " ")" = "hande " ] && grep -q "Telegram retired (telegram-retire-20261026)" <<<"$out3"'
+rm -rf "$CLAUDE/state/telegram-retire-20261026"; rmdir "$CLAUDE/state" 2>/dev/null || true
+mv "$TMP/frontends.keep" "$CLAUDE/frontends"
+ok "#3252 an existing list is never given telegram" '! grep -qx telegram "$CLAUDE/frontends"'
+
 # ---- --room / --no-start --------------------------------------------------------------
 : > "$CALLS"
 out3="$(run_install --node nodeb --room agent --no-start 2>&1)"; rc=$?
