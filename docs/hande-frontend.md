@@ -106,7 +106,7 @@ prompt-level guard; tool use in the turn is still governed by the node's normal 
   wins) gives the model one tool, `send_to_user(message)`
   (`mcp__bridge__send_to_user`, `core/send_to_user.py`), for content the owner must receive
   exactly as written before the turn ends — text to paste elsewhere, exact values.
-  - Why: on Claude Fable 5.x / Mythos 5.x / Opus 5.5, text written between tool calls comes
+  - Why: on Claude Fable 5.x / Mythos 5.x / Opus 5.5 / 5.6, text written between tool calls comes
     back as a progress-update `thinking` block once it is longer than a sentence or two, and
     that block is a short summary (#2161 posts it as the interim bubble). A 2 KB body arrived
     as two lines, and sending it again did not help. Tool inputs are never summarized.

@@ -42,7 +42,7 @@ logger = logging.getLogger("telegram_bot.core.claude_runtime")
 
 INTERRUPTED_ERROR_CODE = "interrupted"
 
-# #2161: on Claude Fable 5 / 5.1, Mythos 5.x and Opus 5.5 the text the model
+# #2161: on Claude Fable 5 / 5.1, Mythos 5.x and Opus 5.5 / 5.6 the text the model
 # writes *between tool calls* no longer arrives as ``text`` blocks — the API
 # returns it as a signed progress-update ``thinking`` block placed right before
 # the ``tool_use`` it introduces (``thinking.display: "updates"``; reasoning
@@ -55,6 +55,7 @@ PROGRESS_THINKING_MODEL_PREFIXES: tuple[str, ...] = (
     "claude-fable-5",
     "claude-mythos-5",
     "claude-opus-5-5",
+    "claude-opus-5-6",
 )
 # The API's stand-in text for a progress block cut off by max_tokens / context
 # window / stop_sequence: not a note the user should read.
