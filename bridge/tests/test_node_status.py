@@ -372,6 +372,27 @@ def test_foreign_bridge_path_without_logs_dir_is_not_probed(tmp_path: Path, monk
     assert result["status"] == "unknown"
 
 
+def test_unreadable_foreign_bridge_path_is_not_probed_and_does_not_raise(tmp_path: Path, monkeypatch) -> None:
+    """A non-root caller and a root bridge: checking /root/... raises
+    PermissionError. The collector must report unknown, not fail the call."""
+
+    monkeypatch.setattr("telegram_bot.core.bridge_account._getpwuid", lambda uid: None)
+    env, locate, _ = _dual_domain(tmp_path)
+    real_is_dir = Path.is_dir
+
+    def is_dir(self: Path) -> bool:
+        if ".telegram_bot" in self.parts:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    probed: list[str] = []
+    result = collect_local(env=env, runner=_status_runner(locate, probed))
+    assert probed == []
+    assert result["sections"]["service"]["error"].startswith("not probed")
+    assert result["status"] == "unknown"
+
+
 def test_bridge_on_the_callers_own_account_is_probed_directly(tmp_path: Path, monkeypatch) -> None:
     """Root VPS and Termux nodes: the bridge runs as the ssh account itself."""
 

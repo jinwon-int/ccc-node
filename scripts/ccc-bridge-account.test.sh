@@ -10,7 +10,7 @@ SUT="$HERE/ccc-bridge-account.sh"
 PY="$HERE/../bridge/core/bridge_account.py"
 pass=0; fail=0
 okc() { if [ "$1" = "$2" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: $3 (got=[$1] want=[$2])"; fi; }
-okg() { if printf '%s\n' "$1" | grep -qx -- "$2"; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: $3 (no line [$2] in: $(printf '%s' "$1" | tr '\n' ' '))"; fi; }
+okg() { if grep -qx -- "$2" <<<"$1"; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: $3 (no line [$2] in: $(printf '%s' "$1" | tr '\n' ' '))"; fi; }
 
 command -v python3 >/dev/null 2>&1 || { echo "SKIP: python3 not available"; echo "PASS=0 FAIL=0"; exit 0; }
 

@@ -260,9 +260,15 @@ def _foreign_probe_block(account: dict[str, Any] | None, bridge_path: str) -> st
 
     if account is None or not hasattr(os, "geteuid") or account.get("uid") == os.geteuid():
         return None
-    if (Path(bridge_path) / ".telegram_bot" / "logs").is_dir():
+    try:
+        present = (Path(bridge_path) / ".telegram_bot" / "logs").is_dir()
+    except OSError:
+        # e.g. a non-root caller and a root bridge: /root is not searchable.
+        # Unknown is not "present" — do not probe.
+        present = False
+    if present:
         return None
-    return "not probed: bridge runs as another user and its .telegram_bot/logs is missing"
+    return "not probed: bridge runs as another user and its .telegram_bot/logs is missing or unreadable"
 
 
 def collect_local(
