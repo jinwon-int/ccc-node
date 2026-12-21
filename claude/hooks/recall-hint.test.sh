@@ -100,5 +100,5 @@ ok "report: hints 2, calls 2 (excluded session dropped), mcp 1 · cli 1, 1 hint 
 txt="$(python3 -I "$LIB" report 14)"
 ok "report text form prints the review list" '[[ "$txt" == *"원문 검색 호출 2"* ]] && [ "$(grep -c "^  - " <<<"$txt")" = 2 ]'
 
-echo "recall-hint: $pass passed, $fail failed"
+echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]
