@@ -472,6 +472,38 @@ needs no tuning: a query is one short input. Re-indexing an existing palace is
 a separate, one-off step (MemPalace's `repair rebuild-index` uses the same
 client and cannot resume).
 
+### Recall hint for the verbatim layer (#3131)
+
+A session can search past conversations (MCP `mcp__mempalace-light__palace_query`,
+or the `mempalace search` CLI), but agents rarely choose to: a recall question
+("the indexing we ran before — how far did it get?") is answered from the Wiki
+and nunchi even when the transcript would settle it. `hooks/recall-hint.sh`
+(`UserPromptSubmit`, after the skill router) is the push side for that one
+decision. When the operator's own words carry a recall cue (「지난번」, 「있잖아」,
+「전에 … 했던」, "last time", …) it injects one line naming the search tool —
+the MCP tool when `mempalace-light` is registered in `~/.claude.json`, otherwise
+the CLI. Nothing is searched or invoked, and the Wiki-first order is unchanged.
+
+It is on only where the palace embeds through a local server
+(`embedding_model: "openai-compat"` in the MemPalace config; the stock English
+MiniLM index scored 0.263 top-5 on the #3131 Korean recall set, so pointing an
+agent at it would teach it to ignore the hint). It stays silent for unattended
+print runs (`CLAUDE_CODE_ENTRYPOINT=sdk-cli`, unless
+`CCC_RECALL_HINT_UNATTENDED=allow`), external events and fleet notices, text
+inside a Hande reply quote or a `>` line, and pasted text over 2,000 characters.
+The cues are conservative: 「배포 전에 확인해」 ("before X") and imperatives such
+as 「전에 말해줘」 or 「기억해 둬」 do not fire.
+
+Ledgers are body-free: `state/recall-hint/hints.jsonl` (time, session, cue id,
+tool kind) and `state/recall-hint/seen.json` (prompts scored per KST day).
+`python3 ~/.claude/hooks/lib/recall_hint.py report [days] [--json]` joins them
+with the transcripts: hints, verbatim-search calls (MCP and CLI), calls within
+30 minutes after a hint in the same session, and the (session, time) list for a
+manual check of whether a result was used. Sessions listed in
+`state/recall-hint/exclude-sessions.txt` (tool checks) are left out. Kill switch:
+`CCC_RECALL_HINT=0` or `state/recall-hint/off`; `CCC_RECALL_HINT=force` skips the
+palace check.
+
 ### Managed gotgan refresh (#2331 P3-2)
 
 `gotgan` (곳간) is nunchi's own verbatim store (`hooks/nunchi/gotgan.py`,
