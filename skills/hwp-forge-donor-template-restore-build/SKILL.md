@@ -1,6 +1,6 @@
 ---
 name: hwp-forge-donor-template-restore-build
-description: Produce a Korean HWP/HWPX document that inherits an institutional form's exact formatting on Linux without Hangul Office, by choosing between template-inheritance build (hwp-forge hwpx_template_build.py) and donor-restore surgery (reuse a known-good prior .hwpx as donor and edit Contents/section0.xml while reusing its paraPr/charPr/borderFill IDs), then verifying with an independent parser. Use when asked to generate, revise, or re-issue a .hwp/.hwpx report or official form (기관 양식, 보고서, 붙임 서식) on a server, when a previous revision must be amended in place, or when hand-written zip/XML surgery scripts keep being re-invented per document.
+description: Produce a Korean HWP/HWPX document that inherits an institutional form's exact formatting on Linux without Hangul Office, by first applying the repository's designated default report template (hwp-forge onepage_build.py) for new reports, otherwise choosing between template-inheritance build (hwp-forge hwpx_template_build.py) and donor-restore surgery (reuse a known-good prior .hwpx as donor and edit Contents/section0.xml while reusing its paraPr/charPr/borderFill IDs), then verifying with an independent parser. Use when asked to generate, revise, or re-issue a .hwp/.hwpx report or official form (기관 양식, 보고서, 붙임 서식) on a server, when a previous revision must be amended in place, or when hand-written zip/XML surgery scripts keep being re-invented per document.
 ---
 
 # hwp-forge donor/template restore & build
@@ -10,9 +10,16 @@ description: Produce a Korean HWP/HWPX document that inherits an institutional f
 
 ## 경로 선택 (먼저 결정)
 
+**새 보고서는 기본 보고서 양식이 먼저다.** hwp-forge README 「경로 선택」과
+`specs/onepage-report/README.md` 머리가 정본이다 — 거기서 기본으로 지정한 양식이 있으면
+따로 지시가 없는 한 그 양식(`tools/onepage_build.py` + 기준 양식)으로 만들고, 스펙 머리의
+예외(공문, 이전 정본 개정, 한 쪽에 담을 수 없는 여러 쪽 문서, 지정 양식)일 때만 아래 표의
+다른 경로를 고른다.
+
 | 상황 | 경로 | 도구 |
 |---|---|---|
-| 기관 양식 `.hwp`만 있고 새 문서를 만든다 | **양식 상속** | `tools/hwpx_template_build.py` |
+| **새 보고서 (기본)** | **기본 보고서 양식** | `tools/onepage_build.py` 내용.py 출력.hwpx — 견본 `examples/onepage-report/content.py`를 복사해 글·숫자만 바꿈 |
+| 기본 양식의 예외(공문·여러 쪽 문서 등)이고 기관 양식 `.hwp`가 있다 | **양식 상속** | `tools/hwpx_template_build.py` |
 | 같은 문서의 **이전 정본 `.hwpx`**가 있고 개정본을 낸다 | **도너 복원 수술** | 도너 zip 열어 `Contents/section0.xml` 직접 편집 |
 | 양식도 이전본도 없다 | from-scratch (서식 근사치) | `tools/build_hwp.py` |
 
