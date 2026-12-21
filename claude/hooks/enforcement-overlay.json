@@ -79,6 +79,11 @@
           },
           {
             "type": "command",
+            "command": "bash /root/.claude/hooks/recall-hint.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
             "command": "bash /root/.claude/hooks/delegated-reply.sh",
             "timeout": 5
           }
