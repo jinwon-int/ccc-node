@@ -850,6 +850,17 @@ def test_siri_origin_body_puts_the_no_approval_rules_in_front() -> None:
         assert needle in SIRI_ORIGIN_RULES
 
 
+def test_siri_question_rule_asks_for_a_spoken_first_line() -> None:
+    # family-messenger#1142 / #3253: the app reads only the `[음성]` first line aloud, so the rule must
+    # ask for it — short, plain, no choices or approval wording — and keep details below it.
+    question = next(line for line in SIRI_ORIGIN_RULES.splitlines() if line.startswith("- [Siri·질문]"))
+    for needle in ("첫 줄", "`[음성] <결론 1~2문장>`", "120자 이내", "번호 선택지", "승인 문구", "한데에서 확인할 것이 N개", "그 아래 줄"):
+        assert needle in question, needle
+    assert "앞 300자" not in SIRI_ORIGIN_RULES
+    # The record rule is unchanged.
+    assert "- [Siri·기록]: 내용을 기록으로 덧붙이기만 한다. 기존 기록을 고치거나 지우지 않고, 어디에 남겼는지 한 줄로 답한다." in SIRI_ORIGIN_RULES
+
+
 def test_hande_turn_body_applies_both_fences_without_mixing() -> None:
     assert hande_turn_body("hello") == "hello"
     assert hande_turn_body("[Siri·질문] 오늘 일정?").startswith(SIRI_ORIGIN_RULES)
