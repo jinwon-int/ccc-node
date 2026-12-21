@@ -910,7 +910,7 @@ else:
 d = mod.Doctor(repo, repo / ".claude", "settings")
 d.check_nunchi_collection()
 r = d.rows[0] if d.rows else None
-print(json.dumps({"klass": r.klass, "status": r.status} if r else {"klass": "none", "status": "none"}, ensure_ascii=False))
+print(json.dumps({"klass": r.klass, "status": r.status, "action": r.action} if r else {"klass": "none", "status": "none"}, ensure_ascii=False))
 PY_EOF
 run_nc() {  # <provider> <cron-text> <status-json> <mp-path|empty> [path] [ingest-json]
   CCC_DOCTOR_BRIDGE_ENVIRON_FILE="" \
@@ -1034,6 +1034,14 @@ rm -f "$nc_aud/private-x/nunchi/ingest.status.json"
 # (fail-closed) — the doctor must call that a defect, not stay silent.
 sed 's/r = d.rows\[0\] if d.rows else None/r = next((x for x in d.rows if x.item == "nunchi claude audience map"), None)/' \
   "$TMP/nunchi-collection.py" > "$TMP/nunchi-audience-map.py"
+run_map_env() {  # like run_map, but keeps the caller's CCC_DOCTOR_BRIDGE_ENVIRON_FILE
+  CCC_BRIDGE_MEMORY_AUDIENCE_ROOT="${3:-$map_aud}" CCC_DOCTOR_BRIDGE_PROJECT_ROOT="$TMP/nc-home" \
+  ND_PROVIDER="$1" ND_CRON="$2" ND_STATUS_JSON="" ND_MP="$nbin/mempalace" \
+  ND_HOME="$TMP/nc-home" ND_PATH="$nbin:/usr/bin:/bin" ND_INGEST_JSON="$fresh_ingest" \
+  ND_CRONTAB="$nbin/crontab" ND_CRON_STORE="$TMP/nc-cron" ND_STATUS="$TMP/nc-status.json" \
+  NUNCHI_COLL_REPO="$nrepo" DOCTOR_PY="$ROOT/scripts/ccc_doctor.py" \
+  python3 "$TMP/nunchi-audience-map.py" 2>/dev/null
+}
 run_map() {  # <provider> <cron-text> [bridge-audience-root]
   CCC_DOCTOR_BRIDGE_ENVIRON_FILE="" \
   CCC_BRIDGE_MEMORY_AUDIENCE_ROOT="${3:-$map_aud}" CCC_DOCTOR_BRIDGE_PROJECT_ROOT="$TMP/nc-home" \
@@ -1066,6 +1074,17 @@ ok "claude audience-scoped lane with a valid sidecar is 정상 and body-free (co
 nc="$(run_map claude "$claude_scoped_cron" "$TMP/some-other-root")"
 ok "cron audience root that differs from the bridge root is a DEFECT naming the bridge root" \
   'jq -e ".klass == \"경고\" and (.status | contains(\"differs from the bridge\"))" <<<"$nc" >/dev/null'
+# #3251: on a Danso bridge the Claude lane only ever sees A2A worker sessions
+# (no audience, no sidecar). Re-applying or "serve one Claude turn" is wrong
+# advice there — docs/memory.md removes such a lane.
+nc="$(run_map danso "$claude_scoped_cron")"
+ok "scoped claude lane on a danso bridge is a DEFECT that recommends --remove, not a bridge update" \
+  'jq -e ".klass == \"경고\" and (.status | contains(\"bridge runs '"'"'danso'"'"'\") and contains(\"structurally 0\")) and (.action | contains(\"install-nunchi.sh --remove\") and (contains(\"serve one Claude turn\") | not))" <<<"$nc" >/dev/null'
+mkdir -p "$TMP/map-env"
+printf 'CCC_AGENT_PROVIDER=danso\0CCC_BRIDGE_MEMORY_MODE=audience-scoped\0' > "$TMP/map-env/bridge-danso"
+nc="$(CCC_DOCTOR_BRIDGE_ENVIRON_FILE="$TMP/map-env/bridge-danso" run_map_env claude "$claude_scoped_cron")"
+ok "the running bridge's provider (danso) wins over the doctor env (claude) for the audience-map row" \
+  'jq -e ".klass == \"경고\" and (.action | contains(\"install-nunchi.sh --remove\"))" <<<"$nc" >/dev/null'
 nc="$(run_map codex "$codex_cron")"
 ok "non-claude, non-scoped lanes get no audience-map row" \
   'jq -e ".klass == \"none\"" <<<"$nc" >/dev/null'
@@ -1111,6 +1130,13 @@ run_scope() {  # <provider> <cron-text> <bridge-memory-mode|empty> [bridge-envir
 nc="$(run_scope claude "$claude_cron" audience-scoped)"
 ok "audience-scoped bridge with a non-scoped claude lane is a DEFECT naming the re-scope procedure" \
   'jq -e ".klass == \"경고\" and (.status | contains(\"DEFECT\") and contains(\"node-wide store\") and contains(\"claude\"))" <<<"$nc" >/dev/null'
+ok "the claude-bridge re-scope advice still names --audience-scoped" \
+  'jq -e ".action | contains(\"--claude --audience-scoped\")" <<<"$nc" >/dev/null'
+# #3251: the same non-scoped claude lane on a Danso bridge must not be told to
+# re-apply --claude --audience-scoped (collection would drop to 0) — remove it.
+nc="$(run_scope danso "$claude_cron" audience-scoped)"
+ok "non-scoped claude lane on a danso bridge: DEFECT that recommends --remove, not --audience-scoped" \
+  'jq -e ".klass == \"경고\" and (.status | contains(\"DEFECT\")) and (.action | contains(\"install-nunchi.sh --remove\") and (contains(\"--audience-scoped\") | not))" <<<"$nc" >/dev/null'
 nc="$(run_scope codex "$codex_cron" audience-scoped)"
 ok "audience-scoped bridge with a non-scoped codex lane is a DEFECT too" \
   'jq -e ".klass == \"경고\" and (.status | contains(\"DEFECT\") and contains(\"codex\"))" <<<"$nc" >/dev/null'

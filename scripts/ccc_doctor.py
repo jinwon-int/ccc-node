@@ -6719,6 +6719,24 @@ class Doctor:
         root_match = re.search(r"\bCCC_NUNCHI_AUDIENCE_ROOT=(\S+)", cron)
         root = root_match.group(1).strip("\"'") if root_match else None
         item = "nunchi claude audience map"
+        runtime = self._lane_runtime_provider()
+        if configured == "claude" and runtime != "claude":
+            # #3251: the per-turn sidecar is written only by a Claude bridge turn.
+            # On a bridge serving another provider (a Danso bridge whose Claude
+            # runs only as an A2A worker) none will ever appear, and the worker
+            # sessions carry no audience — re-applying or "serving one Claude
+            # turn" cannot fix it. docs/memory.md: such lanes are removed.
+            self.add(
+                "경고",
+                item,
+                f"DEFECT: the bridge runs '{runtime}', which never writes Claude "
+                "session->audience sidecars — the audience-scoped Claude lane is "
+                "structurally 0 (worker sessions carry no audience and are skipped)",
+                "remove the lane with scripts/install-nunchi.sh --remove and quarantine "
+                "the node-wide store (docs/memory.md 'Re-scoping a non-scoped lane'); "
+                "audience-less worker sessions are not collected (#3251)",
+            )
+            return
         reapply = (
             "scripts/install-nunchi.sh --apply --claude --audience-scoped "
             f"{root or '<absolute-memory-audience-root>'}"
@@ -6794,7 +6812,19 @@ class Doctor:
             )
             return
         root = self._bridge_memory_audience_root()
-        if configured in {"claude", "piri"}:
+        runtime = self._lane_runtime_provider()
+        if configured in {"claude", "piri"} and runtime != configured:
+            # #3251: a scoped claude/piri lane is fed only by that provider's own
+            # bridge turns (Claude: per-turn sidecars; Piri: per-scope
+            # transcripts). On a bridge serving another provider — a Danso
+            # bridge with Claude A2A workers — re-scoping leaves collection at 0.
+            fix = (
+                f"the bridge runs '{runtime}', so a scoped {configured} lane never fills: "
+                "remove it with scripts/install-nunchi.sh --remove and quarantine the "
+                "node-wide store (docs/memory.md 'Re-scoping a non-scoped lane'); "
+                "audience-less worker sessions are not collected (#3251)"
+            )
+        elif configured in {"claude", "piri"}:
             fix = (
                 f"re-run scripts/install-nunchi.sh --apply --{configured} --audience-scoped "
                 f"{root}; then quarantine the node-wide store and re-route ingested jobs "
@@ -6929,6 +6959,19 @@ class Doctor:
         _data_dir, files = self._bridge_env_files()
         value = next((v for v in (_dotenv_value(f, key) for f in files) if v), None)
         return (value, "file") if value else (None, None)
+
+    def _lane_runtime_provider(self) -> str:
+        """Provider the bridge serves, for judging which nunchi lane can fill (#3251).
+
+        The running bridge's own ``CCC_AGENT_PROVIDER`` wins (a unit
+        ``EnvironmentFile=`` can differ from this doctor's env); otherwise the
+        doctor's provider, which ``check_bridge_status`` already aligned with the
+        bridge's status output.
+        """
+        value, source = self._bridge_env_lookup("CCC_AGENT_PROVIDER")
+        if source == "process" and value:
+            return value.strip().lower()
+        return self.provider
 
     def _bridge_env_value(self, key: str) -> str | None:
         """One bridge setting (see ``_bridge_env_lookup`` for the order)."""
