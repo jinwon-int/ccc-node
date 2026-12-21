@@ -222,6 +222,11 @@ node-wide store. With fresh approval for the live node:
    --<claude|piri> --audience-scoped <bridge audience root>` (the root the
    doctor row names). Codex/Danso have no scoped lane: `scripts/install-nunchi.sh
    --remove` instead.
+   A Claude/Piri lane on a bridge that serves **another** provider — e.g. a
+   Danso bridge whose Claude runs only as an A2A worker — is removed too, not
+   re-scoped: a scoped Claude lane fills only from sidecars a Claude bridge turn
+   writes, and worker sessions carry no audience, so re-scoping leaves
+   collection at 0. Those worker sessions are not collected (#3251).
 2. **Quarantine the node-wide store.** Move `facts.db`, `snapshot.md` and the
    lane's seen list (`ingested-files`; `piri-seen` on a Piri lane) from
    `~/.nunchi` into an owner-only (0700) quarantine
