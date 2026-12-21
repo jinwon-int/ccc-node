@@ -2,10 +2,11 @@
 // phone-search (#3206) — fleet-internal search API over the fleet's Android
 // phones. Each query drives a phone's real Chrome over CDP, in a throwaway
 // (isolated, cookie-less) browser context, and returns the mobile results page
-// as JSON: [{title, url, snippet}]. Shopping engines (#3218: coupang,
-// naver_shopping, aliexpress) add product fields when the page shows them:
+// as JSON: [{title, url, snippet}]. Shopping engines (#3218: naver_shopping,
+// aliexpress) add product fields when the page shows them:
 // price, original_price, coupon_price, discount, rating, reviews, sold,
-// sellers, badges, price_text. Sponsored products are dropped.
+// sellers, badges, price_text. Sponsored products are dropped. The coupang
+// engine is off (#3256): Coupang's terms forbid automated access, see RETIRED_ENGINES.
 //
 // Path per query (same as phone-browser-mcp, #2522):
 //   this node --ssh -L--> phone 127.0.0.1:<pp> --adb forward-->
@@ -14,7 +15,7 @@
 // Usage:
 //   phone_search.mjs serve   [--config F] [--listen 127.0.0.1:8791]
 //   phone_search.mjs query   [--config F] [--engine ENGINE] [--device NAME] [-n N] <query...>
-//                            ENGINE: naver|google|coupang|naver_shopping|aliexpress
+//                            ENGINE: naver|google|naver_shopping|aliexpress
 //   phone_search.mjs status  [--config F]
 //   phone_search.mjs usage   [--config F] [--days N]   (count-only daily usage, #3234; also GET /usage?days=N)
 //
@@ -58,7 +59,15 @@ export const DEFAULTS = Object.freeze({
   usage_keep_days: 90,
 });
 
-export const ENGINES = Object.freeze(["naver", "google", "coupang", "naver_shopping", "aliexpress"]);
+export const ENGINES = Object.freeze(["naver", "google", "naver_shopping", "aliexpress"]);
+
+// Engines that were switched off on purpose. A request for one is refused with
+// this reason (400) before any device is picked, so no phone opens the site.
+export const RETIRED_ENGINES = Object.freeze({
+  coupang: "engine coupang is off (#3256): Coupang's terms of use forbid robots, scrapers and other " +
+    "automated access without its prior approval, for its web and app alike (#3255). " +
+    "For Korean shopping prices use naver_shopping or aliexpress",
+});
 
 // ---------------------------------------------------------------- pure helpers
 
@@ -94,8 +103,6 @@ export function buildSearchUrl(engine, query) {
   const q = encodeURIComponent(String(query));
   if (engine === "naver") return `https://m.search.naver.com/search.naver?where=m&query=${q}`;
   if (engine === "google") return `https://www.google.com/search?q=${q}&hl=ko&gl=kr`;
-  // m.coupang.com/nm/search redirects here; going direct avoids reading the page mid-redirect.
-  if (engine === "coupang") return `https://www.coupang.com/np/search?q=${q}`;
   // The shopping tab of Naver search: msearch.shopping.naver.com sends a
   // logged-out (isolated) browser to the login page, this tab does not.
   if (engine === "naver_shopping") return `https://m.search.naver.com/search.naver?where=m_shop&query=${q}`;
@@ -103,7 +110,7 @@ export function buildSearchUrl(engine, query) {
   throw new Error(`unknown engine: ${engine}`);
 }
 
-export const SHOPPING_ENGINES = Object.freeze(["coupang", "naver_shopping", "aliexpress"]);
+export const SHOPPING_ENGINES = Object.freeze(["naver_shopping", "aliexpress"]);
 
 /** 19800 -> "19,800" (no locale data needed). */
 export function groupDigits(n) {
@@ -291,7 +298,7 @@ const NAVER_EXTRACT = `(() => {
 // Shopping pages (#3218) render their product list after the document loads:
 // each extractor first waits until the product count stops changing (at most
 // 10 s, or until a block page shows), then reads the DOM. Read-only: no click,
-// scroll or input. Helpers shared by the three page scripts:
+// scroll or input. Helpers shared by the page scripts:
 const SHOP_PRELUDE = String.raw`
   const num = (s) => { const m = /(\d[\d,]*)/.exec(String(s || '')); return m ? Number(m[1].replace(/,/g, '')) : null; };
   const lines = (e) => ((e && e.innerText) || '').split('\n').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
@@ -307,53 +314,6 @@ const SHOP_PRELUDE = String.raw`
     }
   };
 `;
-
-// Coupang (2026 www layout, also served to mobile Chrome): one product = one
-// li.ProductUnit_productUnit__*; sponsored ones carry sourceType=srp_product_ads
-// and a "광고" line. Delivery badges are images; their file names say which.
-// Coupang's refusals seen so far: Akamai's English "Access Denied" page and,
-// once a home IP has been refused for a while, its own Korean page (title
-// "쿠팡!", "요청하신 페이지의 사용권한이 없습니다 … 사용권한이 제한된 페이지",
-// 2026-12-18). Both are blocks: the device rests and nothing is cached.
-export const COUPANG_BLOCK_TEXT = /Access Denied|You don't have permission to access|비정상적인 접근|자동입력 방지|보안문자|사용권한이 없습니다|사용권한이 제한된/;
-const COUPANG_EXTRACT = String.raw`(async () => {` + SHOP_PRELUDE + String.raw`
-  const blocked = () => document.title === 'Access Denied' || new RegExp(` + JSON.stringify(COUPANG_BLOCK_TEXT.source) + String.raw`).test(bodyHead());
-  const cards = () => document.querySelectorAll('li[class*="ProductUnit_productUnit"]');
-  await waitStable(() => cards().length, 10000, blocked);
-  const out = [];
-  for (const li of cards()) {
-    const a = li.querySelector('a[href*="/vp/products/"]'); if (!a) continue;
-    let u; try { u = new URL(a.href, location.href); } catch (e) { continue; }
-    const ls = lines(li);
-    if (u.searchParams.get('sourceType') === 'srp_product_ads' || ls.includes('광고')) continue;
-    const pid = (/\/vp\/products\/(\d+)/.exec(u.pathname) || [])[1]; if (!pid) continue;
-    const q = new URLSearchParams();
-    for (const k of ['itemId', 'vendorItemId']) if (u.searchParams.get(k)) q.set(k, u.searchParams.get(k));
-    const name = li.querySelector('[class*="productName"]'); const img = li.querySelector('img[alt]');
-    const title = ((name && name.innerText) || (img && img.getAttribute('alt')) || '').trim();
-    const pa = li.querySelector('[class*="PriceArea"]');
-    const del = pa && pa.querySelector('del');
-    const original = del ? num(del.innerText) : null;
-    const pls = lines(pa);
-    const amounts = pls.filter((s) => /^[\d,]+\s*원$/.test(s)).map(num).filter((v) => v !== original);
-    const price = amounts.length ? amounts[amounts.length - 1] : null;
-    const discount = pls.find((s) => /^\d{1,2}%$/.test(s)) || null;
-    const box = li.querySelector('[class*="ProductRating"]');
-    const star = box && box.querySelector('[aria-label]');
-    const rating = star ? Number(star.getAttribute('aria-label')) : null;
-    const rv = /\(([\d,]+)\)/.exec((box && box.innerText) || '');
-    const badges = [];
-    for (const im of li.querySelectorAll('img')) {
-      const s = im.getAttribute('src') || '';
-      const b = /rocket_merchant/i.test(s) ? '판매자로켓' : /fresh/i.test(s) ? '로켓프레시' : /global|jikgu|overseas/i.test(s) ? '로켓직구' : /rocket/i.test(s) ? '로켓배송' : null;
-      if (b) badges.push(b);
-    }
-    for (const s of ls) if ((/도착/.test(s) && s.length <= 20) || s === '무료배송' || /^(일시)?품절/.test(s)) badges.push(s);
-    out.push({ title, url: 'https://www.coupang.com/vp/products/' + pid + (String(q) ? '?' + q : ''), price, original_price: original, discount,
-      rating: rating > 0 ? rating : null, reviews: rv ? num(rv[1]) : null, badges });
-  }
-  return { url: location.href, title: document.title, captcha: blocked(), results: out };
-})()`;
 
 // Naver search, shopping tab (2026, obfuscated classes): a product card links
 // to cr*.shopping.naver.com/…/bridge/… (or a smartstore/brand store); sponsored
@@ -432,7 +392,7 @@ const ALIEXPRESS_EXTRACT = String.raw`(async () => {` + SHOP_PRELUDE + String.ra
 
 export const EXTRACTORS = Object.freeze({
   naver: NAVER_EXTRACT, google: GOOGLE_EXTRACT,
-  coupang: COUPANG_EXTRACT, naver_shopping: NAVER_SHOPPING_EXTRACT, aliexpress: ALIEXPRESS_EXTRACT,
+  naver_shopping: NAVER_SHOPPING_EXTRACT, aliexpress: ALIEXPRESS_EXTRACT,
 });
 
 /** Shown with every result of an engine (where its numbers need a caveat). */
@@ -998,6 +958,7 @@ export class PhoneSearch {
   }
 
   async searchOnce(query, { engine = "naver", n = this.cfg.max_results, device, resolve = true } = {}) {
+    if (Object.hasOwn(RETIRED_ENGINES, engine)) throw Object.assign(new Error(RETIRED_ENGINES[engine]), { http: 400 });
     if (!ENGINES.includes(engine)) throw Object.assign(new Error(`engine must be one of ${ENGINES.join(", ")}`), { http: 400 });
     query = String(query ?? "").trim();
     if (!query || query.length > 200) throw Object.assign(new Error("query must be 1..200 chars"), { http: 400 });

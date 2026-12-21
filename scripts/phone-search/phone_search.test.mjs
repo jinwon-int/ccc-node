@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import {
-  COUPANG_BLOCK_TEXT, DEFAULTS, ENGINES, ENGINE_NOTES, EXTRACTORS, PhoneSearch, SHOPPING_ENGINES, USAGE_SCHEMA, UsageCounter,
+  DEFAULTS, ENGINES, ENGINE_NOTES, EXTRACTORS, PhoneSearch, RETIRED_ENGINES, SHOPPING_ENGINES, USAGE_SCHEMA, UsageCounter,
   addUsage, buildSearchUrl, cacheKey, eligibility, emptyUsage,
   groupDigits, inWindow, isGoogleRedirect, kstDate, kstMinutes, loadConfig, mobileUserAgent, normalizeResults,
   parseProbe, parseWindow, pickDevice, pruneUsage, shopFields, shopSnippet, shouldCache, shq, sshArgv, summarizeUsage,
@@ -41,7 +41,6 @@ test("buildSearchUrl encodes the query per engine", () => {
 });
 
 test("shopping engines (#3218): entry pages, one extractor per engine", () => {
-  assert.equal(buildSearchUrl("coupang", "보조 배터리"), "https://www.coupang.com/np/search?q=%EB%B3%B4%EC%A1%B0%20%EB%B0%B0%ED%84%B0%EB%A6%AC");
   // the Naver search shopping tab, not msearch.shopping.naver.com (that one sends a logged-out browser to log in)
   assert.equal(buildSearchUrl("naver_shopping", "a&b"), "https://m.search.naver.com/search.naver?where=m_shop&query=a%26b");
   assert.equal(buildSearchUrl("aliexpress", " usb c  케이블 "),
@@ -54,14 +53,26 @@ test("shopping engines (#3218): entry pages, one extractor per engine", () => {
   assert.match(ENGINE_NOTES.aliexpress, /logged-out/);
 });
 
-test("coupang refusal pages are blocks, a results page is not (2026-12-18)", () => {
-  // Coupang's own Korean refusal page, seen after its Akamai "Access Denied" page
-  assert.match("요청하신 페이지의 사용권한이 없습니다. 쿠팡을 찾아주신 고객님, 입력하신 페이지주소는 사용권한이 제한된 페이지입니다.", COUPANG_BLOCK_TEXT);
-  assert.match("Access Denied You don't have permission to access", COUPANG_BLOCK_TEXT);
-  assert.doesNotMatch("판매자 가입 고객센터 회원가입 로그인 전체 쿠팡플레이 로켓배송 '보조배터리' 필터 무료배송 카테고리", COUPANG_BLOCK_TEXT);
-  // the page script carries the same pattern
-  assert.ok(EXTRACTORS.coupang.includes(JSON.stringify(COUPANG_BLOCK_TEXT.source)));
-  assert.doesNotThrow(() => new Function(`return ${EXTRACTORS.coupang};`));
+test("coupang is off (#3256): refused with the reason before any device, page or cache", async () => {
+  assert.ok(!ENGINES.includes("coupang"));
+  assert.ok(!SHOPPING_ENGINES.includes("coupang"));
+  assert.equal(EXTRACTORS.coupang, undefined, "no page script for coupang");
+  assert.throws(() => buildSearchUrl("coupang", "x"), /unknown engine/);
+  for (const e of Object.keys(RETIRED_ENGINES)) assert.ok(!ENGINES.includes(e), `${e} is retired, not an engine`);
+  assert.match(RETIRED_ENGINES.coupang, /#3256/);
+  assert.match(RETIRED_ENGINES.coupang, /naver_shopping/);
+
+  const dir = usageTmp("retired");
+  const ps = new PhoneSearch({ ...DEFAULTS, devices: [] }, { usage: new UsageCounter({ ...DEFAULTS, usage_dir: dir }) });
+  Object.defineProperty(ps.cfg, "devices", { get() { throw new Error("a device was looked at"); } });
+  ps.cache = { get() { throw new Error("the cache was looked at"); } };
+  const refused = (e) => e.http === 400 && /engine coupang is off \(#3256\)/.test(e.message);
+  await assert.rejects(ps.searchOnce("보조배터리", { engine: "coupang" }), refused);
+  await assert.rejects(ps.search("보조배터리", { engine: "coupang", device: "p1" }), refused);
+  const d = JSON.parse(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), "utf8"));
+  assert.deepEqual(d.by_outcome, { bad_request: 1 });
+  assert.deepEqual(d.by_engine, { other: { bad_request: 1 } }, "a retired name is counted as other, like any unknown engine");
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test("shouldCache: only answers with results", () => {
@@ -101,13 +112,13 @@ test("shopFields keeps well-formed product fields only", () => {
 
 test("normalizeResults: product fields pass through and fill an empty snippet", () => {
   const out = normalizeResults([
-    { title: "보조배터리 A", url: "https://www.coupang.com/vp/products/1", price: 19800, original_price: 98550, discount: "79%", rating: 5, reviews: 11860, badges: ["판매자로켓"], junk: "x" },
+    { title: "보조배터리 A", url: "https://shop.example/p/1", price: 19800, original_price: 98550, discount: "79%", rating: 5, reviews: 11860, badges: ["무료배송"], junk: "x" },
     { title: "B", url: "https://e.example/b", snippet: "given", price: 1000 },
   ], 5);
   assert.deepEqual(out[0], {
-    title: "보조배터리 A", url: "https://www.coupang.com/vp/products/1",
-    snippet: "19,800원 · 정가 98,550원 · 79% · ★5 (11,860) · 판매자로켓",
-    price: 19800, original_price: 98550, discount: "79%", rating: 5, reviews: 11860, badges: ["판매자로켓"],
+    title: "보조배터리 A", url: "https://shop.example/p/1",
+    snippet: "19,800원 · 정가 98,550원 · 79% · ★5 (11,860) · 무료배송",
+    price: 19800, original_price: 98550, discount: "79%", rating: 5, reviews: 11860, badges: ["무료배송"],
   });
   assert.equal(out[1].snippet, "given");
   assert.equal(out[1].price, 1000);
@@ -294,12 +305,12 @@ test("addUsage: counts per outcome/engine/device; live time only for real page l
   addUsage(d, { engine: "naver", device: "p1", outcome: "ok", took_ms: 1000 });
   addUsage(d, { engine: "naver", device: "p1", outcome: "empty", took_ms: 3000 });
   addUsage(d, { engine: "naver", outcome: "cached" });
-  addUsage(d, { engine: "coupang", device: "p2", outcome: "blocked" });
+  addUsage(d, { engine: "naver_shopping", device: "p2", outcome: "blocked" });
   addUsage(d, { engine: "bing<script>", outcome: "bad_request" });
   addUsage(d, { engine: "google", outcome: "weird" });
   assert.equal(d.total, 6);
   assert.deepEqual(d.by_outcome, { ok: 1, empty: 1, cached: 1, blocked: 1, bad_request: 1, error: 1 });
-  assert.deepEqual(d.by_engine, { naver: { ok: 1, empty: 1, cached: 1 }, coupang: { blocked: 1 }, other: { bad_request: 1 }, google: { error: 1 } });
+  assert.deepEqual(d.by_engine, { naver: { ok: 1, empty: 1, cached: 1 }, naver_shopping: { blocked: 1 }, other: { bad_request: 1 }, google: { error: 1 } });
   assert.deepEqual(d.by_device, { p1: { ok: 1, empty: 1 }, p2: { blocked: 1 } });
   assert.deepEqual(d.live_ms, { naver: { count: 2, sum: 4000, max: 3000 } });
 });
@@ -314,7 +325,7 @@ test("PhoneSearch.search counts successes and failures without storing request t
   ps.searchOnce = async (q, o) => ({ engine: o.engine, query: q, device: "p1", took_ms: 9, cached: true, results: [{ title: "t", url: "u" }] });
   await ps.search("secret again", { engine: "google" });
   ps.searchOnce = async () => { throw Object.assign(new Error("block on p2"), { http: 503, usage: "blocked", device: "p2" }); };
-  await assert.rejects(ps.search("secret blocked", { engine: "coupang" }), /block on p2/);
+  await assert.rejects(ps.search("secret blocked", { engine: "naver_shopping" }), /block on p2/);
   ps.searchOnce = async () => { throw Object.assign(new Error("engine must be one of …"), { http: 400 }); };
   await assert.rejects(ps.search("secret bad", { engine: "bing-secret-engine", device: "secret-device" }), /engine must be/);
 
@@ -324,7 +335,7 @@ test("PhoneSearch.search counts successes and failures without storing request t
   assert.equal(d.schema, USAGE_SCHEMA);
   assert.equal(d.total, 4);
   assert.deepEqual(d.by_outcome, { ok: 1, cached: 1, blocked: 1, bad_request: 1 });
-  assert.deepEqual(d.by_engine, { naver: { ok: 1 }, google: { cached: 1 }, coupang: { blocked: 1 }, other: { bad_request: 1 } });
+  assert.deepEqual(d.by_engine, { naver: { ok: 1 }, google: { cached: 1 }, naver_shopping: { blocked: 1 }, other: { bad_request: 1 } });
   assert.deepEqual(d.by_device, { p1: { ok: 1 }, p2: { blocked: 1 } }, "cached hits and request-named devices are not filed under a device");
   assert.deepEqual(d.live_ms, { naver: { count: 1, sum: 1234, max: 1234 } });
   assert.equal(fs.statSync(path.join(dir, "2026-12-19.json")).mode & 0o777, 0o600);
@@ -385,7 +396,7 @@ test("summarizeUsage totals the last N KST days, zero-filling missing ones", () 
   const c = (iso) => new UsageCounter({ usage_dir: dir }, { now: () => Date.parse(iso) });
   c("2026-12-17T03:00:00Z").record({ engine: "naver", device: "p1", outcome: "ok", took_ms: 1000 });
   c("2026-12-19T03:00:00Z").record({ engine: "naver", device: "p2", outcome: "ok", took_ms: 3000 });
-  c("2026-12-19T03:00:01Z").record({ engine: "coupang", device: "p2", outcome: "blocked" });
+  c("2026-12-19T03:00:01Z").record({ engine: "naver_shopping", device: "p2", outcome: "blocked" });
   c("2026-12-10T03:00:00Z").record({ engine: "google", outcome: "ok", took_ms: 5 }); // outside the window
   const s = summarizeUsage(dir, { days: 3, now: Date.parse("2026-12-19T10:00:00Z") });
   assert.equal(s.from, "2026-12-17");

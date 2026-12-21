@@ -10,7 +10,7 @@ crawler.
 ```
 phone_search.mjs serve  [--config F] [--listen 127.0.0.1:8791]   # HTTP API
 phone_search.mjs query  [--config F] [--engine ENGINE] [--device NAME] [-n N] <words...>
-                        # ENGINE: naver | google | coupang | naver_shopping | aliexpress
+                        # ENGINE: naver | google | naver_shopping | aliexpress
 phone_search.mjs status [--config F]                              # per-device verdicts
 phone_search.mjs usage  [--config F] [--days N]                   # count-only usage, last N KST days (default 7)
 phone_search_mcp.mjs                                              # MCP stdio tool -> serve
@@ -33,16 +33,14 @@ entry page sent the isolated browser to a login page (no rest; the entry URL nee
 
 | `engine` | Entry page | Results |
 |---|---|---|
-| `coupang` | `www.coupang.com/np/search` | products; delivery badges (로켓배송 · 판매자로켓 · 로켓직구 · 로켓프레시 from the badge images, arrival day, 무료배송) |
 | `naver_shopping` | Naver search's shopping tab (`m.search.naver.com/search.naver?where=m_shop`) | price-comparison products (lowest price, `sellers`) and single-store products (sale and coupon price); links are Naver's own shopping redirects |
 | `aliexpress` | `ko.aliexpress.com/w/wholesale-…` | products in KRW; `price_text` keeps the page wording (e.g. `₩1,517 · ₩707 가격 인하`) and the response carries a `note` |
 
 Each product carries, when the page shows it: `price` (KRW integer), `original_price`,
 `coupon_price`, `discount` (`"79%"`), `rating` (0–5), `reviews`, `sold` (`"10만+"`), `sellers`
 (price comparison), `badges`, `price_text`. `snippet` is the same information on one line, so a
-caller that reads only `title/url/snippet` still sees the price. Sponsored products (Coupang
-`srp_product_ads`, Naver `ader.naver.com`, a "광고" line) are dropped, and Coupang/AliExpress
-links lose their tracking parameters.
+caller that reads only `title/url/snippet` still sees the price. Sponsored products (Naver
+`ader.naver.com`, a "광고" line) are dropped, and AliExpress links lose their tracking parameters.
 
 Limits worth knowing:
 
@@ -55,10 +53,11 @@ Limits worth knowing:
   stops changing (at most 10 s), so a shopping query takes about 20–30 s.
 - Results are cached for `cache_ttl_sec` (1 h) like any other query — but an answer with no
   results is never cached (it may be a refusal page the extractor did not recognise).
-- Coupang refuses a home IP quickly: about seven searches in an hour on 2026-12-18 got first
-  Akamai's "Access Denied" and then Coupang's own Korean page ("요청하신 페이지의 사용권한이
-  없습니다 … 사용권한이 제한된 페이지"), still refused 34 minutes later. Both count as a block
-  (the device rests). All phones share that IP: use `coupang` sparingly.
+- **There is no Coupang engine (#3256).** Coupang's terms of use forbid robots, scrapers and
+  other automated access without its prior approval, for its web and app alike (#3255), and its
+  `robots.txt` allows `/np/search` to named search engines only. `engine=coupang` is refused
+  with that reason (400) before any phone is used (`RETIRED_ENGINES`). Coupang had also refused
+  the phones' shared home IP after about seven searches in an hour on 2026-12-18 (#3224).
 
 MCP: `claude mcp add -s user phone-search -- node <checkout>/scripts/phone-search/phone_search_mcp.mjs`
 (the tool forwards to `PHONE_SEARCH_URL`, default `http://127.0.0.1:8791`, so every session shares
@@ -146,7 +145,7 @@ Every search — through `serve` or a CLI `query` — adds one count to a file p
 ```
 {"schema":"phone-search.usage.v1","date":"2026-12-19","tz":"Asia/Seoul","total":4,
  "by_outcome":{"ok":2,"cached":1,"blocked":1},
- "by_engine":{"naver":{"ok":2,"cached":1},"coupang":{"blocked":1}},
+ "by_engine":{"naver":{"ok":2,"cached":1},"naver_shopping":{"blocked":1}},
  "by_device":{"<config name>":{"ok":2,"blocked":1}},
  "live_ms":{"naver":{"count":2,"sum":9100,"max":5200}},"updated_at":"…"}
 ```
