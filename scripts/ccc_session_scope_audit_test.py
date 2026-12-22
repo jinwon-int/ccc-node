@@ -203,9 +203,14 @@ class Apply(StoreFixture):
 
     def test_apply_refuses_while_the_bridge_runs(self):
         bridge = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)", "telegram_bot"]
+            [sys.executable, "-c", "import time; print('up', flush=True); time.sleep(60)", "telegram_bot"],
+            stdout=subprocess.PIPE,
         )
+        self.addCleanup(bridge.stdout.close)
         try:
+            # Popen can return before /proc/<pid>/cmdline shows the child's own
+            # arguments (it reads as empty). Once the child prints, they are there (#3162).
+            self.assertEqual(bridge.stdout.readline(), b"up\n")
             (self.data_dir / "bot.pid").write_text(f"{bridge.pid}\n", encoding="utf-8")
             before = self.store.read_bytes()
             code, out = self.run_main("--apply")
