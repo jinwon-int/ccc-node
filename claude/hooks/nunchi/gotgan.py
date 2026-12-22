@@ -440,12 +440,26 @@ def _drop_path(c, path):
         _drop_chunk(c, rid)
 
 
-def index_file(c, provider, path, root, scope, max_bytes=None):
+def _message(provider, raw):
+    """parse_line for one raw transcript line; None when it is not JSON."""
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return None
+    return parse_line(provider, d)
+
+
+def index_file(c, provider, path, root, scope, max_bytes=None, run_bytes=None):
     """Index the unread tail of one transcript.
 
     Returns ``(chunks_added, bytes_consumed, pending)``; ``pending`` is True
     when ``max_bytes`` stopped the read before EOF, i.e. the file still has
     unread complete lines for the next run.
+
+    A transcript to be read again from the start is read whole or not at all.
+    Its stored rows are the only copy once it expires, so they stay until a run
+    has room for the file; one larger than ``run_bytes``, a whole run, is read
+    in its turn all the same.
     """
     st = _safe_regular(path, root)
     if st is None:
@@ -458,7 +472,10 @@ def index_file(c, provider, path, root, scope, max_bytes=None):
     if row:
         _size, prev_off, inode, prev_skip = row
         if inode != st.st_ino or st.st_size < prev_off:
+            if max_bytes is not None and max_bytes < st.st_size <= (run_bytes or 0):
+                return 0, 0, True
             _drop_path(c, key)          # rewritten/rotated → reindex from scratch
+            max_bytes = None
         else:
             offset = prev_off
             skip = skip or (prev_skip or 0)
@@ -466,51 +483,43 @@ def index_file(c, provider, path, root, scope, max_bytes=None):
         return 0, 0, False
     seq0 = c.execute("SELECT COALESCE(MAX(seq), -1) FROM chunks WHERE path=?",
                      (key,)).fetchone()[0] + 1
-    added = 0
-    with open(key, "rb") as fh:
-        fh.seek(offset)
-        if max_bytes is None:
-            data = fh.read()
-        else:
-            data = fh.read(max_bytes)
-            # A single line longer than the slice would never gain a newline
-            # and the offset would never move: finish that one line so every
-            # run makes progress, even if it overshoots the budget once.
-            if data and b"\n" not in data:
-                data += fh.readline()
-    pending = offset + len(data) < st.st_size
-    # Only complete lines are consumed; a half-written tail waits for next run.
-    end = data.rfind(b"\n")
-    if end < 0:
-        return 0, 0, False
-    consumed = data[:end + 1]
+    added = used = 0
+    pending = False
     session_default = Path(key).stem
     seq = seq0
-    for raw in consumed.splitlines():
-        try:
-            d = json.loads(raw)
-        except ValueError:
-            continue
-        parsed = parse_line(provider, d)
-        if not parsed:
-            continue
-        role, text, ts, session = parsed
-        if skip:
-            continue
-        if role == "USER" and (text or "").lstrip().startswith(_SELF_PROMPTS):
-            skip = 1                     # synthesis session: drop it whole
-            _drop_path(c, key)
-            continue
-        body = _clean(text)
-        if not body:
-            continue
-        for part in pieces(body):
-            added += _insert(c, provider, scope, session or session_default, key, seq,
-                             ts, role, part)
-            seq += 1
+    with open(key, "rb") as fh:
+        fh.seek(offset)
+        for raw in fh:                   # line by line: memory stays flat for any file size
+            if not raw.endswith(b"\n"):
+                break                    # a half-written tail waits for the next run
+            # The first line is read even if it is longer than the budget:
+            # otherwise the offset would never move past it.
+            if max_bytes is not None and used and used + len(raw) > max_bytes:
+                pending = True
+                break
+            used += len(raw)
+            parsed = _message(provider, raw)
+            if not parsed:
+                continue
+            role, text, ts, session = parsed
+            if skip:
+                continue
+            if role == "USER" and (text or "").lstrip().startswith(_SELF_PROMPTS):
+                skip = 1                 # synthesis session: drop it whole
+                _drop_path(c, key)
+                continue
+            body = _clean(text)
+            if not body:
+                continue
+            for part in pieces(body):
+                added += _insert(c, provider, scope, session or session_default, key, seq,
+                                 ts, role, part)
+                seq += 1
+    if not used:
+        return 0, 0, False
     c.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?,?)",
-              (key, provider, st.st_size, offset + len(consumed), st.st_ino, time.time(), skip))
-    return (0 if skip else added), len(consumed), pending
+              (key, provider, st.st_size, offset + used, st.st_ino, time.time(), skip))
+    return (0 if skip else added), used, pending
 
 
 def index_dir(provider, root, scope="", run_bytes=None):
@@ -531,7 +540,7 @@ def index_dir(provider, root, scope="", run_bytes=None):
             # tree reports 0 pending even when the loop stopped early.
             pending_files += sum(1 for q in paths[i:] if _has_unread(c, q, root))
             break
-        n, used, pending = index_file(c, provider, p, root, scope, remaining)
+        n, used, pending = index_file(c, provider, p, root, scope, remaining, budget)
         c.commit()
         total += n
         files += 1 if n else 0

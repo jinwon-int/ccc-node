@@ -602,7 +602,10 @@ installer's environment — either way the value is recorded in the install
 record, so a self-update replay keeps it, #2475). The per-file byte offset resumes where the previous
 run stopped, so a first index on a node with years of rollouts drains across
 hourly runs — `files_pending > 0` in the status means the backlog is still
-draining, not that the lane is stuck. `CCC_NUNCHI_GOTGAN_PYTHON` (or `--gotgan-python /abs/path`) pins the
+draining, not that the lane is stuck. A transcript that has to be read again
+from the start is read whole or not at all: it keeps its stored rows until a
+run has room for it, and one larger than a whole budget is read in its turn
+anyway, line by line. `CCC_NUNCHI_GOTGAN_PYTHON` (or `--gotgan-python /abs/path`) pins the
 interpreter; otherwise `~/.venv-gotgan/bin/python` is used when present, else
 the harness `python3`. Any Python 3 with SQLite FTS5 will do: since schema 2
 (#3294) gotgan loads no vector model, because the static vectors it used to

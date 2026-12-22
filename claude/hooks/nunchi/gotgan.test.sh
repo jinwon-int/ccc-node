@@ -336,6 +336,28 @@ o.execute("INSERT INTO tok(rowid, t) VALUES(1, ?)", ("배정 ccc-node#1",)); o.e
 sys.exit(0 if o.execute("SELECT COUNT(*) FROM tok WHERE tok MATCH ?", ("\"배정\"",)).fetchone()[0] == 0 else 1)
 PY'
 
+# ---- 6g'. a transcript is read again whole or not at all ------------------------------
+# Its stored rows are the only copy once the transcript expires, so a run that has
+# no room left for the file must not drop them and leave the rest for tomorrow.
+mkdir -p "$TMP/again/tr" "$TMP/again/nh"
+python3 - "$TMP/again/tr" <<'PY'
+import json, sys
+for name, lines in (("a", 700), ("b", 700), ("c", 700), ("d", 1500)):   # ~1 KB a line
+    with open(f"{sys.argv[1]}/{name}.jsonl", "w", encoding="utf-8") as fh:
+        for i in range(lines):
+            fh.write(json.dumps({"type": "user", "sessionId": name,
+                                 "message": {"content": f"다시읽기 {name} {i} " + "x" * 900}}, ensure_ascii=False) + "\n")
+PY
+g() { GOTGAN_DB="$TMP/again/nh/gotgan.db" python3 "$GG" "$@"; }
+rows() { python3 -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(*(f'{s}{n}' for s, n in c.execute('SELECT session, COUNT(*) FROM chunks GROUP BY session')), 'waiting', *(p[-7:-6] for (p,) in c.execute('SELECT path FROM files WHERE inode=-1 ORDER BY path')))" "$TMP/again/nh/gotgan.db"; }
+g index claude "$TMP/again/tr" >/dev/null
+python3 -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('UPDATE files SET inode=-1'); c.commit()" "$TMP/again/nh/gotgan.db"   # the mark the upgrade leaves
+out="$(GOTGAN_RUN_BYTES=1048576 g index claude "$TMP/again/tr")"
+ok "a transcript that no longer fits keeps its rows and waits" '[ "$(rows)" = "a700 b700 c700 d1500 waiting b c" ] && grep -q "\"files_pending\": 2" <<<"$out"'
+rm "$TMP/again/tr/c.jsonl"                                                # expires while it waits
+out="$(GOTGAN_RUN_BYTES=1048576 g index claude "$TMP/again/tr")"
+ok "the next run reads it, and one that expired meanwhile keeps its rows" '[ "$(rows)" = "a700 b700 c700 d1500 waiting c" ] && grep -q "\"files_pending\": 0" <<<"$out"'
+
 # ---- 6h. gotgan-eval.py: the known-item measurement prints numbers only ----------
 python3 - "$TMP/facts.db" <<'PY'
 import json, sqlite3, sys

@@ -133,10 +133,12 @@ for things that do not exist; every run below refused all five.
 |---|---|---|
 | schema 1 and MemPalace, weekly run of the day before | 19 / 14 / 10, 22 s | 8 / 20 / 15, 10 s |
 | **schema 2 and MemPalace** | 13 / 14 / 15, 22 s (one row failed) | 10 / 22 / 11, 9 s |
+| MemPalace only | 12 / 18 / 13, 22 s | 9 / 20 / 13, 8 s (one row failed) |
 | **schema 2 only** | 10 / 22 / 11, **4 s** | 6 / 25 / 12, **3 s** |
 
 - **Answers.** On these three nodes schema 2 alone answered 94 of 129
-  questions, schema 2 with MemPalace 89. In November schema 1 alone answered 84
+  questions, schema 2 with MemPalace 89, MemPalace alone 89. In November
+  schema 1 alone answered 84
   and made up one answer, which is why no node uses gotgan alone yet.
 - **Time.** Reading excerpts takes 6.6 s with MemPalace and 0.026 s with gotgan
   (node A). `both` waits for MemPalace, so an answer gets faster only on a node
@@ -182,8 +184,11 @@ one transaction: 1 to 25 seconds for 2,700 to 25,700 messages, phones
 included, and the file is about half as large afterwards. A run that is cut short
 leaves the old store, and searches keep reading it with the old ranking.
 Messages schema 1 had cut are read again in full while their transcript still
-exists, which can take two daily runs; rows whose transcript is gone stay as
-they are.
+exists: 77 to 232 MB on six stores, so two to four daily runs of 64 MiB. Each
+transcript is read again whole or not at all. Until its turn comes its old rows
+stay searchable, and they stay for good if the transcript expires first.
+Replayed on copies of six stores until nothing was pending: no conversation was
+missing and no transcript had fewer rows after any run.
 
 The older code cannot read a schema 2 store. To go back, move `gotgan.db` away
 and let the older version index again. That recovers the transcripts still on
