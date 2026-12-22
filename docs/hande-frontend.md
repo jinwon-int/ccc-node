@@ -116,8 +116,10 @@ prompt-level guard; tool use in the turn is still governed by the node's normal 
   - The tool result is the outcome: `{"ok": true, "bytes": N, "interims_left": M}`, or an error
     and nothing sent — `too_long` (above one bubble: `min(8192, bot_reply_max_bytes)`; the
     model splits it), `interim_limit` (the turn has used `bot_interim_max` interims; the bot
-    would drop the frame without a word), `interim_frames_off`, `no_active_turn`,
-    `send_failed`. Nothing is cut and nothing is dropped in silence.
+    would drop the frame without a word), `siri_answer_first` (a `[Siri·질문]` turn whose
+    `[음성]` answer is not out yet: the app reads the first agent message aloud, so nothing may
+    come before it), `interim_frames_off`, `no_active_turn`, `send_failed`. Nothing is cut and
+    nothing is dropped in silence.
   - It needs `interim_frames: true` and the Claude provider.
   - A provider session only gets the tool from its first turn: adding a tool to a session
     under way changes the conversation prefix and invalidates its earlier thinking blocks.

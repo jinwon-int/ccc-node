@@ -24,7 +24,8 @@ exactly ``True``)::
     {"ok": false, "error": "too_long", "bytes": 9100, "max_bytes": 8192}
 
 Error codes: ``bad_arguments``, ``empty_message``, ``too_long``,
-``no_active_turn``, ``interim_frames_off``, ``interim_limit``, ``send_failed``.
+``no_active_turn``, ``interim_frames_off``, ``interim_limit``, ``siri_answer_first``,
+``send_failed``.
 A message is never truncated and never dropped without an error.
 """
 
