@@ -87,6 +87,19 @@ class ReasoningDeltaEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class StreamActivityEvent:
+    """Body-free proof that the provider is still producing the active turn.
+
+    An adapter emits it, throttled, for provider frames that carry nothing a
+    consumer may show: reasoning whose text the API withholds, or the input of
+    a tool call that is still being written.  Consumers use it only to re-arm
+    their silence clocks (and to accept the turn as started).
+    """
+
+    kind: Literal["stream_activity"] = "stream_activity"
+
+
+@dataclass(frozen=True, slots=True)
 class ToolStartedEvent:
     """A provider tool item began execution."""
 
@@ -382,6 +395,7 @@ AgentEvent: TypeAlias = (
     TextDeltaEvent
     | MessageCompletedEvent
     | ReasoningDeltaEvent
+    | StreamActivityEvent
     | ToolStartedEvent
     | ToolCompletedEvent
     | ApprovalRequestEvent

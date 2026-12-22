@@ -33,8 +33,8 @@ caller.
 **Inputs** — `SessionRequest`, and the `ModelInfo` returned by discovery.
 
 **Events** — the `AgentEvent` union a turn streams: `TextDeltaEvent`,
-`MessageCompletedEvent`, `ReasoningDeltaEvent`, `ToolStartedEvent`,
-`ToolCompletedEvent`, `ApprovalRequestEvent`, `ApprovalResolvedEvent`,
+`MessageCompletedEvent`, `ReasoningDeltaEvent`, `StreamActivityEvent`,
+`ToolStartedEvent`, `ToolCompletedEvent`, `ApprovalRequestEvent`, `ApprovalResolvedEvent`,
 `DelegatedTaskLifecycleEvent`, `TaskProgressEvent`, `CompletionEvent`,
 `ResultEvent`, `ErrorEvent`.
 
@@ -52,7 +52,7 @@ contract rather than a style guide:
    mutate what another consumer will read, and a caller cannot mutate a
    payload out from under the adapter after construction.
 3. **Body-free observability.** `DelegatedTaskLifecycleEvent`,
-   `TaskProgressEvent`, `AsyncCompletionCapability`, and
+   `StreamActivityEvent`, `TaskProgressEvent`, `AsyncCompletionCapability`, and
    `approval_target_kind` carry counters, state labels, and shape hints only —
    never prompts, paths, arguments, provider responses, or env. They are
    designed to be safe to log and to render in a stall notice.

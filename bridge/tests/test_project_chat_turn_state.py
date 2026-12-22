@@ -16,6 +16,7 @@ from telegram_bot.core.agent_runtime import (
     MessageCompletedEvent,
     ReasoningDeltaEvent,
     ResultEvent,
+    StreamActivityEvent,
     TextDeltaEvent,
     ToolCompletedEvent,
     ToolStartedEvent,
@@ -123,6 +124,22 @@ def test_text_and_message_transitions_preserve_event_identity() -> None:
     assert text_transition.event is text
     assert isinstance(completed_transition, MessageCompletedTransition)
     assert completed_transition.event is completed
+
+
+def test_stream_activity_rearms_the_silence_clock_and_nothing_else() -> None:
+    state = TurnEventState()
+    approval = ApprovalRequestEvent("approval-1", "Bash", {"command": "true"}, "run a command")
+    state.observe(approval, observed_at=3.0)
+    activity = StreamActivityEvent()
+
+    transition = state.observe(activity, observed_at=7.5)
+
+    assert isinstance(transition, IgnoredTransition)
+    assert transition.event is activity
+    assert state.terminal_stall_started_at == 7.5
+    # A tool call that is still streaming must not release the approval wait.
+    assert state.approval_pending is True
+    assert state.approval_pending_since == 3.0
 
 
 def test_approval_pending_tracks_only_the_latest_observed_event() -> None:

@@ -175,6 +175,9 @@ class _ActiveTurn:
     # Whether the current SDK message already streamed via StreamEvent deltas;
     # gates the whole-block fallback so text is never emitted twice.
     streamed_current_message: bool = False
+    # Monotonic time of the last StreamActivityEvent: text-free stream frames
+    # keep the silence clocks armed at a bounded rate, not one event per token.
+    stream_activity_at: float | None = None
     # tool_call_id -> tool_name for started-but-not-completed tools, so the
     # completion event can carry the same name the start event declared.
     open_tools: dict[str, str] = field(default_factory=dict)

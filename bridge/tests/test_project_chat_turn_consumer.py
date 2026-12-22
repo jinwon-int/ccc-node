@@ -13,6 +13,7 @@ from telegram_bot.core.agent_runtime import (
     ApprovalRequestEvent,
     ApprovalResolvedEvent,
     DelegatedTaskLifecycleEvent,
+    StreamActivityEvent,
     TextDeltaEvent,
     ToolCompletedEvent,
     ToolStartedEvent,
@@ -898,3 +899,54 @@ async def test_silent_stall_clock_rearms_on_every_accepted_event() -> None:
     assert outcome is TurnStreamOutcome.COMPLETED
     assert len(seen) == 5
     assert order == ["aclose"]
+
+
+class PacedStream:
+    """Yield each event after a real delay, like a model that thinks for a while."""
+
+    def __init__(self, items: list[AgentEvent], *, delay: float) -> None:
+        self.items = items
+        self.delay = delay
+
+    def __aiter__(self) -> PacedStream:
+        return self
+
+    async def __anext__(self) -> AgentEvent:
+        if not self.items:
+            raise StopAsyncIteration
+        await asyncio.sleep(self.delay)
+        return self.items.pop(0)
+
+    async def aclose(self) -> None:
+        return None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("spoken_first", [False, True])
+async def test_long_thinking_is_not_silence(spoken_first: bool) -> None:
+    """Every limit is 0.2 s; the model works for about 0.6 s without any text."""
+
+    head: list[AgentEvent] = [TextDeltaEvent("one moment")] if spoken_first else []
+    stream = PacedStream(
+        [*head, *[StreamActivityEvent() for _ in range(6)], TextDeltaEvent("answer")],
+        delay=0.1,
+    )
+    state = TurnEventState()
+    seen: list[AgentEvent] = []
+
+    outcome = await consume_turn_stream(
+        stream,
+        state=state,
+        has_text=lambda: any(isinstance(event, TextDeltaEvent) for event in seen),
+        on_event=_observer(state, seen),
+        interrupt=_no_action,
+        abort_stalled_turn=None,
+        admission_timeout_seconds=0.2,
+        approval_stall_seconds=0.2,
+        terminal_stall_seconds=0.2,
+        interrupt_timeout_seconds=1.0,
+        silent_stall_seconds=0.2,
+    )
+
+    assert outcome is TurnStreamOutcome.COMPLETED
+    assert seen[-1] == TextDeltaEvent("answer")

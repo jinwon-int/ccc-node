@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 import logging
 import re
+import time
 from typing import TYPE_CHECKING, cast
 
 from claude_agent_sdk import (
@@ -27,6 +28,7 @@ from .agent_runtime import (
     MessageCompletedEvent,
     ReasoningDeltaEvent,
     ResultEvent,
+    StreamActivityEvent,
     TextDeltaEvent,
     ToolCompletedEvent,
     ToolStartedEvent,
@@ -41,6 +43,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger("telegram_bot.core.claude_runtime")
 
 INTERRUPTED_ERROR_CODE = "interrupted"
+
+# How often a text-free stream frame is turned into a StreamActivityEvent.  The
+# shortest silence limit (CCC_TURN_ADMISSION_TIMEOUT_SECONDS and
+# CCC_TERMINAL_STALL_SECONDS, 300 s) is far above it; the CLI sends such frames
+# about once a second while the model thinks.
+STREAM_ACTIVITY_INTERVAL_SECONDS = 5.0
 
 # #2161: on Claude Fable 5 / 5.1, Mythos 5.x and Opus 5.5 / 5.6 the text the model
 # writes *between tool calls* no longer arrives as ``text`` blocks — the API
@@ -98,6 +106,17 @@ class ClaudeSessionTurnEventsMixin:
             active.streamed_current_message = True
             active.emitted_text = True
             active.queue.put_nowait(TextDeltaEvent(delta))
+            return
+        # Everything else at the top level proves the model is still working on
+        # this turn: withheld reasoning, or the input of a tool call that is
+        # still being written (a long Write). None of it is text, so without
+        # this the silence limits cut a healthy turn once one response takes
+        # longer than they allow (32,000 -> 128,000 output tokens: ~16 min).
+        now = time.monotonic()
+        last = active.stream_activity_at
+        if last is None or now - last >= STREAM_ACTIVITY_INTERVAL_SECONDS:
+            active.stream_activity_at = now
+            active.queue.put_nowait(StreamActivityEvent())
 
     def _route_assistant_message(self, active: _ActiveTurn, message: AssistantMessage) -> None:
         for block in message.content:

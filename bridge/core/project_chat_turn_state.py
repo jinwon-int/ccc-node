@@ -16,6 +16,7 @@ from telegram_bot.core.agent_runtime import (
     MessageCompletedEvent,
     ReasoningDeltaEvent,
     ResultEvent,
+    StreamActivityEvent,
     TaskProgressEvent,
     TextDeltaEvent,
     ToolCompletedEvent,
@@ -65,6 +66,7 @@ class DelegatedTaskLifecycleTransition:
 
 IgnoredEvent: TypeAlias = (
     ReasoningDeltaEvent
+    | StreamActivityEvent
     | ApprovalRequestEvent
     | ApprovalResolvedEvent
     | TaskProgressEvent
@@ -187,7 +189,9 @@ class TurnEventState:
     ) -> None:
         """Update approval state unless the event is observation-only."""
 
-        if isinstance(event, DelegatedTaskLifecycleEvent):
+        if isinstance(event, (DelegatedTaskLifecycleEvent, StreamActivityEvent)):
+            # A stream frame says nothing about the decision: Claude can still
+            # be writing a later tool call while an earlier one waits for it.
             return
         was_approval_pending = self.approval_pending
         if isinstance(event, ApprovalRequestEvent):
@@ -259,8 +263,8 @@ class TurnEventState:
     ) -> TurnEventTransition:
         """Apply one normalized event and return its typed routing transition."""
 
-        # Delegated lifecycle frames are observation-only and can arrive while
-        # a provider approval callback remains outstanding. They must not clear
+        # Delegated lifecycle and stream activity frames are observation-only and
+        # can arrive while a provider approval callback remains outstanding. They must not clear
         # that approval lease or replace its deadline.
         self._observe_approval_state(event, observed_at=observed_at)
 
@@ -309,6 +313,7 @@ class TurnEventState:
             event,
             (
                 ReasoningDeltaEvent,
+                StreamActivityEvent,
                 ApprovalRequestEvent,
                 ApprovalResolvedEvent,
                 TaskProgressEvent,
