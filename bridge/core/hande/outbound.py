@@ -15,7 +15,7 @@ The bot encrypts, uploads and posts it (FILE-V2 §2·§3), answers
 spool file. Which files go is the Telegram/Matrix auto-send rule
 (``core/deliverables.py``, ``PROJECT_ROOT`` scope, direct rooms only); this
 module only reads one chosen file again (``read_deliverable``: no symlink swap,
-still inside the root, bounded) and writes the spool copy.
+still inside the root, bounded, no login or secret file) and writes the spool copy.
 
 Ownership mirrors the inbound rule (ccc-node#2625): a spool directory writable
 by *other* is refused. When the bridge runs as the spool directory's owner
@@ -39,7 +39,12 @@ import stat
 from typing import Any
 
 from telegram_bot.core.frontend.media_staging import IMAGE_EXTENSIONS
-from telegram_bot.core.frontend.outbound_media import OutboundMediaError, read_deliverable
+from telegram_bot.core.frontend.outbound_media import (
+    FILE_WITHHELD,
+    SECRET_FILE,
+    OutboundMediaError,
+    read_deliverable,
+)
 
 from .attachments import CONTROL_PATTERN, MAX_NAME_CHARS, MIME_PATTERN, kind_for_mime
 
@@ -107,6 +112,8 @@ def display_name(path: Path | str) -> str | None:
 def not_sent_line(name: str | None, reason: str) -> str:
     """The fixed line appended to the answer; the reason is a short code, never a path."""
 
+    if reason == SECRET_FILE:
+        return FILE_WITHHELD.format(name=name or NAMELESS)
     if not NACK_REASON_PATTERN.fullmatch(reason):
         reason = "error"
     return ATTACHMENT_NOT_SENT.format(name=name or NAMELESS, reason=reason)
@@ -253,6 +260,8 @@ def remove_spool_files(spool_dir: str, names: list[str] | set[str]) -> int:
 
 
 def _local_reason(error: OutboundMediaError) -> str:
+    if error.reason == SECRET_FILE:
+        return SECRET_FILE
     return "oversize" if error.reason == "too-large" else "file"
 
 
@@ -266,7 +275,7 @@ def prepare(
 ) -> PreparedAttachment:
     """Read one chosen deliverable again and hand its plaintext to the spool.
 
-    Raises :class:`OutboundAttachmentError` (``file``/``oversize``/``spool``) and
+    Raises :class:`OutboundAttachmentError` (``file``/``oversize``/``secret``/``spool``) and
     leaves no spool file behind when it does.
     """
 

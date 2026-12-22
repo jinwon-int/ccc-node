@@ -1194,6 +1194,7 @@ class MatrixTransport:
         the send leg's backoff and the row is retried from the start (the
         upload is repeated; the room event keeps one transaction id).
         """
+        from telegram_bot.core.frontend.outbound_media import FILE_WITHHELD, SECRET_FILE
         from telegram_bot.core.matrix.outbound_media import (
             OutboundMediaError,
             encrypt,
@@ -1228,7 +1229,7 @@ class MatrixTransport:
         except OutboundMediaError as exc:
             logger.info("matrix outbound file not sent reason=%s room=%s", exc.reason, room)
             self._count_file_failure(exc.reason)
-            self._file_unsent_notice(job, name)
+            self._file_unsent_notice(job, name, FILE_WITHHELD if exc.reason == SECRET_FILE else NOTICE_FILE_UNSENT)
         except ConnectionError:
             # Retryable, but bounded: the outbox is one ordered queue, so a
             # file whose upload keeps failing would hold every later reply in
@@ -1269,13 +1270,15 @@ class MatrixTransport:
             attempts.pop(event_id, None)
             self.store.set_meta("outbound_file_attempts", attempts)
 
-    def _file_unsent_notice(self, job: Mapping[str, Any], name: str) -> None:
+    def _file_unsent_notice(
+        self, job: Mapping[str, Any], name: str, template: str = NOTICE_FILE_UNSENT
+    ) -> None:
         """One notice per failed file row; the key carries the text digest.
 
         Notice rows are permanent and a same-key/different-text notice stops
         the service, so a reworded text in a later release must be a new key.
         """
-        text = NOTICE_FILE_UNSENT.format(name=name)
+        text = template.format(name=name)
         key = "file-unsent-" + hashlib.sha256(text.encode()).hexdigest()[:12]
         self.store.notice(self.as_request(job), key, text)
 

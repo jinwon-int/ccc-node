@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from telegram_bot.core import deliverables
+from telegram_bot.core.frontend.outbound_media import FILE_WITHHELD
 from telegram_bot.core.matrix import media as inbound_media
 from telegram_bot.core.matrix import outbound_media
 from telegram_bot.core.matrix.bot import FILES_DIRECT_ONLY, FILES_SKIPPED, MAX_FILES_PER_TURN
@@ -255,6 +256,23 @@ async def test_a_missing_or_refused_file_gets_one_notice_and_never_blocks(tmp_pa
         gone.unlink()
         assert await f._deliver(row) is True
         assert NOTICE_FILE_UNSENT.format(name="gone.pdf") in h.replies()
+
+
+async def test_a_login_file_is_never_uploaded_and_the_notice_says_why(tmp_path: Path) -> None:
+    # #3309: an answer that says where a login file is must not send it.
+    async with running(tmp_path) as h:
+        f = h.f
+        f.http, calls = _http()
+        f._encrypted_raw = AsyncMock(return_value="$sent")  # type: ignore[method-assign]
+        login = tmp_path / ".codex" / "auth.json"
+        login.parent.mkdir()
+        login.write_text("{}")
+        row = await _file_row(h, login)
+        assert await f._deliver(row) is True
+        assert FILE_WITHHELD.format(name="auth.json") in h.replies()
+        assert NOTICE_FILE_UNSENT.format(name="auth.json") not in h.replies()
+        assert not [c for c in calls if c[0] == "POST"]
+        f._encrypted_raw.assert_not_awaited()
 
 
 async def test_a_temporary_upload_error_is_retried_then_given_up(tmp_path: Path) -> None:

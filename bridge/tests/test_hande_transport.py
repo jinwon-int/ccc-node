@@ -1527,6 +1527,35 @@ async def test_attachment_out_nack_and_unreadable_file_append_fixed_lines(tmp_pa
         await _stop(served)
 
 
+async def test_attachment_out_withholds_a_login_file_and_still_sends_the_report(tmp_path: Path) -> None:
+    # #3309: an answer that says where a login file is must not send it.
+    spool, project = _out_setup(tmp_path)
+    login = project / ".codex" / "auth.json"
+    login.parent.mkdir()
+    login.write_text("{}")
+    report = project / "report.pdf"
+    report.write_bytes(b"%PDF-1.7\n")
+    served = await _serve(tmp_path, attachment_out_frames=True, attachment_spool_dir=str(spool))
+    served.runner.behaviour = _staging_behaviour(served, [login, report], project, [])
+    try:
+        bot = await FakeBot.connect(served.path)
+        await bot.send(bot.turn("t-o9", "where is it"))
+        frame = await bot.recv_kind("attachment")
+        assert frame["attachment"]["name"] == "report.pdf"
+        assert len(_out_files(spool)) == 1
+        await bot.send(
+            {"type": "attachment_ack", "turn_id": "t-o9", "sha256": frame["attachment"]["sha256"][:12]}
+        )
+        result = await bot.recv_kind("result")
+        assert result["text"] == "done\n\n🔒 로그인·비밀 파일로 보이거나 확인할 수 없어 첨부하지 않았습니다: auth.json"
+        signals = served.transport.health_signals()
+        assert signals["attachments_out_withheld"] == 1
+        assert signals["attachments_out_failed"] == 0 and signals["attachments_out_sent"] == 1
+        await bot.close()
+    finally:
+        await _stop(served)
+
+
 async def test_attachment_out_without_ack_waits_one_window_then_says_no_ack(tmp_path: Path) -> None:
     """An older bot ignores the frame: one timeout, not one per file."""
 
