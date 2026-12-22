@@ -97,7 +97,7 @@ python3 <skill-root>/scripts/web_search.py "검색어" [--limit 5]
 ## Korean, Naver and mobile results — phone search, supplementary (#3206)
 
 `mcp__phone-search__phone_search` (`query`, `engine`
-`naver`|`google`|`naver_shopping`|`aliexpress`, `n`) reads a fleet
+`naver`|`google`|`naver_shopping`|`aliexpress`|`coupang`, `n`) reads a fleet
 Android phone's real Chrome results page and returns `[{title, url,
 snippet}]`. It is a **supplementary** path, never the first general search:
 
@@ -107,15 +107,17 @@ snippet}]`. It is a **supplementary** path, never the first general search:
   upstream from time to time). Everything else stays on SearXNG.
 - **Shopping (#3218):** for product prices on Korean shopping sites use
   `naver_shopping` (Naver price comparison: lowest price and number of
-  sellers) or `aliexpress`. There is no Coupang engine: Coupang's terms forbid
-  automated access, web and app alike (#3256) — do not reach Coupang search
-  pages another way either. Each product also carries the fields the page
-  shows — `price` (KRW), `original_price`, `coupon_price`, `discount`,
-  `rating`, `reviews`, `sold`, `sellers`, `badges` (delivery, e.g. 무료배송,
-  N내일배송) — and sponsored products are left out. Prices are a snapshot of a
-  logged-out visitor's page (up to an hour old from the cache): say so when you
-  quote one, and for `aliexpress` (new-customer deals) check the item page
-  before quoting. Nothing is ever logged in to, added to a cart or bought.
+  sellers) or `aliexpress`. Use `coupang` only when Coupang's own price is asked
+  for: it reads the signed-in app on one phone (#3279), is limited to a few
+  searches a day, and its `url` is a name search, not a product link. After a
+  503 do not retry, and do not reach Coupang pages another way. Each product
+  also carries the fields the page shows — `price` (KRW), `original_price`,
+  `coupon_price`, `discount`, `rating`, `reviews`, `sold`, `sellers`, `badges`
+  (delivery, e.g. 무료배송, N내일배송) — and sponsored products are left out. Prices are a snapshot of a
+  logged-out visitor's page (`coupang`: of the signed-in account, possibly with
+  member prices; up to an hour old from the cache): say so when you quote one,
+  and for `aliexpress` (new-customer deals) check the item page before quoting.
+  A search never logs in, fills a cart or buys.
 - **How much:** one query per need, `n` 5–10. It is slow (about 10–40 s), the
   phones are rate limited, and a repeated query is served from a 1-hour cache —
   never loop it or fan out many queries.

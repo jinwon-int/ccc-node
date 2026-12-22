@@ -57,10 +57,11 @@ Rules:
   missing tool is not retried: say so and continue with the order above.
   `url_resolved: false` marks a Google redirect link; cite `display` as the site.
   For Korean shopping prices use `engine` `naver_shopping` or `aliexpress`
-  (#3218; there is no Coupang engine — Coupang's terms forbid automated access,
-  #3256): products come with `price` and related fields; quote a
-  price as a logged-out snapshot with its source URL (`aliexpress`: may be a
-  new-customer deal).
+  (#3218), and `coupang` only when Coupang's own price is asked for (#3279: the
+  signed-in app, few searches a day, its `url` is a name search): products come
+  with `price` and related fields; quote a price as a logged-out snapshot with
+  its source URL (`aliexpress`: may be a new-customer deal; `coupang`: the
+  signed-in account's price).
 - **Own-read fallback — only after Firecrawl failed on that URL** (ccc-node
   #3106). When `firecrawl_scrape` returns an error, a block or challenge page,
   or no usable body for a public `https` page, and this node has the tools,

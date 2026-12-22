@@ -13,10 +13,10 @@ if [ "$major" -lt 22 ]; then
 fi
 pass=0
 fail=0
-for f in phone_search.mjs phone_search_mcp.mjs; do
+for f in phone_search.mjs coupang_app.mjs ui_dump_dex.mjs phone_search_mcp.mjs; do
   if node --check "$f"; then pass=$((pass + 1)); echo "ok syntax $f"; else fail=$((fail + 1)); echo "FAIL syntax $f"; fi
 done
-out="$(node --test --test-reporter=tap phone_search.test.mjs phone_search_mcp.test.mjs 2>&1)"
+out="$(node --test --test-reporter=tap phone_search.test.mjs coupang_app.test.mjs phone_search_mcp.test.mjs 2>&1)"
 rc=$?
 printf '%s\n' "$out" | grep -E '^(not )?ok |^# (pass|fail) '
 tp="$(printf '%s\n' "$out" | sed -n 's/^# pass \([0-9]*\)$/\1/p' | tail -1)"

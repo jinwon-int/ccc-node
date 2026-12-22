@@ -7,7 +7,8 @@
   "devices": [
     {
       "name": "phone-a",
-      "ssh": "phone-a"
+      "ssh": "phone-a",
+      "coupang_app": false
     },
     {
       "name": "shared-phone",

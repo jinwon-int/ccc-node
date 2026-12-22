@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import {
-  DEFAULTS, ENGINES, ENGINE_NOTES, EXTRACTORS, PhoneSearch, RETIRED_ENGINES, SHOPPING_ENGINES, USAGE_SCHEMA, UsageCounter,
+  APP_ENGINES, DEFAULTS, ENGINES, ENGINE_NOTES, EXTRACTORS, PhoneSearch, RETIRED_ENGINES, SHOPPING_ENGINES, USAGE_SCHEMA, UsageCounter,
   addUsage, buildSearchUrl, cacheKey, eligibility, emptyUsage,
   groupDigits, inWindow, isGoogleRedirect, kstDate, kstMinutes, loadConfig, mobileUserAgent, normalizeResults,
   parseProbe, parseWindow, pickDevice, pruneUsage, shopFields, shopSnippet, shouldCache, shq, sshArgv, summarizeUsage,
@@ -46,33 +46,19 @@ test("shopping engines (#3218): entry pages, one extractor per engine", () => {
   assert.equal(buildSearchUrl("aliexpress", " usb c  케이블 "),
     "https://ko.aliexpress.com/w/wholesale-usb-c-%EC%BC%80%EC%9D%B4%EB%B8%94.html?SearchText=%20usb%20c%20%20%EC%BC%80%EC%9D%B4%EB%B8%94%20");
   for (const e of SHOPPING_ENGINES) assert.ok(ENGINES.includes(e), e);
-  for (const e of ENGINES) {
+  for (const e of ENGINES.filter((x) => !APP_ENGINES.includes(x))) {
     assert.equal(typeof EXTRACTORS[e], "string", `extractor for ${e}`);
     assert.doesNotThrow(() => new Function(`return ${EXTRACTORS[e]};`), `extractor for ${e} parses`);
   }
   assert.match(ENGINE_NOTES.aliexpress, /logged-out/);
 });
 
-test("coupang is off (#3256): refused with the reason before any device, page or cache", async () => {
-  assert.ok(!ENGINES.includes("coupang"));
-  assert.ok(!SHOPPING_ENGINES.includes("coupang"));
+test("coupang is an app engine (#3279): no web page and no page script", () => {
+  assert.ok(ENGINES.includes("coupang") && SHOPPING_ENGINES.includes("coupang") && APP_ENGINES.includes("coupang"));
   assert.equal(EXTRACTORS.coupang, undefined, "no page script for coupang");
   assert.throws(() => buildSearchUrl("coupang", "x"), /unknown engine/);
+  assert.match(ENGINE_NOTES.coupang, /signed-in/);
   for (const e of Object.keys(RETIRED_ENGINES)) assert.ok(!ENGINES.includes(e), `${e} is retired, not an engine`);
-  assert.match(RETIRED_ENGINES.coupang, /#3256/);
-  assert.match(RETIRED_ENGINES.coupang, /naver_shopping/);
-
-  const dir = usageTmp("retired");
-  const ps = new PhoneSearch({ ...DEFAULTS, devices: [] }, { usage: new UsageCounter({ ...DEFAULTS, usage_dir: dir }) });
-  Object.defineProperty(ps.cfg, "devices", { get() { throw new Error("a device was looked at"); } });
-  ps.cache = { get() { throw new Error("the cache was looked at"); } };
-  const refused = (e) => e.http === 400 && /engine coupang is off \(#3256\)/.test(e.message);
-  await assert.rejects(ps.searchOnce("보조배터리", { engine: "coupang" }), refused);
-  await assert.rejects(ps.search("보조배터리", { engine: "coupang", device: "p1" }), refused);
-  const d = JSON.parse(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), "utf8"));
-  assert.deepEqual(d.by_outcome, { bad_request: 1 });
-  assert.deepEqual(d.by_engine, { other: { bad_request: 1 } }, "a retired name is counted as other, like any unknown engine");
-  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test("shouldCache: only answers with results", () => {

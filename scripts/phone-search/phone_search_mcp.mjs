@@ -29,7 +29,7 @@ const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 // Same list as ENGINES in phone_search.mjs (a test keeps them equal). Not imported:
 // loading that module would create its ssh cache directory on every node that runs this client.
-export const ENGINE_NAMES = Object.freeze(["naver", "google", "naver_shopping", "aliexpress"]);
+export const ENGINE_NAMES = Object.freeze(["naver", "google", "naver_shopping", "aliexpress", "coupang"]);
 
 export const TOOL = {
   name: "phone_search",
@@ -37,19 +37,20 @@ export const TOOL = {
     "Search the web through a fleet Android phone's real Chrome (mobile results page) and return " +
     "[{title, url, snippet}] as JSON. Naver (default) returns direct links; Google links may stay " +
     "Google redirects (url_resolved=false, with the site in `display`). Shopping engines " +
-    "(naver_shopping, aliexpress) return products with price (KRW), original_price, " +
+    "(naver_shopping, aliexpress, coupang) return products with price (KRW), original_price, " +
     "coupon_price, discount, rating, reviews, sold, sellers and badges where the page shows them; " +
     "sponsored products are left out; aliexpress prices are the logged-out view (may include " +
     "new-customer deals). Slow (10-40 s) and rate limited per phone: use for Korean/mobile results " +
-    "and Korean shopping prices other search tools miss, not for bulk queries. There is no Coupang " +
-    "engine: Coupang's terms forbid automated access (#3256).",
+    "and Korean shopping prices other search tools miss, not for bulk queries. coupang reads " +
+    "the signed-in Coupang app on one phone and has a small daily limit: use it only when Coupang's own " +
+    "price is asked for, never retry a refusal (503), and treat its url as a name search, not a product link.",
   inputSchema: {
     type: "object",
     properties: {
       query: { type: "string", description: "search words (1-200 chars)" },
       engine: {
         type: "string", enum: [...ENGINE_NAMES], default: "naver",
-        description: "naver | google: web results. naver_shopping | aliexpress: product search with prices",
+        description: "naver | google: web results. naver_shopping | aliexpress | coupang: product search with prices",
       },
       n: { type: "integer", minimum: 1, maximum: 20, default: 10 },
     },
@@ -217,7 +218,7 @@ function serve(settings) {
       return reply(id, {
         protocolVersion: params?.protocolVersion || "2025-06-18",
         capabilities: { tools: {} },
-        serverInfo: { name: "phone-search", version: "0.3.0" },
+        serverInfo: { name: "phone-search", version: "0.4.0" },
       });
     }
     if (method === "ping") return reply(id, {});
