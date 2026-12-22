@@ -365,3 +365,58 @@ agent-cron has no per-task token budget; the limits are one run a day and the
 wall-clock `--timeout-sec`. Measure token use afterwards from the node's daily
 span rollup.
 
+## Start on `ok` (#2955 follow-up)
+
+The 2955 pilot handed each node its brief once a day and ended on 2026-12-15: it
+was safe, but its run could only tidy markers, it called a model every day, and
+the owner still pasted prompts into node rooms. `scripts/node_task_start.py`
+keeps the same source (the node's section of the briefs page) and changes the
+two things that mattered:
+
+- **No model until the owner answers.** A tick is plain Python. It asks about one
+  issue with one `action` alert, so the owner sees the issue title, the marker's
+  `next` and an `ok` / `hold` card.
+- **The `ok` is an approval the node can check.** The reply is parsed by a
+  regular expression from the owner's own device and stored on the relay host
+  (`scripts/fleet-alerts`, "Receipt read-back"); the node reads the receipt of
+  the alert it posted. The run may then go as far as a branch and a pull request.
+
+| step | rule |
+|---|---|
+| what is asked | the first "node's turn" issue of this node that is open, written by a fleet account, has a `next`, and has no active claim. One question a day, 09:00-20:00 KST (`--max-asks`, `--ask-from`, `--ask-until`) |
+| `hold` | not started; asked again only after the marker moves |
+| no answer | closed after 24 h; after two such days the issue is left alone until its marker moves |
+| `ok` | void when the title, body, marker or state changed after the question, or another claim became active. Otherwise the node claims the issue and starts one run |
+| the run | a fresh folder, `claude/headless.sh`, no MCP servers, no relay secret, 90 minutes at most. Its result comes back as one `notice` alert |
+| never | merge, queue, review, release, deploy, restart, other hosts, schedules, settings. The `ok` does not cover them; the usual approvals stay |
+| one `ok` = one run | a run that died half-way is reported, not repeated |
+
+`claude/hooks/lib/node_task_guard.py` denies those steps during the run. It is a
+deny-list over the command text: it stops a mistake or an instruction hidden in
+an issue, and it is not a sandbox. A run in which the hook was never seen is
+reported as untrusted. Decisions are logged without the command in
+`<state>/node-task/guard-YYYYMM.jsonl`; `node_task_start.py status` prints the
+open question and the history.
+
+Both GitHub accounts are shared by all nodes, so an issue's text does not prove
+which node wrote it. That is why the alert shows the work in full and why the
+run stops at a pull request.
+
+**Registering it on a node** is a node setting and needs the owner's approval for
+that node. The relay address and secret file are the bridge's own
+(`CCC_PUSH_FLEET_RELAY_URL`, `CCC_PUSH_FLEET_RELAY_SECRET_FILE`):
+
+```bash
+python3 scripts/node_task_start.py tick --node <node> --org <org> \
+  --relay-url <url> --secret-file <file> --dry-run      # shows the question, sends nothing
+scripts/agent-cron.sh add node-task-start \
+  --name "start a node task on ok" --prompt "node task: ask, or start on ok" \
+  --schedule "*/10 * * * *" --timezone Asia/Seoul --catch-up-policy skip \
+  --notify none --timeout-sec 5700 \
+  --argv python3 --argv <ccc-node checkout>/scripts/node_task_start.py --argv tick \
+  --argv --node --argv <node> --argv --org --argv <org> \
+  --argv --relay-url --argv <url> --argv --secret-file --argv <file>
+```
+
+Turn it off with `scripts/agent-cron.sh disable node-task-start`, or for every
+unattended layer with the autonomy kill switch.
