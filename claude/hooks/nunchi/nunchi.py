@@ -26,7 +26,9 @@ Write gate (#890 — graph-engineering review):
       the transcript quote — never self-reported alone. A claimed rank without
       a verifiable quote is demoted to 1 and flagged for review. A lower-rank
       fact never closes a higher-rank fact (an agent inference must not bury
-      a user statement).
+      a user statement). In a run nobody attends the "user" turn is the job's
+      own prompt, so user-stated there is rank 1, closes nothing, and a
+      constraint or preference is stored as an observation (#3286).
   G3  ambiguous high-overlap conflicts are NEVER auto-resolved — both stay
       open, the newcomer is flagged review=1 and surfaced in the snapshot.
       Cross-session for session:* peers, same as G1 (#1255) — a same-kind
@@ -885,6 +887,22 @@ _DONE = re.compile(
 
 _SOURCE_RANK = {"user-stated": 3, "measured": 2, "inferred": 1}
 
+# #3286 — transcript `entrypoint` of a run nobody attends: `claude -p` (timers,
+# pipelines). Same value as the skill router's DEFAULT_SKIP_ENTRYPOINTS (#2748).
+_UNATTENDED_ENTRYPOINTS = frozenset(("sdk-cli",))
+
+
+def _unattended_run(entrypoints):
+    """True when every marked transcript record says nobody attended the run.
+
+    No marker (older CLI, other providers, unreadable transcript) or a mixed
+    set (a person resumed the session) counts as attended: the gate only ever
+    lowers what a job's prompt can claim, never what an owner said.
+    """
+    if os.environ.get("NUNCHI_UNATTENDED_GATE", "1").strip().lower() in ("0", "false", "off", "no"):
+        return False
+    return bool(entrypoints) and entrypoints <= _UNATTENDED_ENTRYPOINTS
+
 # G5 (#1264) — an inline reason marker makes a decision self-contained even
 # without the structured `because` field (the Claude lane historically embeds
 # the reason in the sentence; both forms satisfy the gate).
@@ -1044,14 +1062,16 @@ _TRANSCRIPT_TEXT_MAX = 64 * 1024 * 1024
 
 
 def _transcript_skeleton(text):
-    """Skeleton transcript body for G2 quote checks.
+    """(skeleton transcript body for G2 quote checks, record entrypoints).
 
     Decodes the .jsonl instead of skeletonizing its raw bytes: `_quote_key`
     strips the backslash but leaves the escape letter, so a raw-byte skeleton
     turns `\\n` into a literal `n` and no quote spanning a line break could
     ever match. Parsing first removes that whole class of false demotion.
+    Entrypoints are read from the records themselves, not from anything a
+    message or tool result contains (#3286).
     """
-    out = []
+    out, entrypoints = [], set()
 
     def walk(o):
         if isinstance(o, str):
@@ -1068,14 +1088,18 @@ def _transcript_skeleton(text):
         if not line:
             continue
         try:
-            walk(json.loads(line))
+            rec = json.loads(line)
+            walk(rec)
         except (ValueError, RecursionError):
             out.append(line)  # not json — keep the raw line rather than drop it
-    return _quote_key("\n".join(out))
+            continue
+        if isinstance(rec, dict) and rec.get("entrypoint"):
+            entrypoints.add(str(rec["entrypoint"]))
+    return _quote_key("\n".join(out)), entrypoints
 
 
 def _transcript_load(payload):
-    """One pass over the transcript (#1478): returns (skeleton, provenance ref).
+    """One pass over the transcript (#1478): (skeleton, provenance ref, entrypoints).
 
     skeleton — `_transcript_skeleton` of the decoded body for G2 quote
     checks, '' when the file is missing/unreadable or >= 64 MiB (the text is
@@ -1083,10 +1107,12 @@ def _transcript_load(payload):
     ref — #1264 P1-3 {"type":"transcript","ref":<path>,"sha256_8":<first-8-hex>}
     when the file resolves, else None. The hash pins the exact bytes the
     facts were extracted from, so backtracking survives transcript rotation.
+    entrypoints — the set the records carry (`_unattended_run`), empty whenever
+    the skeleton is.
     """
     path = _transcript_path(payload)
     if not (path and os.path.exists(path)):
-        return "", None
+        return "", None, set()
     try:
         keep = os.path.getsize(path) < _TRANSCRIPT_TEXT_MAX
         h, chunks = hashlib.sha256(), []
@@ -1096,11 +1122,12 @@ def _transcript_load(payload):
                 if keep:
                     chunks.append(chunk)
     except OSError:
-        return "", None
+        return "", None, set()
     ref = {"type": "transcript", "ref": path, "sha256_8": h.hexdigest()[:8]}
     if not keep:
-        return "", ref
-    return _transcript_skeleton(b"".join(chunks).decode("utf-8", "replace")), ref
+        return "", ref, set()
+    skeleton, entrypoints = _transcript_skeleton(b"".join(chunks).decode("utf-8", "replace"))
+    return skeleton, ref, entrypoints
 
 
 _SOURCE_REFS_QUOTE_MAX = 240
@@ -1151,6 +1178,19 @@ def _write_time_drop(kind, text, skip_meta):
     return None
 
 
+def _claimed_rank(item, kind, transcript, unattended):
+    """(source_rank, review, kind to store, job_prompt) for one item: G2, unless
+    the item quotes the prompt of a run nobody attends (#3286)."""
+    if not (unattended and (item.get("source") or "").strip() == "user-stated"):
+        return (*_verify_rank(item, transcript), kind, False)
+    # The job's prompt speaking, not the owner: nothing to verify. A one-off
+    # instruction is not a standing rule either, so a rule-like kind becomes
+    # recall only, closed by the observation TTL.
+    if kind in ("constraint", "preference"):
+        kind = "observation"
+    return 1, 0, kind, True
+
+
 def ingest(path):
     try:
         payload = (json.loads(_read_stdin_text()) if path == "-"
@@ -1168,8 +1208,9 @@ def ingest(path):
     auto_supersede = os.environ.get("NUNCHI_NO_AUTO_SUPERSEDE") != "1"
     # #2186 — a tagged machine feed never uses G2 (no `source`), so skip the
     # up-to-64 MiB transcript read/hash it would otherwise cost per record.
-    transcript, transcript_ref = (("", None) if evidence_source
-                                  else _transcript_load(payload))  # once per run (#1264 P1-3)
+    transcript, transcript_ref, entrypoints = (("", None, set()) if evidence_source
+                                               else _transcript_load(payload))  # once per run (#1264 P1-3)
+    unattended = _unattended_run(entrypoints)
     c = db()
     pool = _OpenPool(c)  # #1478 — G1/G3/B2 candidates, tokenised once per scope
     n = 0
@@ -1177,6 +1218,7 @@ def ingest(path):
     dropped = {"mutable": 0, "meta": 0}
     skipped_reasonless_decisions = 0
     flagged_unknown_kind = 0
+    unattended_user_stated = 0
     for it in items:
         # Gate order matters (#890): normalize → rank-verify → dedup →
         # update/close → conflict-review → insert. Normalizing first is what
@@ -1194,7 +1236,9 @@ def ingest(path):
         if drop:
             dropped[drop] += 1
             continue
-        rank, review = _verify_rank(it, transcript)
+        # After _write_time_drop on purpose: that gate reads the kind the
+        # extractor claimed.
+        rank, review, kind, job_prompt = _claimed_rank(it, kind, transcript, unattended)
         because = (it.get("because") or "").strip() or None
         dedup = hashlib.sha1(f"{OBSERVER}|{it.get('subject')}|{text}".encode()).hexdigest()
         if c.execute("SELECT 1 FROM peer_facts WHERE dedup=?", (dedup,)).fetchone():
@@ -1216,6 +1260,7 @@ def ingest(path):
         if strict_decision_reasons and kind == "decision" and not because:
             skipped_reasonless_decisions += 1
             continue
+        unattended_user_stated += job_prompt
         if _g5_reasonless_decision(kind, text, because):
             review = 1
         # P1-5 — taxonomy gate: genuinely unknown kinds are kept (data loss
@@ -1232,8 +1277,9 @@ def ingest(path):
         # (G1/G3). They are rank-1, capped at injection and labelled `·auto`;
         # letting a bulk feed auto-close conversation facts or flood the G3
         # review queue (measured: 116/675 flagged) is exactly what must not
-        # happen without a human in the loop.
-        if auto_supersede and not evidence_source:
+        # happen without a human in the loop. Nor does a job's prompt close
+        # anything ("보고가 완료되면 …" is an instruction, not a completion).
+        if auto_supersede and not evidence_source and not job_prompt:
             if kind == "correction":
                 superseded = _auto_supersede(c, pool, observed, text, sid, rank)
             else:
@@ -1270,6 +1316,7 @@ def ingest(path):
         f" skipped_mutable_ops={dropped['mutable']},"
         f" skipped_reasonless_decisions={skipped_reasonless_decisions},"
         f" flagged_unknown_kind={flagged_unknown_kind},"
+        f" unattended_user_stated={unattended_user_stated},"
         f" skipped_meta_records={dropped['meta']})"
     )
 
