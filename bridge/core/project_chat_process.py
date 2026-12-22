@@ -1125,6 +1125,10 @@ class ProjectChatProcessMixin:
                         memory_environment = audience.piri_environment(
                             self._config
                         )
+                # Read before the CLI starts: it may save newer totals.
+                saved_totals = await self._load_saved_claude_totals(
+                    provider, None if new_session else session_id
+                )
                 session = await runtime.start_or_resume(
                     SessionRequest(
                         working_directory=str(
@@ -1146,6 +1150,7 @@ class ProjectChatProcessMixin:
                     )
                 )
                 slot.session = session
+                self._begin_claude_usage(user_id, chat_id, session.session_id, saved_totals)
                 if dispatch_guard is not None and not dispatch_guard():
                     # The session is started but not cached; the caller's
                     # finally still sees it through the slot (#896 PR1).

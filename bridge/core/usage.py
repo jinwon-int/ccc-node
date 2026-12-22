@@ -708,6 +708,18 @@ def delta_from_snapshots(previous: UsageSnapshot | None, current: UsageSnapshot)
     )
 
 
+def parse_claude_totals(total_cost_usd: object, model_usage: object) -> UsageSnapshot:
+    """Running totals only (cost + per-model rows), as the CLI saves them in a
+    transcript. No context or top-level token fields and no ``observed_at``, so
+    the snapshot can serve as a delta baseline but never as a /usage reading."""
+
+    return UsageSnapshot(
+        provider="claude",
+        total_cost_usd=_number(total_cost_usd, maximum=10**9),
+        models=_model_usage_entries(_mapping(model_usage)),
+    )
+
+
 def parse_claude_result(message: object, *, observed_at: float | None = None) -> UsageSnapshot:
     usage = _mapping(getattr(message, "usage", None))
     model_usage = _mapping(getattr(message, "model_usage", None))
