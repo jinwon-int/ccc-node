@@ -1,0 +1,128 @@
+# gotgan search (schema 2)
+
+How `claude/hooks/nunchi/gotgan.py` finds a past conversation, why it works
+this way, and how to measure a change (#3294). Installing and scheduling it is
+in [memory.md](memory.md#managed-gotgan-refresh-2331-p3-2).
+
+## What is stored
+
+- One row per user or assistant message. Tool calls, tool results, hidden
+  reasoning and harness text are not stored.
+- A message longer than 2,000 characters is stored in pieces, cut at a
+  paragraph, line or word end. Schema 1 kept the first 4,000 characters: worker
+  sessions that carry a whole review packet kept 22% of their text.
+- Two FTS5 indexes over the same tokens: one row per message (`tok`) and one
+  row per conversation (`stok`). Both are contentless, so the text is stored
+  once. A store takes about half the space schema 1 needed.
+
+Tokens are Hangul character bigrams, identifiers (`ccc-node#2331`), and the
+parts of identifiers (`ccc`, `node`, `2331`). They go into one index, so a
+Korean word and a PR number in the same question add up in one score.
+
+## How a search ranks
+
+1. Look up the rarest tokens of the question, at most 12, and only while they
+   match at most 3,000 messages together. This bound keeps the time of a search
+   flat as the store grows.
+2. Score the best 100 messages by the sum of
+   - BM25 of the message, scaled to 0..1,
+   - BM25 of its conversation, scaled to 0..1,
+   - 1.5 x the share of the question's words the message holds, weighted by
+     rarity. A Hangul word also counts without its particle; a commit id counts
+     in its longer and shorter forms.
+3. Drop messages that hold no whole word of the question. Bigrams alone would
+   let 「답변」 answer a question about 「합성답변」.
+4. Fold near-copies, and give one conversation at most two places.
+
+Standard library only. There is no model to load and no server to reach.
+
+## Measured (2026-12-22)
+
+Known-item test: a question made from a stored fact counts as answered when the
+conversation the fact came from is in the first ten results. Settings were
+chosen on one half of the conversations; the table shows the other half.
+
+| Node A, 12,553 messages | schema 1 | schema 2 |
+|---|---|---|
+| Six words of the fact, 509 questions: MRR / top 10 | 0.380 / 0.552 | **0.541 / 0.621** |
+| Title of the fact, 294 questions | 0.250 / 0.367 | **0.313 / 0.408** |
+| Spoken question written by a model, 160 questions | 0.194 / 0.338 | **0.255 / 0.350** |
+
+Node B holds 95,946 dialogue messages and a MemPalace with a local Jina
+embedding server. All systems read the same text there.
+
+| Node B, 238 spoken questions | MRR | top 10 | median |
+|---|---|---|---|
+| MemPalace + Jina, `vector` (what nunchi calls) | 0.153 | 0.319 | 101 ms |
+| MemPalace + Jina, `union` | 0.185 | 0.353 | 134 ms |
+| schema 1 | 0.227 | 0.391 | 18 ms |
+| schema 2 | **0.237** | 0.387 | **8 ms** |
+
+On 19 questions a person wrote about past incidents the picture is closer.
+A hit is any stored text that holds the incident's own strings:
+
+| Node B, 19 questions | first | top 5 | top 10 | MRR | median |
+|---|---|---|---|---|---|
+| MemPalace + Jina, `vector` (what nunchi calls) | 5 | 11 | 11 | 0.396 | 146 ms |
+| MemPalace + Jina, `union` | **10** | 13 | 14 | **0.604** | 205 ms |
+| schema 1 | 6 | 9 | 10 | 0.387 | 39 ms |
+| schema 2 | 7 | 13 | 14 | 0.490 | **11 ms** |
+
+So schema 2 finds as much as the best MemPalace mode but puts it first less
+often. With 19 questions a difference of one or two is chance.
+
+Speed on node B, all 194,584 MemPalace texts loaded into each store:
+
+| | median | p95 |
+|---|---|---|
+| schema 1 with Jina vectors (measured 2026-12-21, every vector read per question) | 1,495 ms | 3,174 ms |
+| schema 1, words only | 39 ms | 82 ms |
+| schema 2 | **13 ms** | **23 ms** |
+
+That is 115 times faster than the schema 1 mode with comparable answers. The
+time barely depends on the size: 11 ms for 105,485 rows, 13 ms for 256,744.
+A command-line call adds about 0.1 s to start Python.
+
+## Tried and left out
+
+| Idea | Result on the tuning half |
+|---|---|
+| Index tool calls and tool results too | MRR 0.694 → 0.656 (182 questions). They add words, not answers |
+| Merge stored facts into their conversation | 0.539 → 0.540 |
+| A third index over each message with its neighbours | 0.591 → 0.592 |
+| Pseudo-relevance feedback | 0.539 → 0.536 at best |
+| Strip Korean verb endings from the question | 0.588 → 0.581; spoken questions 0.332 → 0.328 |
+| Add node aliases to the question | spoken questions 0.328 → 0.316 |
+| Static vectors (model2vec potion, the schema 1 default) | 0.591 → 0.593, for a model load on every call |
+| Jina v5 vectors as a fourth signal, node B | weight 1.5: spoken questions 0.237 → 0.266, six words 0.557 → 0.496. Weight 0.5: 0.237 → 0.259 and 0.557 → 0.554 |
+
+Jina vectors are the one idea that did help, and only for spoken questions; the
+weight that helps those most hurts typed keywords.
+They need an embedding server on the node (up to 6 GB of memory) and about
+0.1 s per question, so they are not part of schema 2. If they are added later:
+a first pass over the sign bits and an exact second pass over 300 candidates
+took 12.6 ms for 193,535 vectors, against 472 ms for the full scan, and kept
+95.8% of the exact top ten.
+
+## Upgrade and way back
+
+The next `gotgan.py index` run (the daily refresh) upgrades a schema 1 store in
+one transaction, about 10 seconds for 12,500 messages. A run that is cut short
+leaves the old store, and searches keep reading it with the old ranking.
+Messages schema 1 had cut are read again in full while their transcript still
+exists; rows whose transcript is gone stay as they are.
+
+The older code cannot read a schema 2 store. To go back, move `gotgan.db` away
+and let the older version index again. That recovers the transcripts still on
+disk, so keep a copy of the store if older conversations matter.
+
+## Measure before changing the ranking
+
+```bash
+python3 ~/.claude/hooks/nunchi/gotgan-eval.py --split dev    # while tuning
+python3 ~/.claude/hooks/nunchi/gotgan-eval.py --split test   # once, at the end
+```
+
+It reads this node's `gotgan.db` and `facts.db` and prints counts and times
+only. Compare two versions on the same node. The questions reuse wording from
+the stored facts, so the absolute numbers flatter any word-based search.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for gotgan.py — nunchi's own verbatim store (#2331).
 # Fully isolated: GOTGAN_DB/NUNCHI_HOME point into a temp dir, embeddings are
-# forced off (no model download, no network), MemPalace CLI is a PATH stub.
+# forced off for nunchi.py's fact vectors, MemPalace CLI is a PATH stub.
 # shellcheck disable=SC2034  # $out/$st are read inside ok()'s eval strings
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -70,10 +70,13 @@ ok "re-index is a no-op" 'grep -q "\"chunks_added\": 0" <<<"$out"'
 # ---- 3. lexical recall ---------------------------------------------------------
 ok "2-syllable Korean term hits via bigram phrase" 'grep -q "배정제도" <<<"$(s 배정)"'
 ok "longer Korean term with particle hits" 'grep -q "우선신청" <<<"$(s "우선신청은 어떻게")"'
-ok "identifier hits via trigram" 'grep -q "#2331" <<<"$(s "#2331")"'
+ok "identifier hits" 'grep -q "#2331" <<<"$(s "#2331")"'
 ok "mixed ascii+korean hits" 'grep -q "chromadb" <<<"$(s "chromadb 핀")"'
 ok "provider label on excerpt line" 'grep -q "^\[codex 2026-10-13\] AGENT:" <<<"$(s 강제경매)"'
 ok "non-adjacent bigrams do not match" '[ -z "$(s "배개")" ]'
+ok "two-letter identifier hits (v1 dropped it)" 'grep -q "#2331" <<<"$(s PR)"'
+ok "a word that only shares syllables does not match" '[ -z "$(s 제도권)" ] && [ -z "$(s 배정표)" ]'
+ok "a question word matches without its particle" 'grep -q "배정제도" <<<"$(s "배정제도를")"'
 ok "unknown term returns nothing" '[ -z "$(s 존재하지않는단어)" ]'
 
 # ---- 4. excluded content never indexed -----------------------------------------
@@ -150,7 +153,7 @@ for body in ("<environment_context>OLDENVLEAK</environment_context>",
              "아래는 peer 메모리(요약 사실)와 MemPalace OLDSYNTHLEAK"):
     cur = c.execute("INSERT INTO chunks(provider,scope,session,path,seq,ts,role,body,hash)"
                     " VALUES('codex','','old','/old/r.jsonl',0,NULL,'USER',?,?)", (body, body))
-    c.execute("INSERT INTO chunks_tri(rowid, body) VALUES(?,?)", (cur.lastrowid, body))
+    c.execute("INSERT INTO tok(rowid, t) VALUES(?,?)", (cur.lastrowid, body.lower().strip("<>/")))
 c.commit()
 PY
 ok "stale harness/self-prompt rows are searchable before prune" 'grep -q OLDENVLEAK <<<"$(s OLDENVLEAK)"'
@@ -187,10 +190,150 @@ ok "a single line larger than the budget still makes progress" 'grep -q "한줄�
 ok "GOTGAN_RUN_BYTES below the floor is clamped to 1 MiB" 'GOTGAN_RUN_BYTES=10 python3 "$GG" index claude "$TMP/claude" | qgrep "\"run_bytes\": 1048576"'
 ok "malformed GOTGAN_RUN_BYTES falls back to the default" 'GOTGAN_RUN_BYTES=abc python3 "$GG" index claude "$TMP/claude" | qgrep "\"run_bytes\": 67108864"'
 
+# ---- 6f. schema 2: long messages, conversations, copies, commit ids --------------
+mkdir -p "$TMP/claude/v2"
+python3 - "$TMP/claude/v2" <<'PY'
+import json, sys
+root = sys.argv[1]
+def w(name, session, *texts):
+    with open(f"{root}/{name}.jsonl", "w", encoding="utf-8") as fh:
+        for i, text in enumerate(texts):
+            fh.write(json.dumps({"type": "user" if i % 2 == 0 else "assistant", "sessionId": session,
+                                 "timestamp": f"2026-10-1{i % 10}T00:00:00Z",
+                                 "message": {"content": text}}, ensure_ascii=False) + "\n")
+w("long", "long2", "첫머리표식 " + "본문 문장입니다. " * 900 + "꼬리표식 마지막 줄")
+w("talk-a", "talk-a", "냉장고 필터 교체 주기 알려줘", "여섯 달마다 바꾸면 됩니다", "주문 번호는 어디 적었지")
+w("talk-b", "talk-b", "자전거 바퀴 상담", "바람을 넣으세요", "주문 번호는 어디 적었지")
+w("many", "many", *[f"도배단어 {i}번째 이야기" for i in range(6)])
+w("other", "other", "도배단어 다른 대화")
+w("copy1", "copy1", "똑같은 안내문을 두 번 받았습니다")
+w("copy2", "copy2", "똑같은  안내문을 두 번\n받았습니다")
+w("sha", "sha", "머지 커밋은 c3ce5c8722d0aa41 입니다", "짧게는 d5c5e739 로 적었다")
+PY
+python3 "$GG" index claude "$TMP/claude" >/dev/null
+hits() { python3 "$GG" search "$1" -n "${2:-10}" --json | python3 -c "import json,sys; print(' '.join(h['session'] for h in json.load(sys.stdin)))"; }
+ok "the end of a message longer than 4,000 characters is searchable" 'grep -q "꼬리표식" <<<"$(s 꼬리표식)"'
+ok "the excerpt shows the matching part, not the start" '! grep -q "첫머리표식" <<<"$(s 꼬리표식 1)"'
+ok "a message is found by what its conversation is about" '[ "$(hits "냉장고 필터 주문 번호" 2 | cut -d" " -f1)" = talk-a ] && [ "$(hits "자전거 바퀴 주문 번호" 2 | cut -d" " -f1)" = talk-b ]'
+ok "one conversation holds at most two places" '[ "$(hits 도배단어 | tr " " "\n" | grep -c "^many$")" = 2 ] && hits 도배단어 | qgrep other'
+ok "copies of one message are folded" '[ "$(hits "똑같은 안내문을" | wc -w)" = 1 ]'
+ok "an abbreviated commit id finds the longer one" 'grep -q c3ce5c8722d0aa41 <<<"$(s c3ce5c87)"'
+ok "... also when the question has other words" 'grep -q c3ce5c8722d0aa41 <<<"$(s "c3ce5c87 도배단어" 4)"'
+ok "a full commit id finds the abbreviated one" 'grep -q d5c5e739 <<<"$(s d5c5e73911aa22bb33cc44dd55ee66ff77008899)"'
+
+# a rewritten transcript must not leave its old words in the conversation row
+printf '%s\n' '{"type":"user","sessionId":"talk-b","message":{"content":"주문 번호는 어디 적었지"}}' > "$TMP/claude/v2/talk-b.jsonl"
+python3 "$GG" index claude "$TMP/claude" >/dev/null
+ok "a rewritten transcript drops its old words from the conversation" '[ -z "$(s 자전거)" ] && [ "$(python3 - <<PY
+import os, sqlite3
+c = sqlite3.connect(os.environ["GOTGAN_DB"])
+print(c.execute("SELECT COUNT(*) FROM stok WHERE stok MATCH ?", ("\"자전\"",)).fetchone()[0], c.execute("SELECT COUNT(*) FROM dirty").fetchone()[0])
+PY
+)" = "0 0" ]'
+
+# ---- 6g. upgrade of a v1 store ------------------------------------------------------
+mkdir -p "$TMP/up/tr" "$TMP/up/nh"
+python3 - "$TMP/up" <<'PY'
+import json, os, sqlite3, sys
+root = sys.argv[1]
+long_text = "옛표식 " + "가운데 문장입니다. " * 700 + "잘렸던꼬리 끝"
+with open(f"{root}/tr/on-disk.jsonl", "w", encoding="utf-8") as fh:
+    fh.write(json.dumps({"type": "user", "sessionId": "on-disk", "message": {"content": long_text}},
+                        ensure_ascii=False) + "\n")
+key = os.path.abspath(f"{root}/tr/on-disk.jsonl")
+c = sqlite3.connect(f"{root}/nh/gotgan.db")
+c.executescript("""
+CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT); INSERT INTO meta VALUES('schema','1');
+CREATE TABLE files(path TEXT PRIMARY KEY, provider TEXT, size INTEGER, offset INTEGER, inode INTEGER, indexed_at REAL, skip INTEGER DEFAULT 0);
+CREATE TABLE chunks(id INTEGER PRIMARY KEY, provider TEXT, scope TEXT, session TEXT, path TEXT, seq INTEGER, ts TEXT, role TEXT, body TEXT, hash TEXT UNIQUE);
+CREATE VIRTUAL TABLE chunks_tri USING fts5(body, content='chunks', content_rowid='id', tokenize='trigram');
+CREATE VIRTUAL TABLE chunks_bi USING fts5(grams);
+CREATE TABLE vecs(id INTEGER PRIMARY KEY, v BLOB);
+""")
+rows = [("on-disk", key, long_text[:4000]), ("gone", "/gone/x.jsonl", ("사라진기록 " + "문장 " * 3000)[:4000]),
+        ("gone", "/gone/x.jsonl", "배정 문의 PR #77")]
+for i, (session, path, body) in enumerate(rows):
+    cur = c.execute("INSERT INTO chunks(provider,scope,session,path,seq,ts,role,body,hash) VALUES('claude','',?,?,?,NULL,'USER',?,?)",
+                    (session, path, i, body, str(i)))
+    c.execute("INSERT INTO chunks_tri(rowid, body) VALUES(?,?)", (cur.lastrowid, body))
+    grams = " ".join(body[j:j + 2] for j in range(len(body) - 1) if body[j:j + 2].strip() == body[j:j + 2])
+    c.execute("INSERT INTO chunks_bi(rowid, grams) VALUES(?,?)", (cur.lastrowid, grams))
+st = os.stat(key)
+c.execute("INSERT INTO files VALUES(?,?,?,?,?,0,0)", (key, "claude", st.st_size, st.st_size, st.st_ino))
+c.commit()
+PY
+u() { GOTGAN_DB="$TMP/up/nh/gotgan.db" python3 "$GG" "$@"; }
+tables() { python3 -c "import sqlite3,sys; print(' '.join(sorted(r[0] for r in sqlite3.connect(sys.argv[1]).execute(\"SELECT name FROM sqlite_master WHERE name IN ('tok','stok','chunks_tri','chunks_bi')\"))))" "$TMP/up/nh/gotgan.db"; }
+ok "a v1 store is searched as it is, and not changed by a search" 'grep -q "배정 문의" <<<"$(u search 배정)" && [ "$(tables)" = "chunks_bi chunks_tri" ]'
+ok "status reads a v1 store" 'u status | qgrep "\"schema\": \"1\""'
+ok "an upgrade cut short leaves the v1 store usable" 'GOTGAN_DB="$TMP/up/nh/gotgan.db" python3 - "$HERE" <<PY && [ "$(tables)" = "chunks_bi chunks_tri" ] && grep -q "배정 문의" <<<"$(u search 배정)"
+import sys
+sys.path.insert(0, sys.argv[1])
+import gotgan
+def boom(text):
+    raise KeyboardInterrupt
+gotgan.tokens = boom
+try:
+    gotgan.connect()
+except KeyboardInterrupt:
+    sys.exit(0)
+sys.exit(1)
+PY'
+u index claude "$TMP/up/tr" >/dev/null
+ok "index upgrades the store and drops the v1 indexes" '[ "$(tables)" = "stok tok" ] && u status | qgrep "\"schema\": \"2\""'
+ok "a message v1 had cut is read again in full" 'grep -q "잘렸던꼬리" <<<"$(u search 잘렸던꼬리)"'
+ok "rows whose transcript is gone are kept" 'grep -q "사라진기록" <<<"$(u search 사라진기록)" && grep -q "#77" <<<"$(u search "PR 77")"'
+ok "a second index run changes nothing" 'u index claude "$TMP/up/tr" | qgrep "\"chunks_added\": 0"'
+python3 - "$TMP/up/nh/gotgan.db" <<'PY'
+import sqlite3, sys          # what an older gotgan.py leaves behind on a schema 2 store
+c = sqlite3.connect(sys.argv[1])
+c.execute("CREATE VIRTUAL TABLE chunks_tri USING fts5(body, content='chunks', content_rowid='id', tokenize='trigram')")
+c.execute("CREATE VIRTUAL TABLE chunks_bi USING fts5(grams)")
+cur = c.execute("INSERT INTO chunks(provider,scope,session,path,seq,ts,role,body,hash) VALUES('claude','','between','/gone/y.jsonl',0,NULL,'USER','되돌린사이 들어온 글','between')")
+c.execute("INSERT INTO chunks_tri(rowid, body) VALUES(?,?)", (cur.lastrowid, "되돌린사이 들어온 글"))
+c.commit()
+PY
+u index claude "$TMP/up/tr" >/dev/null
+ok "messages an older version added in between are found again" 'grep -q "되돌린사이" <<<"$(u search 되돌린사이)" && grep -q "사라진기록" <<<"$(u search 사라진기록)" && [ "$(tables)" = "stok tok" ]'
+ok "SQLite without contentless_delete gets an ordinary table" 'python3 - "$HERE" <<PY
+import sqlite3, sys
+sys.path.insert(0, sys.argv[1])
+import gotgan
+class Old:
+    def __init__(self): self.c = sqlite3.connect(":memory:")
+    def execute(self, sql, *a):
+        if "contentless_delete" in sql: raise sqlite3.OperationalError("unrecognized option")
+        return self.c.execute(sql, *a)
+o = Old(); gotgan._token_table(o, "tok")
+o.execute("INSERT INTO tok(rowid, t) VALUES(1, ?)", ("배정 ccc-node#1",)); o.execute("DELETE FROM tok WHERE rowid=1")
+sys.exit(0 if o.execute("SELECT COUNT(*) FROM tok WHERE tok MATCH ?", ("\"배정\"",)).fetchone()[0] == 0 else 1)
+PY'
+
+# ---- 6h. gotgan-eval.py: the known-item measurement prints numbers only ----------
+python3 - "$TMP/facts.db" <<'PY'
+import json, sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.execute("CREATE TABLE peer_facts(id INTEGER PRIMARY KEY, fact TEXT, source_refs TEXT)")
+ref = lambda s: json.dumps([{"type": "session", "ref": s}])
+c.executemany("INSERT INTO peer_facts(fact, source_refs) VALUES(?,?)", [
+    ("냉장고 필터 교체 주기 — 냉장고 필터 교체 주기 여섯 달마다 바꾸면 주문 번호", ref("talk-a")),
+    ("도배단어 이야기 번째 다른 대화 정리 목록", ref("man")),      # a shortened id
+    ("출처가 저장소에 없는 대화의 사실은 문항으로 쓰지 않는다 그렇다", ref("nowhere")),
+    ("깨진 출처 기록이 있어도 측정은 계속 이어져야 한다 정말로", "not json"),
+])
+c.commit()
+PY
+ev="$(NUNCHI_DB="$TMP/facts.db" python3 "$HERE/gotgan-eval.py" --split all --json)"
+ok "eval asks only about stored conversations and finds them" 'python3 -c "
+import json, sys
+d = json.loads(sys.argv[1])
+sys.exit(0 if d[\"conversations\"] == 2 and d[\"words\"][\"questions\"] == 2 and d[\"words\"][\"top10\"] == 1.0 and d[\"title\"][\"questions\"] == 1 else 1)" "$ev"'
+ok "eval prints no text from facts or conversations" '! grep -qP "[가-힣]" <<<"$ev"'
+ok "eval without a facts store says so" 'out="$(NUNCHI_DB="$TMP/none.db" python3 "$HERE/gotgan-eval.py")"; [ $? = 1 ] && grep -q absent <<<"$out"'
+
 # ---- 7. status ------------------------------------------------------------------
 st="$(python3 "$GG" status)"
 ok "status reports ok + integrity" 'grep -q "\"state\": \"ok\"" <<<"$st" && grep -q "\"integrity\": \"ok\"" <<<"$st"'
-ok "status lexical-only (no vectors)" 'grep -q "\"vectors\": 0" <<<"$st"'
 ok "absent db reports absent" 'GOTGAN_DB="$TMP/none.db" python3 "$GG" status | qgrep "\"state\": \"absent\""'
 ok "search on absent db is empty, rc 0" '[ -z "$(GOTGAN_DB="$TMP/none.db" python3 "$GG" search 배정)" ]'
 

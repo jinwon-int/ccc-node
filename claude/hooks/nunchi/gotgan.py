@@ -2,23 +2,27 @@
 """gotgan (곳간) — nunchi's own verbatim transcript store (#2331).
 
 A dependency-light replacement candidate for the MemPalace verbatim layer
-(#816). stdlib sqlite3 only; numpy + model2vec are optional and, when absent,
-search degrades to lexical-only instead of failing.
+(#816). stdlib sqlite3 only: no model, no server, nothing to install.
 
-Index layout (one file, default ``$NUNCHI_HOME/gotgan.db``):
-  chunks       one row per user/assistant message (tool results, hidden
-               reasoning and <system-reminder> blocks are dropped)
-  chunks_tri   FTS5 trigram over the body — ASCII/numbers/identifiers and any
-               term of 3+ characters
-  chunks_bi    FTS5 over Hangul character bigrams — a Korean term of any length
-               >= 2 is matched as a bigram *phrase*, so 2-syllable words that a
-               trigram index cannot see (e.g. "배정") still hit
-  vecs         optional static-embedding vectors (model2vec), float16 BLOBs
+Index layout (one file, default ``$NUNCHI_HOME/gotgan.db``), schema 2:
+  chunks       one row per user/assistant message; a long message is split
+               into pieces, never cut (tool results, hidden reasoning and
+               <system-reminder> blocks are dropped)
+  tok          contentless FTS5 over ``tokens()``: Hangul character bigrams,
+               identifiers and their parts, in one list, so a Korean word and
+               a PR number in the same question add up in one BM25 score
+  stok, convs  the same tokens with one row per conversation
+  tokv         fts5vocab over ``tok`` (document frequency per token)
+  dirty        conversations whose ``stok`` row waits for a rebuild
   files        per-transcript byte offset for append-only incremental indexing
 
-Search merges the lexical (and optional vector) rankings with reciprocal-rank
-fusion plus a small recency boost. Output lines mirror the excerpt lines
-nunchi.py already feeds to dialectic, so the caller is backend-agnostic.
+Search scores a message by three signals, each scaled to 0..1: BM25 of the
+message, BM25 of its conversation, and the share of the question's words
+(weighted by rarity) the message really contains. Near-copies are folded and
+one conversation holds at most ``PER_SESSION`` places. Output lines mirror the
+excerpt lines nunchi.py already feeds to dialectic, so the caller is
+backend-agnostic. How these were chosen, and what was tried and dropped
+(vectors included): ``docs/gotgan-search.md``.
 
 Usage:
   gotgan.py index <claude|codex|piri> <transcript-dir> [--scope S]
@@ -37,21 +41,35 @@ sat on top of the lexical+bigram inserts of the same file.
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
 import stat
 import sys
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 1
-MAX_BODY = 4000          # characters kept per message chunk
+SCHEMA_VERSION = 2
+MAX_BODY = 4000          # sessions_index.py's cap per text block; gotgan v1's cut
+PIECE = 2000             # a longer message is stored in pieces of about this size
+MAX_PIECES = 40          # ... at most this many (80,000 characters of one message)
 EXCERPT = 300            # characters shown around the best match
-RRF_K = 60
+RRF_K = 60               # sessions_index.py's fusion constant
 RECENCY_DAYS = 90.0      # half-weight horizon for the recency boost
 RECENCY_WEIGHT = 0.004   # small: a tie-breaker, never outranks a better match
+# --- schema 2 ranking (values measured in docs/gotgan-search.md)
+TOKEN_MAX = 64           # a longer identifier is indexed by its parts only
+QUERY_TOKENS = 12        # rarest tokens of the question that are looked up ...
+QUERY_ROWS = 3000        # ... while they match no more messages than this together
+QUERY_LEAST = 3          # ... but always this many, however common they are
+CANDIDATES = 100         # messages scored per search
+CONVERSATIONS = 60       # conversations that can lend their score to a message
+WORD_SHARE = 1.5         # weight of the share of question words a message holds
+PER_SESSION = 2          # places one conversation may hold in the result
+RECENCY_SHARE = 0.02     # the same tie-breaker on the schema 2 scale (0..3)
 PROVIDERS = ("claude", "codex", "piri")
 
 _HANGUL_RUN = re.compile(r"[가-힣]+")
@@ -140,18 +158,92 @@ def connect(path=None):
         hash TEXT UNIQUE);
     CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path);
     CREATE INDEX IF NOT EXISTS chunks_scope ON chunks(scope);
-    CREATE VIRTUAL TABLE IF NOT EXISTS chunks_tri USING fts5(
-        body, content='chunks', content_rowid='id', tokenize='trigram');
-    CREATE VIRTUAL TABLE IF NOT EXISTS chunks_bi USING fts5(grams);
-    CREATE TABLE IF NOT EXISTS vecs(id INTEGER PRIMARY KEY, v BLOB);
     """)
-    c.execute("INSERT OR IGNORE INTO meta VALUES('schema', ?)", (str(SCHEMA_VERSION),))
+    if _outdated(c):
+        _upgrade(c)
     c.commit()   # never leave a write transaction open across calls
     try:
         os.chmod(path, 0o600)
     except OSError:
         pass
     return c
+
+
+def _has(c, table):
+    return c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone() is not None
+
+
+def _outdated(c):
+    # v1 tables beside the new ones: an older gotgan.py ran on this store in between
+    return _has(c, "chunks_tri") or not _has(c, "tok")
+
+
+def _token_table(c, name):
+    words = "tokenize=\"unicode61 remove_diacritics 0 tokenchars '._-/#'\""
+    try:
+        c.execute(f"CREATE VIRTUAL TABLE {name} USING"
+                  f" fts5(t, content='', contentless_delete=1, {words})")
+    except sqlite3.OperationalError:     # SQLite < 3.43 cannot delete from a contentless table
+        c.execute(f"CREATE VIRTUAL TABLE {name} USING fts5(t, {words})")
+
+
+def _upgrade(c):
+    """Create the schema 2 index, from the stored rows where there are any.
+
+    One transaction: a run killed halfway leaves the v1 store as it was, and
+    ``search`` keeps reading that until the next run finishes the job. Files
+    with a message v1 cut at 4,000 characters are marked as replaced, so
+    ``index_file`` reads each again in full while its transcript still exists;
+    until then, and for good where it does not, the stored rows stay.
+    """
+    c.execute("BEGIN IMMEDIATE")
+    if not _outdated(c):                 # another process upgraded while this one waited
+        c.rollback()
+        return
+    try:
+        for table in ("tokv", "tok", "stok", "convs", "dirty"):
+            c.execute(f"DROP TABLE IF EXISTS {table}")
+        _token_table(c, "tok")
+        _token_table(c, "stok")
+        c.execute("CREATE VIRTUAL TABLE tokv USING fts5vocab('tok', 'row')")
+        c.execute("CREATE TABLE convs(id INTEGER PRIMARY KEY, session TEXT UNIQUE)")
+        c.execute("CREATE TABLE dirty(session TEXT PRIMARY KEY) WITHOUT ROWID")
+        c.execute("CREATE INDEX IF NOT EXISTS chunks_session ON chunks(session)")
+        c.execute("UPDATE files SET inode=-1 WHERE path IN"
+                  " (SELECT path FROM chunks WHERE length(body)=?)", (MAX_BODY,))
+        last = 0
+        while True:
+            rows = c.execute("SELECT id, session, body FROM chunks WHERE id>? ORDER BY id LIMIT 500",
+                             (last,)).fetchall()
+            if not rows:
+                break
+            c.executemany("INSERT INTO tok(rowid, t) VALUES(?,?)",
+                          [(rid, " ".join(tokens(body))) for rid, _s, body in rows])
+            c.executemany("INSERT OR IGNORE INTO dirty VALUES(?)", {(s or "",) for _r, s, _b in rows})
+            last = rows[-1][0]
+        _rebuild_conversations(c)
+        for old in ("chunks_tri", "chunks_bi", "vecs"):
+            c.execute(f"DROP TABLE IF EXISTS {old}")
+        c.execute("INSERT OR REPLACE INTO meta VALUES('schema', ?)", (str(SCHEMA_VERSION),))
+        c.commit()
+    except BaseException:
+        c.rollback()
+        raise
+
+
+def _rebuild_conversations(c):
+    """Rewrite the conversation row of every session a change marked dirty."""
+    for (session,) in c.execute("SELECT session FROM dirty").fetchall():
+        c.execute("INSERT OR IGNORE INTO convs(session) VALUES(?)", (session,))
+        cid = c.execute("SELECT id FROM convs WHERE session=?", (session,)).fetchone()[0]
+        c.execute("DELETE FROM stok WHERE rowid=?", (cid,))
+        text = " ".join(" ".join(tokens(body)) for (body,) in c.execute(
+            "SELECT body FROM chunks WHERE COALESCE(session, '')=?", (session,)))
+        if text:
+            c.execute("INSERT INTO stok(rowid, t) VALUES(?,?)", (cid, text))
+        else:
+            c.execute("DELETE FROM convs WHERE id=?", (cid,))
+        c.execute("DELETE FROM dirty WHERE session=?", (session,))
 
 
 def connect_ro(path=None):
@@ -173,6 +265,37 @@ def bigrams(text):
     return " ".join(out)
 
 
+_IDENT = re.compile(r"[a-z0-9]+(?:[._\-/#][a-z0-9]+)*")
+_ALNUM = re.compile(r"[a-z0-9]+")
+_LETTERS = re.compile(r"[^\W\d_a-z]+")          # any other script, Hangul included
+_HEX = re.compile(r"(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}")
+
+
+def tokens(text):
+    """Index and query tokens of ``text``, in order, duplicates kept.
+
+    Hangul (and any other non-ASCII script) becomes character bigrams, so a
+    word matches whatever particle follows it. An identifier is kept whole and
+    also split, so ``ccc-node#2331`` is found by itself, by ``2331`` and by
+    ``ccc-node``. Two-letter words (PR, CI) count: v1 dropped them because a
+    trigram index cannot hold them.
+    """
+    text = unicodedata.normalize("NFC", text or "").lower()
+    out = []
+    for run in _LETTERS.findall(text):
+        if len(run) == 1:
+            out.append(run)
+        else:
+            out.extend(run[i:i + 2] for i in range(len(run) - 1))
+    for word in _IDENT.findall(text):
+        if 1 < len(word) <= TOKEN_MAX:
+            out.append(word)
+        parts = _ALNUM.findall(word)
+        if len(parts) > 1:
+            out.extend(p for p in parts if 1 < len(p) <= TOKEN_MAX)
+    return out
+
+
 # ------------------------------------------------------------------- parsing
 def _text_blocks(content, allowed):
     if isinstance(content, str):
@@ -185,10 +308,32 @@ def _text_blocks(content, allowed):
 
 
 def _clean(text):
-    text = _ADVICE.sub("", _REMINDER.sub("", text or "")).strip()
+    text = unicodedata.normalize("NFC", _ADVICE.sub("", _REMINDER.sub("", text or ""))).strip()
     if not text or _CMD_NOISE.match(text) or text.startswith(_NOISE_PREFIX):
         return ""
-    return text[:MAX_BODY]
+    return text
+
+
+def pieces(text, size=PIECE, most=MAX_PIECES):
+    """``text`` cut at paragraph, line or word ends into parts of ``size``.
+
+    v1 kept the first 4,000 characters and lost the rest: on one node the
+    review packets and long reports of worker sessions kept 22% of their text.
+    """
+    out, start = [], 0
+    while start < len(text) and len(out) < most:
+        end = min(len(text), start + size)
+        if end < len(text):
+            for mark in ("\n\n", "\n", ". ", " "):
+                cut = text.rfind(mark, start + size // 2, end)
+                if cut > 0:
+                    end = cut + len(mark)
+                    break
+        part = text[start:end].strip()
+        if part:
+            out.append(part)
+        start = end
+    return out
 
 
 def parse_line(provider, d):
@@ -262,7 +407,7 @@ def _safe_regular(path, root):
 
 
 # ------------------------------------------------------------------- indexing
-def _insert(c, provider, scope, session, path, seq, ts, role, body, embed_rows):
+def _insert(c, provider, scope, session, path, seq, ts, role, body):
     h = hashlib.sha256(f"{path}\0{seq}\0{role}\0{body}".encode()).hexdigest()
     cur = c.execute(
         "INSERT OR IGNORE INTO chunks(provider,scope,session,path,seq,ts,role,body,hash)"
@@ -271,20 +416,15 @@ def _insert(c, provider, scope, session, path, seq, ts, role, body, embed_rows):
     if cur.rowcount != 1:
         return 0
     rid = cur.lastrowid
-    c.execute("INSERT INTO chunks_tri(rowid, body) VALUES(?,?)", (rid, body))
-    grams = bigrams(body)
-    if grams:
-        c.execute("INSERT INTO chunks_bi(rowid, grams) VALUES(?,?)", (rid, grams))
-    embed_rows.append((rid, body))
+    c.execute("INSERT INTO tok(rowid, t) VALUES(?,?)", (rid, " ".join(tokens(body))))
+    c.execute("INSERT OR IGNORE INTO dirty VALUES(?)", (session or "",))
     return 1
 
 
 def _drop_chunk(c, rid):
-    body = c.execute("SELECT body FROM chunks WHERE id=?", (rid,)).fetchone()[0]
-    c.execute("INSERT INTO chunks_tri(chunks_tri, rowid, body) VALUES('delete', ?, ?)",
-              (rid, body))
-    c.execute("DELETE FROM chunks_bi WHERE rowid=?", (rid,))
-    c.execute("DELETE FROM vecs WHERE id=?", (rid,))
+    c.execute("INSERT OR IGNORE INTO dirty SELECT COALESCE(session, '') FROM chunks WHERE id=?",
+              (rid,))
+    c.execute("DELETE FROM tok WHERE rowid=?", (rid,))
     c.execute("DELETE FROM chunks WHERE id=?", (rid,))
 
 
@@ -293,7 +433,7 @@ def _drop_path(c, path):
         _drop_chunk(c, rid)
 
 
-def index_file(c, provider, path, root, scope, embed_rows, max_bytes=None):
+def index_file(c, provider, path, root, scope, max_bytes=None):
     """Index the unread tail of one transcript.
 
     Returns ``(chunks_added, bytes_consumed, pending)``; ``pending`` is True
@@ -357,24 +497,26 @@ def index_file(c, provider, path, root, scope, embed_rows, max_bytes=None):
         body = _clean(text)
         if not body:
             continue
-        added += _insert(c, provider, scope, session or session_default, key, seq,
-                         ts, role, body, embed_rows)
-        seq += 1
+        for part in pieces(body):
+            added += _insert(c, provider, scope, session or session_default, key, seq,
+                             ts, role, part)
+            seq += 1
     c.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?,?)",
               (key, provider, st.st_size, offset + len(consumed), st.st_ino, time.time(), skip))
     return (0 if skip else added), len(consumed), pending
 
 
-def index_dir(provider, root, scope="", embed=None, run_bytes=None):
+def index_dir(provider, root, scope="", run_bytes=None):
     if provider not in PROVIDERS:
         raise SystemExit(f"provider must be one of {PROVIDERS}")
     root = os.path.abspath(os.path.expanduser(root))
     c = connect()
-    embed = _embedder() if embed is None else embed
     budget = run_bytes_budget() if run_bytes is None else max(int(run_bytes), RUN_BYTES_FLOOR)
     remaining = budget
     total = files = bytes_read = pending_files = 0
     paths = sorted(Path(root).rglob("*.jsonl"))
+    _rebuild_conversations(c)            # left over when an earlier run was cut short
+    c.commit()
     for i, p in enumerate(paths):
         if remaining <= 0:
             # Budget spent: everything not yet visited waits for the next run.
@@ -382,10 +524,7 @@ def index_dir(provider, root, scope="", embed=None, run_bytes=None):
             # tree reports 0 pending even when the loop stopped early.
             pending_files += sum(1 for q in paths[i:] if _has_unread(c, q, root))
             break
-        embed_rows = []
-        n, used, pending = index_file(c, provider, p, root, scope, embed_rows, remaining)
-        if n and embed:
-            _store_vectors(c, embed, embed_rows)
+        n, used, pending = index_file(c, provider, p, root, scope, remaining)
         c.commit()
         total += n
         files += 1 if n else 0
@@ -393,12 +532,24 @@ def index_dir(provider, root, scope="", embed=None, run_bytes=None):
         remaining -= used
         if pending:
             pending_files += 1
+    _rebuild_conversations(c)
     c.execute("INSERT OR REPLACE INTO meta VALUES('last_index', ?)",
               (datetime.now(timezone.utc).isoformat(timespec="seconds"),))
     c.commit()
+    _give_back_space(c)
     c.close()
     return {"provider": provider, "files_changed": files, "chunks_added": total,
             "bytes_read": bytes_read, "run_bytes": budget, "files_pending": pending_files}
+
+
+def _give_back_space(c):
+    """Shrink the file after the upgrade dropped the v1 indexes (half of it)."""
+    free, pages = (c.execute(f"PRAGMA {p}").fetchone()[0] for p in ("freelist_count", "page_count"))
+    if free * 4 > pages:
+        try:
+            c.execute("VACUUM")
+        except sqlite3.Error:            # no room for the copy, or a reader holds on: next run
+            pass
 
 
 def _has_unread(c, path, root):
@@ -418,7 +569,7 @@ def prune():
     Index-time exclusion only protects new rows; the shadow index already
     carried ~970 codex harness preambles and the nunchi synthesis prompts.
     Scans USER bodies only (the filters are USER-side) and removes each
-    matching chunk with its FTS/vector rows. Idempotent; reports counts.
+    matching chunk with its index rows. Idempotent; reports counts.
     """
     p = db_path()
     if not os.path.exists(p):
@@ -435,55 +586,10 @@ def prune():
         else:
             continue
         _drop_chunk(c, rid)
+    _rebuild_conversations(c)
     c.commit()
     c.close()
     return {"state": "ok", "db": p, "pruned": sum(pruned.values()), **pruned}
-
-
-# ------------------------------------------------------------- embeddings (opt)
-def _embedder():
-    """model2vec static model if installed and enabled, else None (lexical-only)."""
-    if os.environ.get("GOTGAN_EMBED", "auto") == "off":
-        return None
-    try:
-        import numpy  # noqa: F401
-        from model2vec import StaticModel
-    except Exception:
-        return None
-    name = os.environ.get("GOTGAN_EMBED_MODEL", "minishlab/potion-multilingual-128M")
-    try:
-        return StaticModel.from_pretrained(name)
-    except Exception:
-        return None
-
-
-def _store_vectors(c, model, rows):
-    import numpy as np
-    if not rows:
-        return
-    vecs = model.encode([b for _, b in rows])
-    vecs = vecs / (np.linalg.norm(vecs, axis=1, keepdims=True) + 1e-9)
-    c.executemany("INSERT OR REPLACE INTO vecs VALUES(?,?)",
-                  [(rid, v.astype("float16").tobytes()) for (rid, _), v in zip(rows, vecs)])
-
-
-def _vector_rank(c, model, query, scope, limit):
-    import numpy as np
-    sql = "SELECT v.id, v.v FROM vecs v JOIN chunks k ON k.id=v.id"
-    args = ()
-    if scope:
-        sql += " WHERE k.scope=?"
-        args = (scope,)
-    rows = c.execute(sql, args).fetchall()
-    if not rows:
-        return []
-    ids = np.array([r[0] for r in rows])
-    mat = np.frombuffer(b"".join(r[1] for r in rows), dtype="float16").reshape(len(rows), -1)
-    q = model.encode([query])[0]
-    q = q / (np.linalg.norm(q) + 1e-9)
-    sims = mat.astype("float32") @ q.astype("float32")
-    top = np.argsort(-sims)[:limit]
-    return [int(ids[i]) for i in top]
 
 
 # ------------------------------------------------------------------- search
@@ -548,22 +654,171 @@ def _excerpt(body, ts):
     return ("…" if start else "") + piece + ("…" if start + EXCERPT < len(body) else "")
 
 
-def search(query, n=3, scope="", path=None, embed=None):
+def search(query, n=3, scope="", path=None, width=EXCERPT):
     if not os.path.exists(path or db_path()):
         return []
     c = connect_ro(path)
     try:
-        return _search(c, query, n, scope, embed)
+        return _search(c, query, n, scope, width)
     finally:
         c.close()
 
 
-def _search(c, query, n, scope, embed):
-    limit = max(n * 10, 30)
-    ranks, ts = _lex_rank(c, query, scope, limit)
-    model = _embedder() if embed is None else embed
-    if model and c.execute("SELECT 1 FROM vecs LIMIT 1").fetchone():
-        ranks.append(_vector_rank(c, model, query, scope, limit))
+def _search(c, query, n, scope, width):
+    if not _has(c, "tok"):
+        return _search_v1(c, query, n, scope)
+    total = c.execute("SELECT MAX(id) FROM chunks").fetchone()[0]
+    if not total:
+        return []
+    seen = {}                                   # token -> messages that hold it
+    for tok in dict.fromkeys(_query_tokens(query)):
+        row = c.execute("SELECT doc FROM tokv WHERE term=?", (tok,)).fetchone()
+        if row:
+            seen[tok] = row[0]
+        elif _HEX.fullmatch(tok):               # may still start a longer commit id
+            seen[tok] = 1
+    picked = _picked(seen)
+    scores = _message_scores(c, picked, scope)
+    if not scores:
+        return []
+    rows = {r[0]: r for r in c.execute(
+        f"SELECT id, provider, session, ts, role, body FROM chunks WHERE id IN "
+        f"({','.join('?' * len(scores))})", tuple(scores))}
+    talk = _conversation_scores(c, picked)
+    words = _word_weights(query, seen, total)
+    whole = sum(weight for _forms, weight in words) or 1.0
+    for rid, r in list(rows.items()):
+        body = r[5].lower()
+        share = sum([w for forms, w in words if any([f in body for f in forms])]) / whole
+        if not share:                    # shares syllables with the question, not a word
+            del rows[rid]
+            continue
+        scores[rid] += (talk.get(r[2] or "", 0.0) + WORD_SHARE * share
+                        + RECENCY_SHARE * _recency(r[3]) / RECENCY_WEIGHT)
+    out, held, copies = [], {}, set()
+    for rid in sorted(rows, key=lambda k: -scores[k]):
+        _id, provider, session, ts, role, body = rows[rid]
+        copy = " ".join(body[:400].split())
+        if held.get(session, 0) >= PER_SESSION or copy in copies:
+            continue
+        held[session] = held.get(session, 0) + 1
+        copies.add(copy)
+        out.append({"id": rid, "provider": provider, "session": session, "ts": ts,
+                    "role": role, "score": round(scores[rid], 5),
+                    "excerpt": _best_excerpt(body, words, width)})
+        if len(out) == n:
+            break
+    return out
+
+
+def _short_ids(word):
+    """The abbreviations a full commit id may have been written as."""
+    return [word[:k] for k in (12, 10, 9, 8, 7)] if len(word) > 12 and _HEX.fullmatch(word) else []
+
+
+def _query_tokens(query):
+    out = tokens(query)
+    return out + [short for tok in out for short in _short_ids(tok)]
+
+
+def _picked(seen):
+    """The rarest tokens of the question, up to ``QUERY_ROWS`` matches in all.
+
+    A token most messages hold costs the most to look up and says the least.
+    The bound keeps the time of a search flat as the store grows.
+    """
+    out, rows = [], 0
+    for tok in sorted(seen, key=seen.get)[:QUERY_TOKENS]:
+        rows += seen[tok]
+        if len(out) >= QUERY_LEAST and rows > QUERY_ROWS:
+            break
+        out.append(tok)
+    return out
+
+
+def _match(picked):
+    # an abbreviated commit id also finds the longer forms it starts
+    return " OR ".join(_fts_quote(tok) + ("*" if _HEX.fullmatch(tok) else "") for tok in picked)
+
+
+def _scaled(rows):
+    best = rows[0][1] if rows else 0.0
+    return {key: score / best for key, score in rows} if best > 0 else {k: 0.0 for k, _ in rows}
+
+
+def _message_scores(c, picked, scope):
+    if not picked:
+        return {}
+    where = " AND rowid IN (SELECT id FROM chunks WHERE scope=?)" if scope else ""
+    return _scaled(c.execute(
+        f"SELECT rowid, -rank FROM tok WHERE tok MATCH ?{where} ORDER BY rank LIMIT ?",
+        (_match(picked), *((scope,) if scope else ()), CANDIDATES)).fetchall())
+
+
+def _conversation_scores(c, picked):
+    ranked = _scaled(c.execute(
+        "SELECT rowid, -rank FROM stok WHERE stok MATCH ? ORDER BY rank LIMIT ?",
+        (_match(picked), CONVERSATIONS)).fetchall())
+    names = dict(c.execute(
+        f"SELECT id, session FROM convs WHERE id IN ({','.join('?' * len(ranked))})", tuple(ranked)))
+    return {names[cid]: score for cid, score in ranked.items() if cid in names}
+
+
+def _word_weights(query, seen, total):
+    """``[(forms, weight)]`` for the words of the question the index knows.
+
+    The weight is the rarity of the word's rarest token. A Hangul word also
+    counts without its particle, so 「승인을」 is found in 「승인 완료」, and a
+    commit id counts in its longer and shorter forms.
+    """
+    out = {}
+    for word in _TOKEN.findall(unicodedata.normalize("NFC", query or "")):
+        word = word.lower().strip("._-/#")
+        known = [seen[tok] for tok in tokens(word) if tok in seen]
+        forms = [word]
+        if _HANGUL_RUN.fullmatch(word):
+            base = _PARTICLE.sub("", word)
+            forms += [base] if 2 <= len(base) < len(word) else []
+        elif _HEX.fullmatch(word):
+            forms += [short for short in _short_ids(word) if short in seen]
+        if len(word) < 2 or not known or word in _STOP:
+            continue
+        n = min(known)
+        out[tuple(forms)] = math.log(1 + (max(total - n, 0) + 0.5) / (n + 0.5))
+    return list(out.items())
+
+
+def _best_excerpt(body, words, width):
+    """The ``width`` characters of ``body`` that hold the most weight of ``words``."""
+    if len(body) <= width:
+        return body.replace("\n", " ")
+    low = body.lower()
+    marks = []
+    for forms, weight in words:
+        word = forms[-1]
+        at = low.find(word)
+        while at >= 0 and len(marks) < 400:
+            marks.append((at, word, weight))
+            at = low.find(word, at + len(word))
+    marks.sort()
+    best, start = 0.0, 0
+    for i, (at, _w, _x) in enumerate(marks):
+        held = {}
+        for pos, word, weight in marks[i:]:
+            if pos + len(word) > at + width * 3 // 4:
+                break
+            held[word] = weight
+        value = sum(held.values())
+        if value > best:
+            best, start = value, max(0, at - width // 4)
+    start = min(start, len(body) - width)
+    piece = body[start:start + width].replace("\n", " ")
+    return ("…" if start else "") + piece + ("…" if start + width < len(body) else "")
+
+
+def _search_v1(c, query, n, scope):
+    """A store the next ``index`` run will upgrade: the v1 ranking of its word indexes."""
+    ranks, ts = _lex_rank(c, query, scope, max(n * 10, 30))
     scores = {}
     for rank in ranks:
         for i, rid in enumerate(rank):
@@ -575,13 +830,10 @@ def _search(c, query, n, scope, embed):
         f"({','.join('?' * len(scores))})", tuple(scores))}
     for rid, r in rows.items():
         scores[rid] += _recency(r[3])
-    out = []
-    for rid in sorted(scores, key=lambda k: -scores[k])[:n]:
-        _id, provider, session, t, role, body = rows[rid]
-        out.append({"id": rid, "provider": provider, "session": session, "ts": t,
-                    "role": role, "score": round(scores[rid], 5),
-                    "excerpt": _excerpt(body, ts)})
-    return out
+    return [{"id": rid, "provider": rows[rid][1], "session": rows[rid][2], "ts": rows[rid][3],
+             "role": rows[rid][4], "score": round(scores[rid], 5),
+             "excerpt": _excerpt(rows[rid][5], ts)}
+            for rid in sorted(scores, key=lambda k: -scores[k])[:n]]
 
 
 def format_lines(hits):
@@ -605,11 +857,11 @@ def _status(c, p):
     return {
         "state": "ok", "db": p, "bytes": os.path.getsize(p),
         "chunks": c.execute("SELECT COUNT(*) FROM chunks").fetchone()[0],
-        "vectors": c.execute("SELECT COUNT(*) FROM vecs").fetchone()[0],
         "files": c.execute("SELECT COUNT(*) FROM files").fetchone()[0],
         "by_provider": dict(c.execute("SELECT provider, COUNT(*) FROM chunks GROUP BY provider")),
         "integrity": c.execute("PRAGMA quick_check").fetchone()[0],
-        "fts_rows": c.execute("SELECT COUNT(*) FROM chunks_tri").fetchone()[0],
+        "fts_rows": c.execute(
+            f"SELECT COUNT(*) FROM {'tok' if _has(c, 'tok') else 'chunks_tri'}").fetchone()[0],
         "last_index": meta.get("last_index"), "schema": meta.get("schema"),
     }
 
