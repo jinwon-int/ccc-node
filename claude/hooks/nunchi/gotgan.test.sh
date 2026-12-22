@@ -231,9 +231,34 @@ print(c.execute("SELECT COUNT(*) FROM stok WHERE stok MATCH ?", ("\"자전\"",))
 PY
 )" = "0 0" ]'
 
+# ---- 6f'. what must not leave (or enter) the store --------------------------------
+# Built at run time, so no secret-like or phone-like literal is committed.
+FAKE_KEY="gh""p_$(printf 'a1B2%.0s' 1 2 3 4 5 6 7 8)"
+FAKE_PHONE="010-$(printf '5%.0s' 1 2 3 4)-$(printf '7%.0s' 1 2 3 4)"
+python3 - "$TMP/claude/v2/private.jsonl" "$FAKE_KEY" "$FAKE_PHONE" <<'PY'
+import json, sys
+path, key, phone = sys.argv[1:4]
+with open(path, "w", encoding="utf-8") as fh:
+    for text in (f"열쇠꾸러미 값은 {key} 입니다", f"꽃집사장님 연락처는 {phone} 이고 실행 번호는 50941470697 이다"):
+        fh.write(json.dumps({"type": "user", "sessionId": "private", "message": {"content": text}}, ensure_ascii=False) + "\n")
+PY
+python3 "$GG" index claude "$TMP/claude" >/dev/null
+ok "a credential never enters the store" '! grep -qaF "$FAKE_KEY" "$GOTGAN_DB" "$GOTGAN_DB-wal" 2>/dev/null && grep -q "열쇠꾸러미 값은 .REDACTED_CREDENTIAL" <<<"$(s 열쇠꾸러미)"'
+ok "a phone number is masked on the way out, other numbers are not" 'out="$(s 꽃집사장님)"; grep -q "REDACTED_PERSONAL_NUMBER" <<<"$out" && ! grep -qF "$FAKE_PHONE" <<<"$out" && grep -q 50941470697 <<<"$out"'
+ok "ids, dates and versions are not taken for personal numbers" 'python3 - "$HERE" <<PY
+import sys
+sys.path.insert(0, sys.argv[1])
+import session_redact as r
+f = "5" * 4
+masked = [f"010-1234-{f}", f"0101234{f}", f"+82 10-1234-{f}", "900101-1" + "2" * 6, "-".join([f] * 4)]
+kept = ["7932526452", "50941470697", "1797901200621", "2026-12-22", "v2.1.318", "192.168.10.1", f"02-2650-{f}",
+        "0123456789", "550e8400-e29b-41d4-a716-446655440000"]
+sys.exit(0 if all(r.mask_personal(x) == r.PERSONAL_MARKER for x in masked) and all(r.mask_personal(x) == x for x in kept) else 1)
+PY'
+
 # ---- 6g. upgrade of a v1 store ------------------------------------------------------
 mkdir -p "$TMP/up/tr" "$TMP/up/nh"
-python3 - "$TMP/up" <<'PY'
+FAKE_KEY="$FAKE_KEY" python3 - "$TMP/up" <<'PY'
 import json, os, sqlite3, sys
 root = sys.argv[1]
 long_text = "옛표식 " + "가운데 문장입니다. " * 700 + "잘렸던꼬리 끝"
@@ -251,7 +276,8 @@ CREATE VIRTUAL TABLE chunks_bi USING fts5(grams);
 CREATE TABLE vecs(id INTEGER PRIMARY KEY, v BLOB);
 """)
 rows = [("on-disk", key, long_text[:4000]), ("gone", "/gone/x.jsonl", ("사라진기록 " + "문장 " * 3000)[:4000]),
-        ("gone", "/gone/x.jsonl", "배정 문의 PR #77")]
+        ("gone", "/gone/x.jsonl", "배정 문의 PR #77"),
+        ("gone", "/gone/x.jsonl", "예전열쇠 " + os.environ["FAKE_KEY"])]
 for i, (session, path, body) in enumerate(rows):
     cur = c.execute("INSERT INTO chunks(provider,scope,session,path,seq,ts,role,body,hash) VALUES('claude','',?,?,?,NULL,'USER',?,?)",
                     (session, path, i, body, str(i)))
@@ -283,6 +309,7 @@ u index claude "$TMP/up/tr" >/dev/null
 ok "index upgrades the store and drops the v1 indexes" '[ "$(tables)" = "stok tok" ] && u status | qgrep "\"schema\": \"2\""'
 ok "a message v1 had cut is read again in full" 'grep -q "잘렸던꼬리" <<<"$(u search 잘렸던꼬리)"'
 ok "rows whose transcript is gone are kept" 'grep -q "사라진기록" <<<"$(u search 사라진기록)" && grep -q "#77" <<<"$(u search "PR 77")"'
+ok "the upgrade takes stored credentials out" '! grep -qaF "$FAKE_KEY" "$TMP/up/nh/gotgan.db" && grep -q REDACTED_CREDENTIAL <<<"$(u search 예전열쇠)"'
 ok "a second index run changes nothing" 'u index claude "$TMP/up/tr" | qgrep "\"chunks_added\": 0"'
 python3 - "$TMP/up/nh/gotgan.db" <<'PY'
 import sqlite3, sys          # what an older gotgan.py leaves behind on a schema 2 store
@@ -364,6 +391,21 @@ ok "default backend stays mempalace" 'out="$(PATH="$TMP/bin:$PATH" python3 -c "i
 ok "gotgan backend serves gotgan only" 'out="$(v gotgan)"; grep -q 교체된 <<<"$out" && ! grep -q MP-STUB-LINE <<<"$out"'
 ok "dialectic gets more than one-line evidence from gotgan" 'out="$(PATH="$TMP/bin:$PATH" CCC_NUNCHI_VERBATIM_BACKEND=gotgan python3 -c "import sys; sys.path.insert(0, \"$HERE\"); import nunchi; print(nunchi.verbatim_excerpts(\"예산 테스트 줄\", 3))")"; [ "$(wc -l <<<"$out")" = 6 ] && [ "${#out}" -gt 2000 ]'
 ok "both backend merges" 'out="$(v both)"; grep -q 교체된 <<<"$out" && grep -q MP-STUB-LINE <<<"$out"'
+cat > "$TMP/bin/mempalace" <<'SH'
+#!/usr/bin/env bash
+for i in $(seq 1 60); do echo "MP-FLOOD-$i"; done
+SH
+cat > "$TMP/bin/claude" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$PROMPT_FILE"; echo "기록 없음"
+SH
+chmod +x "$TMP/bin/claude"
+ok "the question is asked again after the excerpts" 'PATH="$TMP/bin:$PATH" PROMPT_FILE="$TMP/prompt" NUNCHI_PIRI=0 NUNCHI_DB="$TMP/nd.db" CCC_NUNCHI_VERBATIM_BACKEND=gotgan python3 "$HERE/nunchi.py" dialectic "교체된 내용은" >/dev/null 2>&1; [ "$(grep -n "교체된 내용은" "$TMP/prompt" | tail -1 | cut -d: -f1)" -gt "$(grep -n "원문 발췌\]" "$TMP/prompt" | tail -1 | cut -d: -f1)" ]'
+cat > "$TMP/bin/mempalace" <<SH
+#!/usr/bin/env bash
+echo "USER: 연락처는 $FAKE_PHONE 입니다"
+SH
+ok "MemPalace excerpts are masked too" 'out="$(v mempalace)"; grep -q REDACTED_PERSONAL_NUMBER <<<"$out" && ! grep -qF "$FAKE_PHONE" <<<"$out"'
 cat > "$TMP/bin/mempalace" <<'SH'
 #!/usr/bin/env bash
 for i in $(seq 1 60); do echo "MP-FLOOD-$i"; done

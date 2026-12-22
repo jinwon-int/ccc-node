@@ -52,6 +52,9 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import session_redact  # noqa: E402
+
 SCHEMA_VERSION = 2
 MAX_BODY = 4000          # sessions_index.py's cap per text block; gotgan v1's cut
 PIECE = 2000             # a longer message is stored in pieces of about this size
@@ -195,6 +198,7 @@ def _upgrade(c):
     with a message v1 cut at 4,000 characters are marked as replaced, so
     ``index_file`` reads each again in full while its transcript still exists;
     until then, and for good where it does not, the stored rows stay.
+    Credentials v1 stored are replaced by the redaction marker.
     """
     c.execute("BEGIN IMMEDIATE")
     if not _outdated(c):                 # another process upgraded while this one waited
@@ -217,8 +221,11 @@ def _upgrade(c):
                              (last,)).fetchall()
             if not rows:
                 break
+            clean = [(rid, session_redact.redact(body)) for rid, _s, body in rows]
+            c.executemany("UPDATE chunks SET body=? WHERE id=?",
+                          [(new, rid) for (rid, new), (_r, _s, old) in zip(clean, rows) if new != old])
             c.executemany("INSERT INTO tok(rowid, t) VALUES(?,?)",
-                          [(rid, " ".join(tokens(body))) for rid, _s, body in rows])
+                          [(rid, " ".join(tokens(body))) for rid, body in clean])
             c.executemany("INSERT OR IGNORE INTO dirty VALUES(?)", {(s or "",) for _r, s, _b in rows})
             last = rows[-1][0]
         _rebuild_conversations(c)
@@ -311,7 +318,7 @@ def _clean(text):
     text = unicodedata.normalize("NFC", _ADVICE.sub("", _REMINDER.sub("", text or ""))).strip()
     if not text or _CMD_NOISE.match(text) or text.startswith(_NOISE_PREFIX):
         return ""
-    return text
+    return session_redact.redact(text)      # a credential never reaches the store
 
 
 def pieces(text, size=PIECE, most=MAX_PIECES):
@@ -705,7 +712,7 @@ def _search(c, query, n, scope, width):
         copies.add(copy)
         out.append({"id": rid, "provider": provider, "session": session, "ts": ts,
                     "role": role, "score": round(scores[rid], 5),
-                    "excerpt": _best_excerpt(body, words, width)})
+                    "excerpt": _best_excerpt(session_redact.mask_personal(body), words, width)})
         if len(out) == n:
             break
     return out
@@ -832,7 +839,7 @@ def _search_v1(c, query, n, scope):
         scores[rid] += _recency(r[3])
     return [{"id": rid, "provider": rows[rid][1], "session": rows[rid][2], "ts": rows[rid][3],
              "role": rows[rid][4], "score": round(scores[rid], 5),
-             "excerpt": _excerpt(rows[rid][5], ts)}
+             "excerpt": _excerpt(session_redact.mask_personal(session_redact.redact(rows[rid][5])), ts)}
             for rid in sorted(scores, key=lambda k: -scores[k])[:n]]
 
 

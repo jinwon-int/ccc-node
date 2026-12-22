@@ -37,7 +37,18 @@ Korean word and a PR number in the same question add up in one score.
 Standard library only. There is no model to load and no server to reach.
 
 `nunchi.py dialectic` gets six excerpts of up to 500 characters, about as much
-text as MemPalace passes on.
+text as MemPalace passes on. The prompt asks the question again after the
+excerpts. Without that, an excerpt ending in an old question was answered
+instead of the real one in 9 of 12 runs; with it, in 0 of 12.
+
+## What is kept out
+
+- Credentials are replaced before a message is stored, with the rules of
+  `session_redact.py`. The upgrade also takes them out of rows schema 1 stored.
+- Mobile phone, resident registration and card numbers stay in the store but
+  are masked in every excerpt that leaves it, MemPalace excerpts included. A
+  better search finds old personal details more easily: before this rule, one
+  answer quoted a phone number from an old conversation.
 
 ## What it cannot answer
 
@@ -127,7 +138,7 @@ took 12.6 ms for 193,535 vectors, against 472 ms for the full scan, and kept
 ## Upgrade and way back
 
 The next `gotgan.py index` run (the daily refresh) upgrades a schema 1 store in
-one transaction: 1 to 15 seconds for 2,700 to 25,700 messages, phones
+one transaction: 1 to 25 seconds for 2,700 to 25,700 messages, phones
 included, and the file is about half as large afterwards. A run that is cut short
 leaves the old store, and searches keep reading it with the old ranking.
 Messages schema 1 had cut are read again in full while their transcript still
