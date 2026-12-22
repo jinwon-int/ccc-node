@@ -17,6 +17,7 @@ from telegram_bot.core.agent_runtime import (
     ToolCompletedEvent,
     ToolStartedEvent,
 )
+from telegram_bot.core.pending_run import PendingRunProgress
 from telegram_bot.core.project_chat_turn_consumer import (
     TurnEventDirective,
     TurnStreamOutcome,
@@ -208,6 +209,102 @@ async def test_admission_timeout_preserves_interrupt_drain_abort_close_order() -
 
     assert outcome is TurnStreamOutcome.ADMISSION_TIMEOUT
     assert order == ["interrupt", "pending-cancel", "abort", "aclose"]
+
+
+async def _consume_with_probe(
+    stream: ScriptedStream,
+    probe: Callable[[], object] | None,
+    *,
+    silent_stall_seconds: float = 0.0,
+) -> TurnStreamOutcome:
+    state = TurnEventState()
+    return await asyncio.wait_for(
+        consume_turn_stream(
+            stream,
+            state=state,
+            has_text=lambda: False,
+            on_event=_observer(state),
+            interrupt=_record_action(stream.order, "interrupt"),
+            abort_stalled_turn=None,
+            admission_timeout_seconds=0.02,
+            approval_stall_seconds=0.0,
+            terminal_stall_seconds=0.0,
+            silent_stall_seconds=silent_stall_seconds,
+            interrupt_timeout_seconds=1.0,
+            pending_run_probe=probe,  # type: ignore[arg-type]
+        ),
+        timeout=2.0,
+    )
+
+
+@pytest.mark.anyio
+async def test_admission_wait_resumes_the_same_read_while_a_run_is_ahead() -> None:
+    # #3274: the turn's request is being worked on inside an autonomous run.
+    stream = ScriptedStream([])
+    asked = 0
+
+    def probe() -> PendingRunProgress:
+        nonlocal asked
+        asked += 1
+        # Working for three bounds, then the run is over for good.
+        return PendingRunProgress(running=asked <= 3, quiet_seconds=0.0 if asked <= 3 else 9.0)
+
+    outcome = await _consume_with_probe(stream, probe)
+
+    assert outcome is TurnStreamOutcome.ADMISSION_TIMEOUT
+    assert asked == 4
+    assert stream.reads == 1
+    assert stream.order == ["interrupt", "pending-cancel", "aclose"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("progress", "silent_stall_seconds", "extended"),
+    [
+        # Silent run without a tool: the silent-turn bound, not the admission one.
+        (PendingRunProgress(running=True, quiet_seconds=0.03), 0.05, True),
+        (PendingRunProgress(running=True, quiet_seconds=0.06), 0.05, False),
+        # Asked again within one admission bound, however long the silent one is.
+        (PendingRunProgress(running=True, quiet_seconds=0.0), 60.0, True),
+        # Silent-turn bound disabled: only the process timeout is left.
+        (PendingRunProgress(running=True, quiet_seconds=60.0), 0.0, True),
+        # Ended run: the admission bound counts from its end.
+        (PendingRunProgress(running=False, quiet_seconds=0.01), 0.05, True),
+        (PendingRunProgress(running=False, quiet_seconds=0.03), 0.05, False),
+    ],
+)
+async def test_admission_bound_depends_on_the_run_ahead(
+    progress: PendingRunProgress, silent_stall_seconds: float, extended: bool
+) -> None:
+    asked = 0
+
+    def probe() -> PendingRunProgress | None:
+        nonlocal asked
+        asked += 1
+        return progress if asked == 1 else None
+
+    outcome = await _consume_with_probe(
+        ScriptedStream([]), probe, silent_stall_seconds=silent_stall_seconds
+    )
+
+    assert outcome is TurnStreamOutcome.ADMISSION_TIMEOUT
+    assert asked == (2 if extended else 1)
+
+
+def _broken_probe() -> object:
+    raise RuntimeError("session gone")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("probe", [None, lambda: None, lambda: object(), _broken_probe])
+async def test_admission_bound_stands_without_a_usable_probe(
+    probe: Callable[[], object] | None,
+) -> None:
+    stream = ScriptedStream([])
+
+    assert await _consume_with_probe(stream, probe) is TurnStreamOutcome.ADMISSION_TIMEOUT
+    assert stream.order == ["interrupt", "pending-cancel", "aclose"]
+
 
 @pytest.mark.anyio
 async def test_expired_approval_bound_takes_the_stall_path_without_a_read() -> None:

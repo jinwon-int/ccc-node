@@ -1543,6 +1543,8 @@ class ProjectChatProcessMixin:
                 delegated_task_stall_seconds=delegated_stall_grace,
                 silent_stall_seconds=silent_stall_grace,
                 interrupt_timeout_seconds=self._agent_interrupt_timeout_seconds,
+                # Optional seam: only sessions with autonomous runs have it (#3274).
+                pending_run_probe=getattr(session, "pending_run_progress", None),
             ),
             timeout=self._process_timeout_seconds,
         )

@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import logging
 import os
+import time
 from typing import TYPE_CHECKING
 
 from claude_agent_sdk import (
@@ -16,10 +17,13 @@ from claude_agent_sdk import (
     StreamEvent,
     SystemMessage,
     TextBlock,
+    ToolResultBlock,
+    ToolUseBlock,
     UserMessage,
 )
 
 from .agent_runtime import DelegatedTaskLifecycleEvent
+from .pending_run import PendingRunProgress
 
 if TYPE_CHECKING:
     from .claude_runtime import SdkClient, _ActiveTurn
@@ -83,8 +87,11 @@ class ClaudeSessionFrameRoutingMixin:
     _session_ready: asyncio.Event
     _unsolicited_discard: bool
     _unsolicited_discarded_chars: int
+    _unsolicited_ended_at: float | None
     _unsolicited_handler: Callable[[str, str | None], Awaitable[None]] | None
     _unsolicited_inflight: bool
+    _unsolicited_open_tools: set[str]
+    _last_activity: float | None
     _unsolicited_started_at: float | None
     _unsolicited_texts: list[str]
     _unsolicited_lifecycle: Callable[[str, str | None], Awaitable[None]] | None
@@ -149,6 +156,32 @@ class ClaudeSessionFrameRoutingMixin:
         if started is None:
             return 1, 0.0
         return 1, max(0.0, float(now) - started)
+
+    def pending_run_progress(self) -> PendingRunProgress | None:
+        """Describe the autonomous run a submitted user turn waits behind (#3274).
+
+        The CLI merges a prompt that arrives mid-run into that run, and the run
+        owns every frame through its ResultMessage. The user turn therefore
+        sees no first event while its own request is being worked on, so its
+        admission bound asks here before it interrupts the provider. An open
+        tool or a parked result counts as work; otherwise the run is as quiet
+        as its last SDK frame. Body-free and read-only.
+        """
+
+        if not self.provider_reader_alive():
+            return None
+        now = time.monotonic()
+        if self._held_result is not None:
+            return PendingRunProgress(running=True, quiet_seconds=0.0)
+        if self._unsolicited_inflight:
+            last = self._last_activity
+            quiet = 0.0 if self._unsolicited_open_tools or last is None else now - last
+            return PendingRunProgress(running=True, quiet_seconds=max(0.0, quiet))
+        if self._unsolicited_ended_at is None:
+            return None
+        return PendingRunProgress(
+            running=False, quiet_seconds=max(0.0, now - self._unsolicited_ended_at)
+        )
 
     async def _read_frames(self, client: SdkClient) -> None:
         stream_failure: str | None = None
@@ -303,6 +336,10 @@ class ClaudeSessionFrameRoutingMixin:
             self._unsolicited_texts.extend(
                 block.text for block in message.content if isinstance(block, TextBlock)
             )
+            self._track_unsolicited_tools(message)
+            return
+        if isinstance(message, UserMessage):
+            self._track_unsolicited_tools(message)
             return
         if not isinstance(message, ResultMessage):
             return
@@ -310,6 +347,8 @@ class ClaudeSessionFrameRoutingMixin:
         self._unsolicited_texts.clear()
         self._unsolicited_inflight = False
         self._unsolicited_started_at = None
+        self._unsolicited_open_tools.clear()
+        self._unsolicited_ended_at = time.monotonic()
         active = self._active_turn
         if active is not None and not active.finished:
             # A user turn was submitted while this autonomous turn ran. The
@@ -324,6 +363,21 @@ class ClaudeSessionFrameRoutingMixin:
             await self._deliver_unsolicited(raw, message.session_id)
         finally:
             await self._notify_unsolicited_lifecycle("end", message.session_id)
+
+    def _track_unsolicited_tools(self, message: AssistantMessage | UserMessage) -> None:
+        """Track main-thread tools of the autonomous run, by id only (#3274).
+
+        A sub-agent's own tools are covered by the main-thread tool that runs
+        the sub-agent.
+        """
+
+        if message.parent_tool_use_id is not None or not isinstance(message.content, list):
+            return
+        for block in message.content:
+            if isinstance(block, ToolUseBlock):
+                self._unsolicited_open_tools.add(block.id)
+            elif isinstance(block, ToolResultBlock):
+                self._unsolicited_open_tools.discard(block.tool_use_id)
 
     async def _deliver_unsolicited(self, raw: str, session_id: str | None) -> None:
         handler = self._unsolicited_handler
@@ -421,6 +475,7 @@ class ClaudeSessionFrameRoutingMixin:
         if self._unsolicited_inflight:
             return
         self._unsolicited_inflight = True
+        self._unsolicited_open_tools.clear()
         self._unsolicited_started_at = asyncio.get_running_loop().time()
         session_id = getattr(message, "session_id", None) or self._session_id
         await self._notify_unsolicited_lifecycle("start", session_id)
