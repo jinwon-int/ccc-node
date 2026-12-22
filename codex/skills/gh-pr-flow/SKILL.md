@@ -45,9 +45,25 @@ so the account name is not an identity.
    gh api repos/<owner>/<repo>/branches/main/protection \
      --jq '.required_pull_request_reviews.require_last_push_approval'
    ```
-3. After approval, re-read the exact head, review decision, and checks. Squash
-   merge normally — except on `jinwon-int/ccc-node` `main`, which runs a merge
-   queue (see below):
+3. After approval, re-read the exact head, review decision, and checks, then
+   squash merge. Run the review, this re-read, and the merge (or the enqueue) as
+   separate tool calls, never in one command (#3310): a shell tool may run your
+   command inside an `&&` list, where bash ignores `set -e`, and a pipe such as
+   `… | tail` hides the helper's exit code. On 2026-12-22 the helper refused a
+   review and the merge below it still ran, although the owner had approved
+   "merge after the review". If this prints `0`, the review did not happen, so
+   stop and tell the owner:
+
+   ```bash
+   gh api "repos/OWNER/REPO/pulls/NUMBER/reviews?per_page=100" \
+     --jq '[.[] | select(.state == "APPROVED" and .commit_id == "FULL_40_CHAR_SHA")] | length'
+   ```
+
+   Steps that must share one call go into a child shell, where `set -e` works:
+   `bash -c 'set -euo pipefail; …'`.
+
+   Squash merge normally — except on `jinwon-int/ccc-node` `main`, which runs a
+   merge queue (see below):
 
    ```bash
    gh pr merge NUMBER --repo OWNER/REPO --squash --delete-branch
@@ -225,6 +241,22 @@ whose branch protection requires zero approving reviews (#1714), so only an
 explicit `CHANGES_REQUESTED` fails verification. Compatibility wrappers
 `approve-via-seoseo-ai.sh` and `approve-via-jinon86.sh` select their named
 profiles but cannot override them.
+
+**A PR without checks cannot get this review (#3310).** In both directions the
+helper refuses a head with no reported checks (`GitHub reported no checks for
+the exact head`). In a repository without CI that never changes, so count them
+before you ask the owner for "merge after the relay review":
+
+```bash
+gh pr view NUMBER --repo OWNER/REPO --json statusCheckRollup --jq '.statusCheckRollup | length'
+gh api repos/OWNER/REPO/actions/workflows --jq .total_count   # 0 = no CI in this repository
+```
+
+No checks but workflows present usually means CI has not registered yet: wait
+and read again; if it stays at `0`, treat the PR like one without CI. Then tell
+the owner and offer what can be done instead: a merge without the relay review
+on the evidence recorded in the PR, a read by another session before deployment,
+or adding CI first.
 
 ## Environment deployment approval
 
