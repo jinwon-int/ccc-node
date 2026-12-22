@@ -79,6 +79,7 @@ verified, 2 usage or preflight error (nothing changed).
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -617,7 +618,22 @@ def rollback(manifest: Manifest, reason: str) -> int:
 # ---- restart ----------------------------------------------------------------------
 
 
-def unit_main_pid(unit: str) -> tuple[int, Path | None]:
+def process_data_dir(proc_root: Path, pid: int) -> Path | None:
+    """The idle gate's own lookup, so both tools agree on one data dir (#3268)."""
+    spec = importlib.util.spec_from_file_location("bridge_idle_gate", IDLE_GATE)
+    if spec is None or spec.loader is None:
+        return None
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    return gate.process_data_dir(proc_root, pid)
+
+
+def unit_main_pid(unit: str, proc_root: Path) -> tuple[int, Path | None]:
+    """MainPID and data dir: the unit's Environment, else what the process uses.
+
+    A Telegram unit has no ``BOT_DATA_DIR`` anywhere; it runs on the default
+    under its project root.
+    """
     proc = systemctl("show", unit, "-p", "MainPID", "-p", "Environment", "--value")
     lines = proc.stdout.splitlines()
     try:
@@ -628,6 +644,8 @@ def unit_main_pid(unit: str) -> tuple[int, Path | None]:
     for item in " ".join(lines[1:]).split():
         if item.startswith("BOT_DATA_DIR="):
             data_dir = Path(item.split("=", 1)[1])
+    if data_dir is None and pid > 0:
+        data_dir = process_data_dir(proc_root, pid)
     return pid, data_dir
 
 
@@ -674,7 +692,7 @@ def active_units(units: list[str]) -> list[str]:
 def wait_idle(unit: str, args: argparse.Namespace) -> bool:
     deadline = time.monotonic() + args.idle_timeout
     while True:
-        pid, data_dir = unit_main_pid(unit)
+        pid, data_dir = unit_main_pid(unit, args.proc)
         cmd = [sys.executable, str(IDLE_GATE), "--main-pid", str(pid), "--proc", str(args.proc)]
         if data_dir is not None:
             cmd += ["--health", str(data_dir / "health.json")]
@@ -682,6 +700,12 @@ def wait_idle(unit: str, args: argparse.Namespace) -> bool:
         verdict = gate.stdout.strip().splitlines()[:1]
         if gate.returncode == 0:
             return True
+        if data_dir is None and "health-path-unknown" in gate.stdout:
+            # Waiting cannot settle this one: the gate has no file to read (#3268).
+            say(f"{unit}: idle state cannot be read (no data dir found); not restarted")
+            say(f"  by hand: python3 {IDLE_GATE} --unit {unit} --health <data dir>/health.json"
+                f" && systemctl restart {unit}")
+            return False
         if time.monotonic() >= deadline:
             say(f"{unit}: not idle within {args.idle_timeout:g}s ({' '.join(verdict)})")
             return False
@@ -725,7 +749,7 @@ def restart_unit(unit: str, args: argparse.Namespace) -> bool:
         return False
     if not wait_idle(unit, args):
         return False
-    _, data_dir = unit_main_pid(unit)
+    _, data_dir = unit_main_pid(unit, args.proc)
     proc = systemctl("stop", unit)
     if proc.returncode != 0:
         say(f"{unit}: systemctl stop failed (exit {proc.returncode})")
@@ -738,7 +762,7 @@ def restart_unit(unit: str, args: argparse.Namespace) -> bool:
     deadline = time.monotonic() + args.verify_timeout
     seen = None
     while True:
-        pid, _ = unit_main_pid(unit)
+        pid, _ = unit_main_pid(unit, args.proc)
         seen = live_env(args.proc, pid)
         if not live_mismatch(seen, args) or time.monotonic() >= deadline:
             break
@@ -757,7 +781,7 @@ def _self_cgroup(path: Path) -> str:
 def handle_restarts(units: list[str], args: argparse.Namespace, backup_dir: Path | None) -> int:
     pending = []
     for unit in active_units(units):
-        pid, _ = unit_main_pid(unit)
+        pid, _ = unit_main_pid(unit, args.proc)
         differs = live_mismatch(live_env(args.proc, pid), args)
         if not differs:
             say(f"{unit}: already running {args.model} ({EFFORT_KEY}={args.effort})")

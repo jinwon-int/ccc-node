@@ -284,12 +284,29 @@ def resolve_unit(unit: str, user: str | None) -> tuple[int, Path | None]:
     return pid, (Path(data_dir) / "health.json") if data_dir else None
 
 
-def _health_from_environ(proc: Path, pid: int) -> Path | None:
-    raw = _read(proc / str(pid) / "environ") or b""
-    for entry in raw.split(b"\0"):
-        if entry.startswith(b"BOT_DATA_DIR="):
-            return Path(entry.split(b"=", 1)[1].decode()) / "health.json"
-    return None
+def process_data_dir(proc: Path, pid: int) -> Path | None:
+    """The data dir of a running bridge, resolved the way the bridge does it.
+
+    ``BOT_DATA_DIR`` when it is set, else ``<project root>/.telegram_bot`` (the
+    default in ``bridge/utils/config.py``), where the project root is the
+    ``--path`` argument or ``PROJECT_ROOT``. A Telegram unit relies on that
+    default and names no data dir anywhere (#3268). A wrong guess cannot make
+    a bridge look idle: its health.json has to name this PID.
+    """
+
+    env: dict[bytes, str] = {}
+    for entry in (_read(proc / str(pid) / "environ") or b"").split(b"\0"):
+        key, _, value = entry.partition(b"=")
+        if value and key in (b"BOT_DATA_DIR", b"PROJECT_ROOT"):
+            env[key] = os.fsdecode(value)
+    if b"BOT_DATA_DIR" in env:
+        return Path(env[b"BOT_DATA_DIR"])
+    argv = _argv(proc, pid)
+    root = env.get(b"PROJECT_ROOT", "")
+    if "--path" in argv[:-1]:
+        root = argv[argv.index("--path") + 1]
+    # A relative root depends on the bridge's own working directory: do not guess.
+    return Path(root) / ".telegram_bot" if root.startswith("/") else None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -298,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     target.add_argument("--unit", help="systemd unit (e.g. ccc-hande-bridge)")
     target.add_argument("--main-pid", type=int, help="bridge PID (Termux/runit)")
     parser.add_argument("--user", help="systemd user manager owner for --unit")
-    parser.add_argument("--health", type=Path, help="health.json (default: BOT_DATA_DIR)")
+    parser.add_argument("--health", type=Path, help="health.json (default: in the data dir the bridge uses)")
     parser.add_argument("--max-health-age", type=float, default=DEFAULT_MAX_HEALTH_AGE_S)
     parser.add_argument("--proc", type=Path, default=Path("/proc"), help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true")
@@ -311,7 +328,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         pid = args.main_pid
     if health is None and pid > 0:
-        health = _health_from_environ(args.proc, pid)
+        data_dir = process_data_dir(args.proc, pid)
+        health = data_dir / "health.json" if data_dir else None
     if health is None:
         report: dict[str, Any] = {
             "schema": "ccc.bridge-idle-gate.v1",
