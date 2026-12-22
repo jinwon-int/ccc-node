@@ -297,6 +297,43 @@ def turn_span_from_claude_result(
     return span
 
 
+def turn_span_from_danso_event(
+    event: Any, *, session_id: Any, model: Any, duration_s: float, end_ts: float
+) -> dict[str, Any]:
+    """Map a Danso turn's terminal event (result or error) to a raw ``turn`` span.
+
+    Danso reports token counts but only a zero placeholder for cost, so
+    ``ccc.cost_usd`` is left out: the turn is counted, unpriced. A failed turn
+    carries its code and no tokens, because Danso's failure line may omit
+    requests. The answer text and the error message are never read.
+    """
+
+    code = getattr(event, "code", None)
+    result = getattr(event, "result", None)
+    usage = result.get("usage") if isinstance(result, Mapping) else None
+    span: dict[str, Any] = {
+        "kind": "turn",
+        "status": "ok" if code is None else "error",
+        "start_ts": float(end_ts) - max(0.0, duration_s),
+        "duration_ms": int(max(0.0, duration_s) * 1000),
+        "gen_ai.operation.name": OPERATION_INVOKE_AGENT,
+        "gen_ai.request.model": model,
+        "gen_ai.conversation.id": conversation_ref(session_id),
+        "ccc.outcome": "success" if code is None else code,
+    }
+    if code is not None:
+        span["error.type"] = code
+    elif isinstance(usage, Mapping):
+        counts = [usage.get(k) for k in ("inputTokens", "cacheReadTokens", "cacheWriteTokens")]
+        if all(type(count) is int for count in counts):
+            # OTel input includes cached input, as in the Claude turn span.
+            span["gen_ai.usage.input_tokens"] = sum(counts)
+            span["ccc.usage.cache_read_tokens"] = counts[1]
+            span["ccc.usage.cache_creation_tokens"] = counts[2]
+        span["gen_ai.usage.output_tokens"] = usage.get("outputTokens")
+    return span
+
+
 class SpanLedger:
     """Append-only, body-free span ledger: one JSONL file per UTC day."""
 
