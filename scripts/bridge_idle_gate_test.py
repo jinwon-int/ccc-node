@@ -205,3 +205,42 @@ def test_cli_exit_codes_and_environ_health_lookup(tmp_path: Path, capsys) -> Non
     assert gate.main(["--main-pid", str(MAIN), "--proc", str(proc.root), "--json"]) == 1
     assert json.loads(capsys.readouterr().out)["verdict"] == "busy"
     assert gate.main(["--main-pid", "4242", "--proc", str(proc.root)]) == 2
+
+
+@pytest.mark.parametrize("source", ["environ", "argument"])
+def test_default_data_dir_of_a_telegram_bridge_is_found(
+    tmp_path: Path, capsys, source: str
+) -> None:
+    """No BOT_DATA_DIR anywhere: the bridge uses <project root>/.telegram_bot (#3268)."""
+    proc = FakeProc(tmp_path / "proc")
+    root = tmp_path / "project"
+    (root / ".telegram_bot").mkdir(parents=True)
+    argv = ["python", "-m", "telegram_bot"] + (["--path", str(root)] if source == "argument" else [])
+    proc.add(MAIN, 1, argv)
+    environ = f"HOME=/x\0PROJECT_ROOT={root}\0" if source == "environ" else "HOME=/x\0"
+    (proc.root / str(MAIN) / "environ").write_bytes(environ.encode())
+    health = root / ".telegram_bot" / "health.json"
+    fresh = datetime.now(timezone.utc).isoformat()
+
+    _health(health, updated_at=fresh)
+    assert gate.main(["--main-pid", str(MAIN), "--proc", str(proc.root)]) == 0
+    assert capsys.readouterr().out.startswith("idle:")
+
+    # Another bridge's file under the same root never makes this one look idle.
+    _health(health, updated_at=fresh, process={"pid": MAIN + 1})
+    assert gate.main(["--main-pid", str(MAIN), "--proc", str(proc.root)]) == 2
+
+
+def test_data_dir_lookup_order_and_refusals(tmp_path: Path) -> None:
+    proc = FakeProc(tmp_path / "proc")
+    proc.add(MAIN, 1, ["python", "-m", "telegram_bot", "--path", "/arg"])
+    environ = proc.root / str(MAIN) / "environ"
+    environ.write_bytes(b"BOT_DATA_DIR=/own/dir\0PROJECT_ROOT=/env\0")
+    assert gate.process_data_dir(proc.root, MAIN) == Path("/own/dir")
+    environ.write_bytes(b"PROJECT_ROOT=/env\0")
+    assert gate.process_data_dir(proc.root, MAIN) == Path("/arg/.telegram_bot")
+    proc.add(101, 1, ["python", "-m", "telegram_bot", "--path", "relative"])
+    assert gate.process_data_dir(proc.root, 101) is None
+    proc.add(102, 1, ["python", "-m", "telegram_bot", "--path"])  # no value: ignored
+    assert gate.process_data_dir(proc.root, 102) is None
+    assert gate.process_data_dir(proc.root, 4242) is None

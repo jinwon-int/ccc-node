@@ -128,8 +128,9 @@ FAKE_SYSTEMCTL = textwrap.dedent(
         if unit in fixture.get("clobber_on_stop", []):
             env = fixture.get("environment", {}).get(unit, "")
             m = re.search(r"BOT_DATA_DIR=(\\S+)", env)
-            if m:
-                p = Path(m.group(1)) / "sessions.json"
+            data_dir = m.group(1) if m else fixture.get("default_data_dir", {}).get(unit)
+            if data_dir:
+                p = Path(data_dir) / "sessions.json"
                 data = json.loads(p.read_text())
                 for v in data.values():
                     if isinstance(v, dict) and str(v.get("model", "")).startswith("claude-") \\
@@ -615,6 +616,45 @@ class RestartTests(SwitchTestBase):
         self.assertEqual(data["telegram_session:2"]["model"], NEW_MODEL)
         self.assertEqual(data["telegram_session:3"]["model"], "gpt-x")
         self.assertNotIn(SENTINEL, proc.stdout + proc.stderr)
+
+    def _telegram_on_default_dir(self) -> Path:
+        """A telegram unit as deployed: no BOT_DATA_DIR in the unit or the process (#3268)."""
+        unit = "ccc-telegram-bridge.service"
+        root = self.tmp / "project"
+        root.mkdir()
+        self.data_dirs["telegram"].rename(root / ".telegram_bot")
+        self.data_dirs["telegram"] = root / ".telegram_bot"
+        self._running(unit, 400)
+        self.fixture["environment"][unit] = "HOME=/x"
+        self.fixture["default_data_dir"] = {unit: str(root / ".telegram_bot")}
+        (self.proc / "400" / "environ").write_bytes(
+            f"ANTHROPIC_MODEL={OLD_MODEL}\0PROJECT_ROOT={root}\0".encode()
+        )
+        return root
+
+    def test_telegram_unit_on_the_default_data_dir_is_restarted_and_reapplied(self) -> None:
+        self._telegram_on_default_dir()
+        self.fixture["clobber_on_stop"] = ["ccc-telegram-bridge.service"]
+        proc = self._run("--restart", "--verify-timeout", "5", "--idle-timeout", "0")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("restart verified for: ccc-telegram-bridge.service", proc.stdout)
+        data = json.loads((self.data_dirs["telegram"] / "sessions.json").read_text())
+        self.assertEqual(data["telegram_session:1"]["model"], NEW_MODEL)
+
+    def test_unknown_data_dir_is_reported_at_once_instead_of_waited_out(self) -> None:
+        self._telegram_on_default_dir()
+        (self.proc / "400" / "environ").write_bytes(f"ANTHROPIC_MODEL={OLD_MODEL}\0".encode())
+        self._running("ccc-matrix-bridge.service", 200)
+        started = time.monotonic()
+        proc = self._run("--restart", "--verify-timeout", "5", "--idle-timeout", "600")
+        self.assertLess(time.monotonic() - started, 60)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("idle state cannot be read", proc.stdout)
+        self.assertIn("--health <data dir>/health.json", proc.stdout)
+        # The next unit still gets its restart; the unreadable one is left running.
+        self.assertEqual([c for c in self._calls() if c[:1] == ["start"]],
+                         [["start", "ccc-matrix-bridge.service"]])
+        self.assertFalse([c for c in self._calls() if c == ["stop", "ccc-telegram-bridge.service"]])
 
     def test_busy_unit_is_not_restarted(self) -> None:
         self._running("ccc-matrix-bridge.service", 200, busy=True)
