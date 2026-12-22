@@ -16,6 +16,12 @@ import os
 import stat
 from pathlib import Path
 
+from telegram_bot.core.credential_files import holds_secret, is_secret_path
+
+# The ``reason`` of a login or secret file, and what the room is told (#3309).
+SECRET_FILE = "secret"
+FILE_WITHHELD = "🔒 로그인·비밀 파일로 보여 첨부하지 않았습니다: {name}"
+
 
 class OutboundMediaError(RuntimeError):
     """A body-free, non-retryable reason a file could not be sent."""
@@ -31,7 +37,9 @@ def read_deliverable(path: Path, *, max_bytes: int, root: Path | None = None) ->
     The path was resolved and scope-checked when the file was queued; the row
     may wait (a muted room keeps it), so the check is repeated here: the path
     must still resolve to itself (no symlink swapped in), stay inside
-    ``root``, and the final component is opened with ``O_NOFOLLOW``.
+    ``root``, and the final component is opened with ``O_NOFOLLOW``. A login
+    or secret file is refused (:data:`SECRET_FILE`), by name before it is
+    opened and by content before it is returned.
     """
     from telegram_bot.core.paths import is_within_project_root
 
@@ -40,6 +48,8 @@ def read_deliverable(path: Path, *, max_bytes: int, root: Path | None = None) ->
             raise OutboundMediaError("path-changed")
         if root is not None and not is_within_project_root(path, root):
             raise OutboundMediaError("outside-root")
+        if is_secret_path(path):
+            raise OutboundMediaError(SECRET_FILE)
         descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
     except OutboundMediaError:
         raise
@@ -70,7 +80,9 @@ def read_deliverable(path: Path, *, max_bytes: int, root: Path | None = None) ->
     data = b"".join(chunks)
     if len(data) > max_bytes:
         raise OutboundMediaError("too-large")
+    if holds_secret(path, data):
+        raise OutboundMediaError(SECRET_FILE)
     return data
 
 
-__all__ = ["OutboundMediaError", "read_deliverable"]
+__all__ = ["FILE_WITHHELD", "SECRET_FILE", "OutboundMediaError", "read_deliverable"]

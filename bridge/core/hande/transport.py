@@ -715,6 +715,7 @@ class HandeTransport:
         self._attachments_out_sent = 0
         self._attachments_out_acked = 0
         self._attachments_out_failed = 0
+        self._attachments_out_withheld = 0
         # Heartbeat (``TurnSink.status``) as throttled interim frames; see _HandeSink.status.
         self.status_interims = bool(self.c.get("status_interims"))
         # status-v1 (family-messenger#560): heartbeat as ``kind:"status"`` interims.
@@ -1328,6 +1329,7 @@ class HandeTransport:
             "attachments_out_sent": self._attachments_out_sent,
             "attachments_out_acked": self._attachments_out_acked,
             "attachments_out_failed": self._attachments_out_failed,
+            "attachments_out_withheld": self._attachments_out_withheld,
             "self_jobs_pending": len(self._self_jobs),
             "self_jobs_served": self._self_jobs_served,
             "self_jobs_uncertain": self._self_jobs_uncertain,
@@ -1714,7 +1716,10 @@ class HandeTransport:
                         root=turn.out_root,
                     )
                 except outbound.OutboundAttachmentError as error:
-                    self._attachments_out_failed += 1
+                    if error.reason == outbound.SECRET_FILE:
+                        self._attachments_out_withheld += 1
+                    else:
+                        self._attachments_out_failed += 1
                     logger.warning("hande attachment out not staged reason=%s", error.reason)
                     lines.append(outbound.not_sent_line(outbound.display_name(path), error.reason))
                     continue

@@ -37,6 +37,7 @@ from telegram.ext import (
 )
 from telegram_bot.core import ui
 from telegram_bot.core import paths as path_scope
+from telegram_bot.core.credential_files import is_secret_file
 from telegram_bot.core.telegram_rich_text import RichTextError, inbound_message_text
 from telegram_bot.core.bot_shared import build_reply_context_prefix
 from telegram_bot.core.bot_ports import (
@@ -324,8 +325,13 @@ class BotDeliveryMixin:
         app = self._require_application()
         bot = app.bot
         logger.debug(f"_send_file_paths: sending {len(paths)} files to chat {chat_id}")
+        withheld = 0
         for p in paths:
             try:
+                # Every send passes here, a tapped "send external files" too (#3309).
+                if await asyncio.to_thread(is_secret_file, p):
+                    withheld += 1
+                    continue
                 logger.debug(f"Sending file: {p} (suffix: {p.suffix.lower()})")
                 if p.suffix.lower() in self._IMAGE_EXTS:
                     with open(p, "rb") as f:
@@ -337,6 +343,9 @@ class BotDeliveryMixin:
                     logger.info(f"Sent document: {p}")
             except Exception as e:
                 logger.warning(f"Failed to send file {p}: {e}")
+        if withheld:
+            logger.warning("Withheld %d login or secret file(s) named in an answer", withheld)
+            await bot.send_message(chat_id, f"🔒 {withheld} file(s) not sent: logins and secrets stay on the host.")
 
     async def _maybe_prompt_outside_files(
         self, chat_id: int, user_id: Optional[int], outside_paths: List[FilePath]
