@@ -36,9 +36,8 @@ case "$timeout_sec" in
   ''|*[!0-9]*|?????*) timeout_sec=1500 ;;
   *) [ "$timeout_sec" -ge 1 ] && [ "$timeout_sec" -le 3300 ] || timeout_sec=1500 ;;
 esac
-# A dedicated interpreter (venv with numpy + model2vec for the optional
-# vector layer) may be pinned; otherwise the harness python3 serves the
-# lexical-only store.
+# A dedicated interpreter may be pinned. gotgan.py needs only the standard
+# library, so the harness python3 is enough.
 python_bin="${CCC_NUNCHI_GOTGAN_PYTHON:-}"
 if [ -z "$python_bin" ]; then
   if [ -x "$HOME/.venv-gotgan/bin/python" ]; then python_bin="$HOME/.venv-gotgan/bin/python"
@@ -46,7 +45,6 @@ if [ -z "$python_bin" ]; then
 fi
 export NUNCHI_HOME="$nunchi_home"
 export GOTGAN_DB="${GOTGAN_DB:-$nunchi_home/gotgan.db}"
-export GOTGAN_EMBED="${GOTGAN_EMBED:-auto}"
 
 [ "$(cat "$mode_file" 2>/dev/null || true)" = on ] || exit 0
 

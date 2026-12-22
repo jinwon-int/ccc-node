@@ -280,7 +280,7 @@ also changed 10 others. `retire` closes exactly the ids the owner names:
 
 ## Not covered by this rule
 
-`gotgan.py` deletes rows from its chunk and vector index (`chunks`, `chunks_bi`, `vecs`). Those
+`gotgan.py` deletes rows from its message store and index (`chunks`, `tok`, `stok`). Those
 rows are derived from source files and rebuilt on the next refresh, so they are not memory.
 
 ## Enforcement

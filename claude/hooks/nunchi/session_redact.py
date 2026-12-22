@@ -96,6 +96,29 @@ def redact(value):
     return out
 
 
+# Numbers that identify a person: mobile phone, resident registration, card.
+# They are masked in what leaves a store (an excerpt handed to a model or
+# printed), not in the store: a better search surfaces them more often, and an
+# answer once quoted a phone number out of an old conversation (#3294). Each
+# rule needs a prefix, a hyphen or full grouping, so comment ids, run ids and
+# epoch times pass.
+PERSONAL_MARKER = "[REDACTED_PERSONAL_NUMBER]"
+PERSONAL_PATTERNS = (
+    re.compile(r"(?<![\d.\-])(?:\+82[-. ]?0?|0)1[016789][-. ]?\d{3,4}[-. ]?\d{4}(?![\d\-])"),
+    re.compile(r"(?<!\d)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])-[1-8]\d{6}(?!\d)"),
+    re.compile(r"(?<![\d\-])\d{4}[- ]\d{4}[- ]\d{4}[- ]\d{4}(?![\d\-])"),
+)
+
+
+def mask_personal(value):
+    """Replace personal numbers with ``PERSONAL_MARKER``; never raises."""
+    if not isinstance(value, str) or not value:
+        return value
+    for pattern in PERSONAL_PATTERNS:
+        value = pattern.sub(PERSONAL_MARKER, value)
+    return value
+
+
 def contains_credential(value):
     return isinstance(value, str) and any(
         p.search(value) for p in CREDENTIAL_PATTERNS + EXTRA_PATTERNS)

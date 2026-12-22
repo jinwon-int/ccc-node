@@ -562,8 +562,9 @@ palace check.
 ### Managed gotgan refresh (#2331 P3-2)
 
 `gotgan` (곳간) is nunchi's own verbatim store (`hooks/nunchi/gotgan.py`,
-stdlib sqlite3 + FTS5; vectors optional). Which store the SessionStart
-dialectic and the weekly bench read is a per-node choice:
+stdlib sqlite3 + FTS5, no model). How it ranks, how it compares with MemPalace
+and how to measure a change: [gotgan-search.md](gotgan-search.md). Which store
+the SessionStart dialectic and the weekly bench read is a per-node choice:
 
 ```bash
 install-nunchi.sh --apply --verbatim-backend both      # MemPalace sweep + gotgan, side by side
@@ -601,10 +602,14 @@ installer's environment — either way the value is recorded in the install
 record, so a self-update replay keeps it, #2475). The per-file byte offset resumes where the previous
 run stopped, so a first index on a node with years of rollouts drains across
 hourly runs — `files_pending > 0` in the status means the backlog is still
-draining, not that the lane is stuck. `CCC_NUNCHI_GOTGAN_PYTHON` (or `--gotgan-python /abs/path`) pins an
-interpreter (a venv carrying numpy + model2vec) for the optional vector
-layer; otherwise `~/.venv-gotgan/bin/python` is used when present, else the
-harness `python3` (lexical-only).
+draining, not that the lane is stuck. A transcript that has to be read again
+from the start is read whole or not at all: it keeps its stored rows until a
+run has room for it, and one larger than a whole budget is read in its turn
+anyway, line by line. `CCC_NUNCHI_GOTGAN_PYTHON` (or `--gotgan-python /abs/path`) pins the
+interpreter; otherwise `~/.venv-gotgan/bin/python` is used when present, else
+the harness `python3`. Any Python 3 with SQLite FTS5 will do: since schema 2
+(#3294) gotgan loads no vector model, because the static vectors it used to
+store did not improve any measured result.
 
 Index-time exclusions: Codex writes its harness injections into the rollout
 as user turns (`# AGENTS.md instructions`, `<codex_internal_context>`,
