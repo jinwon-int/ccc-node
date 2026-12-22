@@ -267,6 +267,15 @@ class MatrixProbeTest(unittest.TestCase):
         (self.proc / "200" / "environ").unlink()
         self.assertEqual(probe.probe(self.proc), ("UNVERIFIED", "data-directory"))
 
+    def test_cgroup_does_not_make_a_test_process_a_second_bridge(self) -> None:
+        unit = "/system.slice/ccc-matrix-bridge.service"
+        self.process(200, channel="matrix", cgroup=unit)
+        self.process(300, channel="", cgroup=unit)
+        self.health(200, state="unavailable")
+        self.assertEqual(probe.probe(self.proc, now=self.now), ("DOWN", "health-unavailable"))
+        self.process(201, channel="matrix", cgroup=unit)
+        self.assertEqual(probe.probe(self.proc, now=self.now), ("UNVERIFIED", "multiple-processes"))
+
 
 class MatrixRetiredTest(unittest.TestCase):
     """#2682: a Matrix frontend retired on purpose is RETIRED frontends, not DOWN."""

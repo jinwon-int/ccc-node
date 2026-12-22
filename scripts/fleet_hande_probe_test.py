@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fleet_hande_probe as probe  # noqa: E402
 
 BRIDGE, BOT = 4100, 4200
+UNIT = "/system.slice/ccc-hande-bridge.service"
 
 
 class HandeProbeTest(unittest.TestCase):
@@ -38,7 +39,7 @@ class HandeProbeTest(unittest.TestCase):
     def write_config(self, **values: object) -> None:
         self.config.write_text(json.dumps({"rooms": ["node"], **values}))
 
-    def bridge(self, pid: int = BRIDGE, *, channel: str = "hande") -> None:
+    def bridge(self, pid: int = BRIDGE, *, channel: str = "hande", cgroup: str = "/") -> None:
         target = self.proc / str(pid)
         target.mkdir()
         (target / "cmdline").write_bytes(b"/venv/bin/python\0-m\0telegram_bot\0--path\0/root\0")
@@ -46,7 +47,12 @@ class HandeProbeTest(unittest.TestCase):
             f"CCC_CHANNEL={channel}\0BOT_DATA_DIR={self.data}\0"
             f"CCC_HANDE_CONFIG_PATH={self.config}\0".encode()
         )
-        (target / "cgroup").write_text("0::/\n")
+        (target / "cgroup").write_text(f"0::{cgroup}\n")
+
+    def throwaway(self, pid: int) -> None:
+        """A bridge that a test started from a bridge session: same unit, no channel."""
+        self.bridge(pid, cgroup=UNIT)
+        (self.proc / str(pid) / "environ").write_bytes(b"PROJECT_ROOT=/tmp/pytest-0/project\0")
 
     def bot(self, pid: int = BOT, *, jwt_arg: list[bytes] | None = None) -> None:
         target = self.proc / str(pid)
@@ -213,6 +219,26 @@ class HandeProbeTest(unittest.TestCase):
         self.bridge(4101)
         self.bridge(4102)
         self.assertEqual(self.run_probe(), ("UNVERIFIED", "multiple-processes"))
+
+    def test_throwaway_bridges_in_the_unit_do_not_hide_the_real_one(self) -> None:
+        self.bridge(cgroup=UNIT)
+        self.bot()
+        for pid in (4300, 4301, 4302):
+            self.throwaway(pid)
+        self.health()
+        self.assertEqual(self.run_probe(), ("OK", "available"))
+        self.health(state="unavailable")
+        self.assertEqual(self.run_probe(), ("DOWN", "health-unavailable"))
+        self.bridge(4101, cgroup=UNIT)
+        self.assertEqual(self.run_probe(), ("UNVERIFIED", "multiple-processes"), "a real second bridge")
+
+    def test_unit_identifies_the_bridge_when_its_environment_is_unreadable(self) -> None:
+        self.bridge(cgroup=UNIT)
+        (self.proc / str(BRIDGE) / "environ").unlink()
+        self.bot()
+        self.assertEqual(self.run_probe(), ("UNVERIFIED", "data-directory"))
+        self.throwaway(4300)
+        self.assertEqual(self.run_probe(), ("UNVERIFIED", "multiple-processes"), "cannot tell them apart")
 
 
 if __name__ == "__main__":

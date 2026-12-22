@@ -125,12 +125,13 @@ def _is_bridge(argv: list[bytes]) -> bool:
 
 
 def _matrix_processes(proc_root: Path) -> tuple[list[tuple[int, list[bytes]]], bool]:
-    matches: list[tuple[int, list[bytes]]] = []
+    declared: list[tuple[int, list[bytes]]] = []
+    in_unit: list[tuple[int, list[bytes]]] = []
     uncertain = False
     try:
         processes = list(proc_root.iterdir())
     except OSError:
-        return matches, True
+        return [], True
     for proc in processes:
         if not proc.name.isdigit():
             continue
@@ -142,13 +143,14 @@ def _matrix_processes(proc_root: Path) -> tuple[list[tuple[int, list[bytes]]], b
             cgroup = (proc / "cgroup").read_text(errors="replace")
         except OSError:
             cgroup = ""
-        if (env and b"CCC_CHANNEL=matrix" in env) or any(
-            line.endswith("/ccc-matrix-bridge.service") for line in cgroup.splitlines()
-        ):
-            matches.append((int(proc.name), env or []))
+        if env and b"CCC_CHANNEL=matrix" in env:
+            declared.append((int(proc.name), env))
+        elif any(line.endswith("/ccc-matrix-bridge.service") for line in cgroup.splitlines()):
+            in_unit.append((int(proc.name), env or []))
         elif env is None and not cgroup:
             uncertain = True
-    return matches, uncertain
+    # Cgroup only as a fallback, as in fleet_hande_probe.py: a bridge session's children share it.
+    return declared or in_unit, uncertain
 
 
 # Matrix → 「한데」 cut-over (#2682). A node whose operator-owned frontend list
