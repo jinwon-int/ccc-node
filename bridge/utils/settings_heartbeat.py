@@ -152,8 +152,10 @@ class HeartbeatSettingsMixin:
             "stall notice, the turn is interrupted, and the conversation FIFO "
             "is released so queued messages proceed. Without it the request "
             "would hold the conversation until the full process timeout "
-            "(default 21660s). Set 0 to disable and fall back to the process "
-            "timeout only. Under the danso provider this value is a minimum: "
+            "(default 21660s). Thinking or tool input that Claude is still "
+            "generating is not silence, although nothing is shown (#3300). Set 0 "
+            "to disable and fall back to the process timeout only. Under the "
+            "danso provider this value is a minimum: "
             "the effective grace is raised to CCC_DANSO_PROVIDER_TIMEOUT_SECONDS "
             "x 4 bounded wire attempts + 90s, because a non-streaming model "
             "request is silent until it answers (#1913)."
@@ -231,8 +233,9 @@ class HeartbeatSettingsMixin:
             "satisfied once any event (for example an approval request) reaches "
             "the turn, and CCC_TERMINAL_STALL_SECONDS only arms after text, so "
             "this is the bound between them; it is deliberately longer than "
-            "either because a slow first token must not be cut. Set 0 to "
-            "disable and fall back to the full process timeout."
+            "either because a slow first token must not be cut. Thinking or tool "
+            "input that Claude is still generating is not silence (#3300). Set 0 "
+            "to disable and fall back to the full process timeout."
         ),
     )
     turn_admission_timeout_seconds: float = Field(
@@ -250,7 +253,9 @@ class HeartbeatSettingsMixin:
             "submitted while the provider is working on an autonomous run is not "
             "failed while that run shows progress; a silent run gets "
             "CCC_SILENT_TURN_STALL_SECONDS, and after it ends this bound counts "
-            "from there (#3274). Set 0 to disable and fall back to the full "
+            "from there (#3274). While Claude generates thinking or tool input "
+            "before that first event, the bound counts from the last sign of "
+            "generation (#3300). Set 0 to disable and fall back to the full "
             "process timeout."
         ),
     )

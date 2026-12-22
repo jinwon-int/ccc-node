@@ -20,6 +20,7 @@ from telegram_bot.core.agent_runtime import (
     ApprovalRequestEvent,
     JsonValue as AgentJsonValue,
     SessionRequest,
+    StreamActivityEvent,
     TaskProgressEvent,
 )
 from telegram_bot.core.danso_worker import (
@@ -1359,6 +1360,15 @@ class ProjectChatProcessMixin:
             event: AgentEvent,
             now: float,
         ) -> TurnEventDirective:
+            if isinstance(event, StreamActivityEvent):
+                # Thinking or tool input is being generated (#3300). The
+                # consumer re-arms its bound after every event it reads, so
+                # this only refreshes the clocks. It is not the turn's first
+                # event: a stream that dies while thinking keeps the
+                # admission bound and its bounded retry.
+                progress_request.last_event_at = now
+                turn_state.observe(event, observed_at=now)
+                return TurnEventDirective.CONTINUE
             if not turn_state.admitted:
                 request_admitted = progress_request.lifecycle.admit()
                 if (

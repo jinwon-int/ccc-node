@@ -194,6 +194,8 @@ class _ActiveTurn:
     # open: once its result has been seen, nothing late is left to swallow and
     # a later autonomous run is a new answer that must still deliver.
     result_pending: bool = True
+    # Monotonic time of the last StreamActivityEvent, to bound their rate.
+    stream_activity_at: float | None = None
 
 
 class _LivenessSdkClient:

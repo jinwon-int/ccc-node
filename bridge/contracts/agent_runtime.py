@@ -309,6 +309,22 @@ class DelegatedTaskLifecycleEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class StreamActivityEvent:
+    """The provider is generating output that this turn does not render (#3300).
+
+    Thinking and tool input can stream for many minutes without one visible
+    character. An adapter that receives such frames emits this event, at a
+    bounded rate, so that a silence bound measures a provider that stopped and
+    not one that is busy. It says nothing else: it does not admit a turn, does
+    not settle a pending approval, and carries no content. An adapter must
+    never emit it for a keep-alive or any other frame that arrives without
+    generation, because each one re-arms the bound that releases a dead turn.
+    """
+
+    kind: Literal["stream_activity"] = "stream_activity"
+
+
+@dataclass(frozen=True, slots=True)
 class TaskProgressEvent:
     """Body-free progress emitted by the opt-in Danso long-task protocol.
 
@@ -387,6 +403,7 @@ AgentEvent: TypeAlias = (
     | ApprovalRequestEvent
     | ApprovalResolvedEvent
     | DelegatedTaskLifecycleEvent
+    | StreamActivityEvent
     | TaskProgressEvent
     | CompletionEvent
     | ResultEvent
