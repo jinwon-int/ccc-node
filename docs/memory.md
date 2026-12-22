@@ -476,9 +476,11 @@ a separate, one-off step (MemPalace's `repair rebuild-index` uses the same
 client and cannot resume).
 
 A CPU server that answers a search in seconds can still be too slow for a day of
-transcripts: about 200 characters per second measured with four threads, against
-4.1 million new characters on an average day, so every daily sweep hits the
-3300 s bound. `ccc_ef_sweep_url` sends only the bulk work to a faster server that
+transcripts: about 215 characters per second measured with four threads, against
+1.0 million newly indexed characters on an average day and 2.2 million at the
+peak (1.5 and 3 hours), so most daily sweeps hit the 3300 s bound. A longer
+`ccc_ef_refresh_timeout` alone is enough when the node can spend those hours.
+`ccc_ef_sweep_url` sends only the bulk work to a faster server that
 runs the same model; searches keep using `embedding_api_url`. Transcripts are
 private, so the URL must be loopback — reach a remote server through a tunnel you
 opened on purpose. Before each sweep the wrapper embeds one fixed sentence on both
@@ -486,8 +488,8 @@ servers and switches only when the cosine is at least 0.99. A different model, a
 unreachable server or any other doubt keeps the palace server and says so in the
 sweep log. If the sweep server dies during a run, the remaining files fail, the
 run is recorded as `error`, and the next run continues from each session's cursor.
-Raise `ccc_ef_refresh_timeout` together with it: a busy day can need more than
-55 minutes on a small GPU as well.
+Raise `ccc_ef_refresh_timeout` as well when several nodes share one sweep server
+or when the sweep must be able to finish on the palace server.
 
 ### Recall hint for the verbatim layer (#3131)
 
