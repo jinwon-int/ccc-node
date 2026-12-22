@@ -9,7 +9,8 @@ description: Drive a jinwon-int/nclex content PR through the full narrow-gate A2
 출제 PR → ① terminology 레인 → 검토 기록 커밋 → ② CI green(자동 요청서) →
 ③ content 2-lane → ④ receipt 게시 → `a2a/receipts` green → 비작성자 승인·머지.
 
-머지·A2A 디스패치·크로스계정 승인은 **각각 사용자 승인**을 받는다.
+머지·A2A 디스패치·크로스계정 승인은 **각각 사용자 승인**을 받는다. 서로 다른 PR의
+라운드가 함께 준비됐을 때만, 디스패치 승인을 대상 목록 하나로 묶을 수 있다(§4-2).
 
 ## 0. 전제
 
@@ -164,6 +165,35 @@ T2 레인은 **역할마다 lineage 1개**에 묶는다(PR×역할). lineage는 
 5. 확인: 워커 로그 `"event":"review_lineage_report"`(outcome `reported` 정상,
    `skipped|rejected|failed`는 운영 노드의 일일 lineage 재측정이 알림) · `GET /review-lineages/<lineageId>`.
    lineage는 관측(record mode) 전용이라 `a2a/receipts`·머지 판정에 영향이 없다.
+
+### 4-2. 여러 PR이 함께 준비됐을 때 — 묶어서 승인받고 함께 보내기 (a2a-nexus #2669)
+
+**지금 준비된 것만** 묶는다. 하나만 준비됐으면 바로 보낸다. 묶으려고 기다리면 더 느려진다.
+
+1. 아래를 모두 만족하는 PR만 묶는다.
+   - 이 세션이 운영하는 PR이다(`AUTHOR_NODE` 세션이거나 `handoff:` 코멘트로 넘겨받음). 다른
+     세션의 PR은 묶지 않는다(nclex `CONTRIBUTING.md` 「세션 소유권」).
+   - CI green, 자동 요청서 게시, head 동결, manifest `--dry-run` 통과.
+   - content 레인이면 ID 접두사가 서로 다르다. 같은 접두사는 앞 claim이 머지된 뒤에 보낸다(C1).
+   - content 레인이면 충돌 점검이 종료코드 0이다. 묶음의 다른 PR도 직접 지정해 본다:
+     `node tools/pre_a2a_conflicts.js --head <sha> --pr <n> --gh`, 이어서 `--gh` 대신
+     `--others <N>:<sha>,…`.
+   - 같은 브로커로 가고, PR마다 라운드가 하나다. 수정 뒤 재검토는 앞 결과에 달려 있으니 섞지 않는다.
+2. 리뷰어는 되도록 라운드끼리 겹치지 않게 고른다. 워커는 한 번에 한 건만 처리한다. 저자 제척,
+   keyring 등록, 레인별로 다른 리뷰어 규칙은 PR마다 그대로 지킨다.
+3. **승인은 목록 하나로 받는다.** 선택지 한 줄에 PR 번호·head·레인별 리뷰어를 모두 적는다.
+   - 목록에 없는 라운드는 보내지 않는다. 나중에 준비된 PR을 끼워 넣지 않는다.
+   - 승인 뒤 head나 리뷰어가 바뀐 PR은 빼고 다시 승인받는다. 목록의 나머지는 보낸다.
+   - 머지와 크로스계정 승인은 묶지 않는다.
+4. manifest마다 최상위에 `"subject": "jinwon-int/nclex#<n>"`을 넣고 브로커 호스트에서 보낸다
+   (a2a-nexus 체크아웃 `8fc5f328` 이후). 하나라도 잘못되면 아무것도 나가지 않는다.
+   ```bash
+   node scripts/a2a-dispatch-round.mjs --manifest pr<a>.json --manifest pr<b>.json --dry-run
+   node scripts/a2a-dispatch-round.mjs --manifest pr<a>.json --manifest pr<b>.json --verify --json
+   ```
+   `NOT STARTED`는 브로커 문제로 멈춘 라운드다. 원인을 확인하고 같은 명령을 다시 실행한다.
+5. 그 뒤는 PR마다 따로 진행한다. 한 PR의 BLOCK이 다른 PR을 막지 않는다. 처음 다섯 묶음은
+   전체 시간과 라운드별 시간의 합, 실패한 레인 수를 a2a-nexus #2669에 적는다(노드 이름 제외).
 
 ## 5. receipt 게시와 마감
 
