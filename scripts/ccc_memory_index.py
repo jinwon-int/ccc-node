@@ -1,37 +1,30 @@
 #!/usr/bin/env python3
-# ruff: noqa: E401,E402,E701,E702
-"""Build/update the local hot-memory SQLite FTS5 index."""
+"""Build/update the local hot-memory SQLite FTS5 index.
 
+Importing this module only defines names: it writes nothing and does not read
+``sys.argv`` (#3267), so a diagnostic can reuse e.g. ``nunchi_closed_texts``
+without rebuilding the live index. ``main()`` does the work.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
 import os
+import re
+import sqlite3
+import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
+COMMANDS = ("update", "rebuild", "check")
 STATE_DIR = os.environ.get("CCC_STATE_DIR") or f"{os.environ.get('HOME', '/root')}/.claude/state"
 MEMORY_DIR = os.environ.get("CCC_MEMORY_DIR") or f"{os.environ.get('HOME', '/root')}/.claude/memories"
 CACHE = os.environ.get("CCC_MEMORY_CACHE_DIR") or f"{os.environ.get('HOME', '/root')}/.claude/hooks/cache"
 DB = os.environ.get("CCC_MEMORY_INDEX_DB") or f"{STATE_DIR}/memory-index.sqlite"
-CMD = sys.argv[1] if len(sys.argv) > 1 else "update"
 INDEX_DISTILL = os.environ.get("CCC_MEMORY_INDEX_DISTILL") or "0"
 FACTS_FILE = os.environ.get("CCC_MEMORY_FACTS_FILE") or f"{STATE_DIR}/memory-facts.jsonl"
-
-if CMD not in {"update", "rebuild", "check"}:
-    print(f"usage: {Path(sys.argv[0]).name} [update|rebuild|check]", file=sys.stderr)
-    raise SystemExit(2)
-
-Path(STATE_DIR).mkdir(parents=True, exist_ok=True)
-try:
-    os.chmod(STATE_DIR, 0o700)
-except OSError:
-    pass
-
-sys.argv = [sys.argv[0], CMD, DB, STATE_DIR, MEMORY_DIR, CACHE, INDEX_DISTILL, FACTS_FILE]
-
-import hashlib, json, os, re, sqlite3, subprocess, sys
-from datetime import datetime, timezone
-from pathlib import Path
-
-cmd, db_path, state_dir, memory_dir, cache_dir, index_distill, facts_file_arg = sys.argv[1:]
-os.umask(0o077)
 
 # Optional, operator-configured embedding provider for the semantic retrieval
 # lane. CCC_MEMORY_EMBED_CMD is a shell command that reads text on stdin and
@@ -176,19 +169,18 @@ def fact_age_days(observed_at):
     return (datetime.now(timezone.utc) - dt).total_seconds() / 86400.0
 
 
-db = Path(db_path)
-state = Path(state_dir)
-mem = Path(memory_dir)
-cache = Path(cache_dir)
-facts_file = Path(facts_file_arg)
-index_distill_enabled = index_distill.lower() in {"1", "true", "yes", "on"}
+db = Path(DB)
+state = Path(STATE_DIR)
+mem = Path(MEMORY_DIR)
+cache = Path(CACHE)
+facts_file = Path(FACTS_FILE)
+index_distill_enabled = INDEX_DISTILL.lower() in {"1", "true", "yes", "on"}
 wiki_enabled = os.environ.get("CCC_WIKI_MEMORY_ENABLED", "1").lower() not in {
     "0", "false", "off", "no"
 }
 if os.environ.get("CCC_NODE_ISOLATION_PROFILE", "fleet").lower() == "external":
     wiki_enabled = False
 disable_fts5 = os.environ.get("CCC_MEMORY_DISABLE_FTS5", "").lower() in {"1", "true", "yes", "on"}
-fts5_enabled = False
 
 SECRET_NAMES = (
     "TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY",
@@ -324,7 +316,7 @@ def nunchi_store_path():
         return None, "off"
     if str(os.environ.get("CCC_MEMORY_AUDIENCE_SCOPED", "")).strip() == "1":
         root = os.environ.get("CCC_MEMORY_AUDIENCE_ROOT") or ""
-        state = Path(os.path.abspath(state_dir))
+        state = Path(os.path.abspath(STATE_DIR))
         if not root or state.name != "state" or state.parent.parent != Path(os.path.abspath(root)):
             return None, "scope-mismatch"
         return state.parent / "nunchi" / "facts.db", None
@@ -470,90 +462,113 @@ def remove_existing_db(path: Path):
             pass
 
 
-db.parent.mkdir(parents=True, exist_ok=True)
-try:
-    os.chmod(db.parent, 0o700)
-except OSError:
-    pass
+def build_index(cmd: str) -> dict:
+    """Create or refresh the index (``check`` only opens and counts it)."""
+    fts5_enabled = False
+    db.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(db.parent, 0o700)
+    except OSError:
+        pass
 
-if cmd == "rebuild":
-    remove_existing_db(db)
-
-con = sqlite3.connect(db)
-try:
-    con.execute("PRAGMA journal_mode=DELETE")
-    con.execute("PRAGMA secure_delete=ON")
-    con.execute("CREATE TABLE IF NOT EXISTS memory_docs (source TEXT NOT NULL, path TEXT PRIMARY KEY, content TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
-    if disable_fts5:
-        con.execute("DROP TABLE IF EXISTS memory_fts")
-    else:
-        try:
-            con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(path UNINDEXED, source UNINDEXED, content)")
-            fts5_enabled = True
-        except sqlite3.OperationalError:
-            fts5_enabled = False
     if cmd == "rebuild":
-        con.execute("DELETE FROM memory_docs")
-        if fts5_enabled:
-            con.execute("DELETE FROM memory_fts")
-    if cmd in ("update", "rebuild"):
-        seen = set()
-        for source, path, content in docs():
-            seen.add(path)
-            con.execute(
-                "INSERT INTO memory_docs(source,path,content,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP) "
-                "ON CONFLICT(path) DO UPDATE SET source=excluded.source, content=excluded.content, "
-                # Only advance updated_at when the content actually changed. The
-                # search-side recency_boost decays over updated_at; bumping it on
-                # every (frequently background-triggered) index run re-timestamped
-                # every doc to ~now, collapsing recency into a uniform constant
-                # that never affected ranking. Preserving it on no-op re-index
-                # keeps recency meaningful (last content change, not last run).
-                "updated_at=CASE WHEN memory_docs.content <> excluded.content "
-                "THEN CURRENT_TIMESTAMP ELSE memory_docs.updated_at END",
-                (source, path, content),
-            )
-        # Remove documents that disappeared or are no longer indexed under current policy.
-        if seen:
-            con.executemany(
-                "DELETE FROM memory_docs WHERE path = ?",
-                [(row[0],) for row in con.execute("SELECT path FROM memory_docs").fetchall() if row[0] not in seen],
-            )
-        else:
-            con.execute("DELETE FROM memory_docs")
-        if fts5_enabled:
-            con.execute("DELETE FROM memory_fts")
-            con.execute("INSERT INTO memory_fts(path,source,content) SELECT path,source,content FROM memory_docs")
-        con.commit()
-        # Optional semantic-lane embeddings, computed incrementally over the
-        # redacted memory_docs content. Skipped entirely when CCC_MEMORY_EMBED_CMD
-        # is unset; fail-open per doc (a failed embed leaves the doc without a
-        # vector, so the semantic lane just has fewer candidates).
-        if EMBED_CMD:
-            con.execute("CREATE TABLE IF NOT EXISTS memory_vectors (path TEXT PRIMARY KEY, content_hash TEXT, model TEXT, dim INTEGER, vec TEXT)")
-            existing = {r[0]: (r[1], r[2]) for r in con.execute("SELECT path, content_hash, model FROM memory_vectors")}
-            keep = set()
-            for path, content in con.execute("SELECT path, content FROM memory_docs").fetchall():
-                keep.add(path)
-                h = hashlib.sha256((content or "").encode("utf-8")).hexdigest()
-                if existing.get(path) == (h, EMBED_MODEL):
-                    continue  # unchanged under the same model -> no re-embed (cost control)
-                vec = embed_text(content or "")
-                if vec is None:
-                    continue
-                con.execute(
-                    "INSERT INTO memory_vectors(path,content_hash,model,dim,vec) VALUES(?,?,?,?,?) "
-                    "ON CONFLICT(path) DO UPDATE SET content_hash=excluded.content_hash, model=excluded.model, dim=excluded.dim, vec=excluded.vec",
-                    (path, h, EMBED_MODEL, len(vec), json.dumps(vec)),
-                )
-            con.executemany("DELETE FROM memory_vectors WHERE path = ?", [(p,) for p in existing if p not in keep])
-            con.commit()
-        # Compact after update/rebuild so replaced/deleted plaintext from older
-        # index versions is not left in SQLite free pages.
-        con.execute("VACUUM")
-    count = con.execute("SELECT COUNT(*) FROM memory_docs").fetchone()[0]
-finally:
-    con.close()
-    secure_db_files(db)
+        remove_existing_db(db)
 
-print(json.dumps({"ok": True, "db": str(db), "documents": count, "distill_indexed": index_distill_enabled, "fts5_enabled": fts5_enabled, "wiki_enabled": wiki_enabled, "retention": RETENTION_STATS}, ensure_ascii=False))
+    con = sqlite3.connect(db)
+    try:
+        con.execute("PRAGMA journal_mode=DELETE")
+        con.execute("PRAGMA secure_delete=ON")
+        con.execute("CREATE TABLE IF NOT EXISTS memory_docs (source TEXT NOT NULL, path TEXT PRIMARY KEY, content TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+        if disable_fts5:
+            con.execute("DROP TABLE IF EXISTS memory_fts")
+        else:
+            try:
+                con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(path UNINDEXED, source UNINDEXED, content)")
+                fts5_enabled = True
+            except sqlite3.OperationalError:
+                fts5_enabled = False
+        if cmd == "rebuild":
+            con.execute("DELETE FROM memory_docs")
+            if fts5_enabled:
+                con.execute("DELETE FROM memory_fts")
+        if cmd in ("update", "rebuild"):
+            seen = set()
+            for source, path, content in docs():
+                seen.add(path)
+                con.execute(
+                    "INSERT INTO memory_docs(source,path,content,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP) "
+                    "ON CONFLICT(path) DO UPDATE SET source=excluded.source, content=excluded.content, "
+                    # Only advance updated_at when the content actually changed. The
+                    # search-side recency_boost decays over updated_at; bumping it on
+                    # every (frequently background-triggered) index run re-timestamped
+                    # every doc to ~now, collapsing recency into a uniform constant
+                    # that never affected ranking. Preserving it on no-op re-index
+                    # keeps recency meaningful (last content change, not last run).
+                    "updated_at=CASE WHEN memory_docs.content <> excluded.content "
+                    "THEN CURRENT_TIMESTAMP ELSE memory_docs.updated_at END",
+                    (source, path, content),
+                )
+            # Remove documents that disappeared or are no longer indexed under current policy.
+            if seen:
+                con.executemany(
+                    "DELETE FROM memory_docs WHERE path = ?",
+                    [(row[0],) for row in con.execute("SELECT path FROM memory_docs").fetchall() if row[0] not in seen],
+                )
+            else:
+                con.execute("DELETE FROM memory_docs")
+            if fts5_enabled:
+                con.execute("DELETE FROM memory_fts")
+                con.execute("INSERT INTO memory_fts(path,source,content) SELECT path,source,content FROM memory_docs")
+            con.commit()
+            # Optional semantic-lane embeddings, computed incrementally over the
+            # redacted memory_docs content. Skipped entirely when CCC_MEMORY_EMBED_CMD
+            # is unset; fail-open per doc (a failed embed leaves the doc without a
+            # vector, so the semantic lane just has fewer candidates).
+            if EMBED_CMD:
+                con.execute("CREATE TABLE IF NOT EXISTS memory_vectors (path TEXT PRIMARY KEY, content_hash TEXT, model TEXT, dim INTEGER, vec TEXT)")
+                existing = {r[0]: (r[1], r[2]) for r in con.execute("SELECT path, content_hash, model FROM memory_vectors")}
+                keep = set()
+                for path, content in con.execute("SELECT path, content FROM memory_docs").fetchall():
+                    keep.add(path)
+                    h = hashlib.sha256((content or "").encode("utf-8")).hexdigest()
+                    if existing.get(path) == (h, EMBED_MODEL):
+                        continue  # unchanged under the same model -> no re-embed (cost control)
+                    vec = embed_text(content or "")
+                    if vec is None:
+                        continue
+                    con.execute(
+                        "INSERT INTO memory_vectors(path,content_hash,model,dim,vec) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(path) DO UPDATE SET content_hash=excluded.content_hash, model=excluded.model, dim=excluded.dim, vec=excluded.vec",
+                        (path, h, EMBED_MODEL, len(vec), json.dumps(vec)),
+                    )
+                con.executemany("DELETE FROM memory_vectors WHERE path = ?", [(p,) for p in existing if p not in keep])
+                con.commit()
+            # Compact after update/rebuild so replaced/deleted plaintext from older
+            # index versions is not left in SQLite free pages.
+            con.execute("VACUUM")
+        count = con.execute("SELECT COUNT(*) FROM memory_docs").fetchone()[0]
+    finally:
+        con.close()
+        secure_db_files(db)
+
+    return {"ok": True, "db": str(db), "documents": count, "distill_indexed": index_distill_enabled, "fts5_enabled": fts5_enabled, "wiki_enabled": wiki_enabled, "retention": RETENTION_STATS}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    cmd = args[0] if args else "update"
+    if cmd not in COMMANDS:
+        print(f"usage: {Path(sys.argv[0]).name} [update|rebuild|check]", file=sys.stderr)
+        return 2
+    Path(STATE_DIR).mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(STATE_DIR, 0o700)
+    except OSError:
+        pass
+    os.umask(0o077)
+    print(json.dumps(build_index(cmd), ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
