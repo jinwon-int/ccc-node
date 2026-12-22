@@ -362,7 +362,8 @@ incremental `mine --mode convos`, the MemPalace 3.6 path that understands
 Codex `event_msg` JSONL. The wrapper uses the exact executable and state paths
 selected by the installer, prevents overlap with `flock`, and bounds refreshes
 to 55 minutes. Invalid, zero, or larger timeout settings default to 3300
-seconds so GNU `timeout` cannot be disabled.
+seconds so GNU `timeout` cannot be disabled. A node with a local embedding
+server can set its own bound, up to 4 hours (`ccc_ef_refresh_timeout`, below).
 
 The owner-only status defaults to
 `$NUNCHI_HOME/mempalace-refresh.status.json`; set
@@ -462,15 +463,31 @@ in through its MemPalace `config.json` (the directory MemPalace resolves, e.g.
 | `ccc_ef_timeout` | `CCC_MEMPALACE_EF_TIMEOUT` | seconds per embedding request |
 | `ccc_ef_batch` | `CCC_MEMPALACE_EF_BATCH` | inputs per embedding request |
 | `ccc_ef_max_chars` | `CCC_MEMPALACE_EF_MAX_CHARS` | embed only the first N characters; the stored drawer text is never cut |
+| `ccc_ef_sweep_url` | `CCC_MEMPALACE_EF_SWEEP_URL` | a second embedding server used by `sweep` and `mine` only (loopback URL) |
+| `ccc_ef_refresh_timeout` | `CCC_MEMPALACE_EF_REFRESH_TIMEOUT` | seconds one `mempalace-refresh.sh` run may take, 1-14400; replaces the 3300 s bound |
 
 When any of them is set, `mempalace-refresh.sh` runs `sweep`, `mine` and
 `repair-status` as `<interpreter from the mempalace shebang> -I mempalace_ef.py
-…`. A node without these keys runs the stock CLI exactly as before. A value
-that is not a positive integer, or an unreadable config, makes the wrapper exit
+…`. A node without these keys runs the stock CLI exactly as before. An
+invalid value or an unreadable config makes the wrapper exit
 2 and the refresh falls back to the stock CLI with a warning on stderr. Search
 needs no tuning: a query is one short input. Re-indexing an existing palace is
 a separate, one-off step (MemPalace's `repair rebuild-index` uses the same
 client and cannot resume).
+
+A CPU server that answers a search in seconds can still be too slow for a day of
+transcripts: about 200 characters per second measured with four threads, against
+4.1 million new characters on an average day, so every daily sweep hits the
+3300 s bound. `ccc_ef_sweep_url` sends only the bulk work to a faster server that
+runs the same model; searches keep using `embedding_api_url`. Transcripts are
+private, so the URL must be loopback — reach a remote server through a tunnel you
+opened on purpose. Before each sweep the wrapper embeds one fixed sentence on both
+servers and switches only when the cosine is at least 0.99. A different model, an
+unreachable server or any other doubt keeps the palace server and says so in the
+sweep log. If the sweep server dies during a run, the remaining files fail, the
+run is recorded as `error`, and the next run continues from each session's cursor.
+Raise `ccc_ef_refresh_timeout` together with it: a busy day can need more than
+55 minutes on a small GPU as well.
 
 ### Recall hint for the verbatim layer (#3131)
 

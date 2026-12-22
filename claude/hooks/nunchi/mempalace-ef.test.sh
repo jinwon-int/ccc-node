@@ -32,15 +32,36 @@ _EF_API_BATCH = 64
 def as_text_batch(input):
     return [input] if isinstance(input, str) else list(input)
 class OpenAICompatEmbeddingFunction:
+    def __init__(self, url="", model="", key=None):
+        self.url = url
     def __call__(self, input):
-        return [len(t) for t in as_text_batch(input)]
+        if not self.url:
+            return [len(t) for t in as_text_batch(input)]
+        # Probe calls carry a URL; the port picks the fake server's behaviour.
+        vectors = {"1": [1.0, 0.0], "2": [2.0, 0.001], "3": [0.0, 1.0], "4": [1.0, 0.0, 0.0]}
+        port = self.url.split(":")[2].split("/")[0]
+        if port not in vectors:
+            raise OSError("connection refused")
+        return [vectors[port]]
+PY
+cat > "$LIB/config.py" <<'PY'
+import json, os
+class MempalaceConfig:
+    def __init__(self):
+        with open(os.path.join(os.environ["MEMPALACE_CONFIG_DIR"], "config.json")) as fh:
+            data = json.load(fh)
+        self.embedding_model = data.get("embedding_model", "minilm")
+        self.embedding_api_url = data.get("embedding_api_url")
+        self.embedding_api_model = data.get("embedding_api_model")
+        self.embedding_api_key = None
 PY
 cat > "$LIB/cli.py" <<'PY'
 import json, os, sys
 import mempalace.embedding as e
 def main():
     lens = e.OpenAICompatEmbeddingFunction()(["x" * 50, "short"])
-    rec = {"argv": sys.argv[1:], "timeout": e._EF_API_TIMEOUT, "batch": e._EF_API_BATCH, "lens": lens}
+    rec = {"argv": sys.argv[1:], "timeout": e._EF_API_TIMEOUT, "batch": e._EF_API_BATCH, "lens": lens,
+           "url": os.environ.get("MEMPALACE_EMBEDDING_API_URL", "")}
     with open(os.environ["MP_CALLS"], "a") as fh:
         fh.write(json.dumps(rec) + "\n")
     return int(os.environ.get("MP_RC", "0"))
@@ -99,6 +120,48 @@ echo '{not json' > "$CFG/config.json"
 ef "$TMP/bin/mp-python" -I "$EF" --check-enabled 2>/dev/null; rc=$?
 ok "an unreadable config is exit 2 (not silently off)" '[ "$rc" = 2 ]'
 
+# --- a separate embedding server for sweep/mine ------------------------------------------------
+sweep_cfg() { # <sweep port> [home port] [embedding model]
+  printf '{"embedding_model": "%s", "embedding_api_url": "http://127.0.0.1:%s/v1", "embedding_api_model": "m", "ccc_ef_sweep_url": "http://127.0.0.1:%s/v1"}' \
+    "${3:-openai-compat}" "${2:-1}" "$1" > "$CFG/config.json"
+}
+run_ef() { : > "$CALLS"; out="$(ef "$TMP/bin/mp-python" -I "$EF" "$@" 2>&1)"; rc=$?; }
+sweep_cfg 2
+run_ef sweep /d
+ok "sweep moves to the sweep server when the probe vectors agree" '[ "$rc" = 0 ] && [ "$(field url)" = "http://127.0.0.1:2/v1" ] && qgrep "sweep URL in use" <<<"$out"'
+ok "the probe timeout does not leak into the sweep" '[ "$(field timeout)" = 120 ]'
+run_ef mine /d --mode convos
+ok "mine uses the sweep server too" '[ "$(field url)" = "http://127.0.0.1:2/v1" ]'
+run_ef search hello
+ok "search stays on the palace server" '[ "$rc" = 0 ] && [ -z "$(field url)" ] && [ -z "$out" ]'
+run_ef repair-status
+ok "repair-status stays on the palace server" '[ -z "$(field url)" ]'
+sweep_cfg 3; run_ef sweep /d
+ok "a different vector space is refused and the sweep still runs" '[ "$rc" = 0 ] && [ -z "$(field url)" ] && qgrep "probe cosine 0.0000" <<<"$out"'
+sweep_cfg 4; run_ef sweep /d
+ok "a different vector size is refused" '[ "$rc" = 0 ] && [ -z "$(field url)" ] && qgrep "vector sizes differ" <<<"$out"'
+sweep_cfg 9; run_ef sweep /d
+ok "an unreachable sweep server falls back to the palace server" '[ "$rc" = 0 ] && [ -z "$(field url)" ] && qgrep "not used (OSError)" <<<"$out"'
+sweep_cfg 2 9; run_ef sweep /d
+ok "no comparison possible (palace server down): no switch" '[ "$rc" = 0 ] && [ -z "$(field url)" ]'
+sweep_cfg 2 1 minilm; run_ef sweep /d
+ok "a palace with another embedding model never switches" '[ "$rc" = 0 ] && [ -z "$(field url)" ] && qgrep "not an openai-compat palace" <<<"$out"'
+for bad in 'http://10.0.0.5:2/v1' 'https://api.example.com/v1' 'http://127.0.0.1.example.com:2/v1' 'http://127.0.0.1@example.com/v1' 'http://u@127.0.0.1:2/v1' 'ftp://127.0.0.1/v1' 'http://127.0.0.1:x/v1' '127.0.0.1:2'; do
+  printf '{"ccc_ef_sweep_url": "%s"}' "$bad" > "$CFG/config.json"
+  run_ef sweep /d
+  ok "sweep URL $bad is refused (loopback only), no CLI run" '[ "$rc" = 2 ] && [ ! -s "$CALLS" ] && qgrep "loopback URL" <<<"$out"'
+done
+
+# --- the per-node refresh bound ------------------------------------------------------------
+echo '{"ccc_ef_batch": 8}' > "$CFG/config.json"; run_ef --refresh-timeout
+ok "no refresh bound configured: prints nothing" '[ "$rc" = 0 ] && [ -z "$out" ]'
+echo '{"ccc_ef_refresh_timeout": 10800}' > "$CFG/config.json"; run_ef --refresh-timeout
+ok "a configured refresh bound is printed" '[ "$rc" = 0 ] && [ "$out" = 10800 ]'
+for bad in 0 14401 '"x"'; do
+  echo "{\"ccc_ef_refresh_timeout\": $bad}" > "$CFG/config.json"; run_ef --check-enabled
+  ok "refresh bound $bad is refused" '[ "$rc" = 2 ]'
+done
+
 # --- mempalace-refresh.sh picks the tuned path ---------------------------------------------
 setup() { # <name>
   H="$TMP/$1"; NH="$H/.nunchi"; SRC="$H/.claude/projects/p"
@@ -116,6 +179,27 @@ setup tuned
 echo '{"ccc_ef_timeout": 900, "ccc_ef_batch": 16, "ccc_ef_max_chars": 16000}' > "$H/cfg/config.json"
 run; rc=$?
 ok "opted-in node: the sweep runs through mempalace_ef.py" '[ "$rc" = 0 ] && [ "$(field argv)" = "['"'"'sweep'"'"', '"'"'$H/.claude/projects'"'"']" ] && [ "$(field timeout)" = 900 ] && [ "$(field batch)" = 16 ]'
+
+cat > "$TMP/bin/timeout-rec" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$3" > "$TIMEOUT_SEEN"
+shift 3
+exec "$@"
+SH
+chmod +x "$TMP/bin/timeout-rec"
+bound() { # runs a sweep refresh with the cron's explicit 3300 and prints the bound it used
+  : > "$H/bound"
+  env HOME="$H" NUNCHI_HOME="$NH" CCC_STATE_DIR="$H/.claude/state" MP_CALLS="$CALLS" PATH="$TMP/bin:/usr/bin:/bin" \
+    MEMPALACE_CONFIG_DIR="$H/cfg" CCC_NUNCHI_MEMPALACE_CLI="$TMP/bin/mempalace" TIMEOUT_SEEN="$H/bound" \
+    CCC_NUNCHI_TIMEOUT_CLI="$TMP/bin/timeout-rec" CCC_NUNCHI_MEMPALACE_REFRESH_TIMEOUT_SEC=3300 \
+    CCC_MEMORY_PROBE_PATH=/nonexistent bash "$REFRESH" claude "$H/.claude/projects" >/dev/null 2>&1
+  cat "$H/bound"
+}
+setup bound
+echo '{"ccc_ef_batch": 16, "ccc_ef_refresh_timeout": 10800}' > "$H/cfg/config.json"
+ok "the configured bound replaces the cron line's 3300 s" '[ "$(bound)" = 10800 ]'
+echo '{"ccc_ef_batch": 16}' > "$H/cfg/config.json"
+ok "without it the 3300 s bound stays" '[ "$(bound)" = 3300 ]'
 
 setup stock
 echo '{"palace_path": "/x"}' > "$H/cfg/config.json"

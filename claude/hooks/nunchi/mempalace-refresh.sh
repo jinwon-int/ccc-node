@@ -26,7 +26,8 @@ status_file="${CCC_NUNCHI_MEMPALACE_STATUS:-$nunchi_home/mempalace-refresh.statu
 lock_file="$nunchi_home/mempalace-refresh.lock"
 mode_file="$state_dir/nunchi.mode"
 timeout_sec="${CCC_NUNCHI_MEMPALACE_REFRESH_TIMEOUT_SEC:-3300}"
-# GNU timeout treats zero as disabled. Keep the documented 55-minute ceiling.
+# GNU timeout treats zero as disabled. Keep the documented 55-minute ceiling; a
+# node with a local embedding server can raise it (ccc_ef_refresh_timeout below).
 case "$timeout_sec" in
   ''|*[!0-9]*|?????*) timeout_sec=3300 ;;
   *) [ "$timeout_sec" -ge 1 ] && [ "$timeout_sec" -le 3300 ] || timeout_sec=3300 ;;
@@ -260,6 +261,10 @@ if [ -f "$ef_py" ]; then
     "$mp_python" -I "$ef_py" --check-enabled </dev/null || ef_rc=$?
     if [ "$ef_rc" = 0 ]; then
       mp_cmd=("$mp_python" -I "$ef_py")
+      # The managed cron line always passes 3300, so the per-node bound lives in
+      # the MemPalace config with the other knobs (validated there: 1..14400).
+      ef_timeout="$("$mp_python" -I "$ef_py" --refresh-timeout </dev/null 2>/dev/null || true)"
+      case "$ef_timeout" in ''|*[!0-9]*) ;; *) timeout_sec="$ef_timeout" ;; esac
     elif [ "$ef_rc" != 1 ]; then
       echo "mempalace_ef: tuning settings unreadable (rc=$ef_rc); using the stock CLI" >&2
     fi
