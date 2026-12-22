@@ -80,6 +80,12 @@ from telegram_bot.core.agent_runtime import (  # noqa: E402
     TextDeltaEvent,
 )
 from telegram_bot.core.claude_runtime import ClaudeRuntime, ClaudeSession  # noqa: E402
+from telegram_bot.core.project_chat_turn_consumer import (  # noqa: E402
+    TurnEventDirective,
+    TurnStreamOutcome,
+    consume_turn_stream,
+)
+from telegram_bot.core.project_chat_turn_state import TurnEventState  # noqa: E402
 
 
 class ManualClaudeSdkClient:
@@ -129,6 +135,24 @@ class ManualClaudeSdkClient:
                 content=[TextBlock(text=text)],
                 model="claude-test-model",
                 session_id=self.session_id,
+            )
+        )
+
+    def emit_tool_use(self, tool_id: str, *, parent: str | None = None) -> None:
+        self.emit(
+            AssistantMessage(
+                content=[ToolUseBlock(id=tool_id, name="Bash", input={})],
+                model="claude-test-model",
+                parent_tool_use_id=parent,
+                session_id=self.session_id,
+            )
+        )
+
+    def emit_tool_result(self, tool_id: str, *, parent: str | None = None) -> None:
+        self.emit(
+            UserMessage(
+                content=[ToolResultBlock(tool_use_id=tool_id, content="ok")],
+                parent_tool_use_id=parent,
             )
         )
 
@@ -1275,6 +1299,146 @@ class ClaudeRuntimeUnsolicitedTests(unittest.IsolatedAsyncioTestCase):
         events = await asyncio.wait_for(_collect(session.send_turn("next")), timeout=2.0)
         self.assertIsInstance(events[-1], CompletionEvent)
         self.assertEqual(self.delivered, [])
+
+    async def _consume_behind_autonomous_run(
+        self,
+        session: ClaudeSession,
+        *,
+        admission_timeout_seconds: float,
+        silent_stall_seconds: float = 0.0,
+    ) -> tuple[TurnStreamOutcome, list[AgentEvent]]:
+        """Drive a user turn through the same consumer the bridge uses."""
+
+        state = TurnEventState()
+        seen: list[AgentEvent] = []
+
+        async def on_event(event: AgentEvent, now: float) -> TurnEventDirective:
+            if not state.admitted:
+                state.mark_admitted()
+            state.observe(event, observed_at=now)
+            seen.append(event)
+            return TurnEventDirective.CONTINUE
+
+        async def interrupt(_outcome: TurnStreamOutcome) -> None:
+            await session.interrupt()
+
+        outcome = await consume_turn_stream(
+            session.send_turn("owner question"),
+            state=state,
+            has_text=lambda: False,
+            on_event=on_event,
+            interrupt=interrupt,
+            abort_stalled_turn=None,
+            admission_timeout_seconds=admission_timeout_seconds,
+            approval_stall_seconds=0.0,
+            terminal_stall_seconds=0.0,
+            silent_stall_seconds=silent_stall_seconds,
+            interrupt_timeout_seconds=1.0,
+            pending_run_probe=session.pending_run_progress,
+        )
+        return outcome, seen
+
+    async def test_merged_run_longer_than_admission_bound_is_not_interrupted(
+        self,
+    ) -> None:
+        """#3274: the CLI is working on the merged prompt; do not kill it."""
+
+        session, client = await self._start_session()
+        session.set_unsolicited_handler(self._handler)
+        session._merged_turn_grace_seconds = 0.05
+        client.emit_assistant("autonomous progress")
+        client.emit_tool_use("tool-1")
+        await _wait_until(lambda: session._unsolicited_open_tools == {"tool-1"})
+
+        client.turn_scripts.append("hang")
+        turn = asyncio.create_task(
+            self._consume_behind_autonomous_run(
+                session, admission_timeout_seconds=0.05, silent_stall_seconds=0.05
+            )
+        )
+        await _wait_until(lambda: client.queries == ["owner question"])
+        await asyncio.sleep(0.3)  # several admission bounds, one silent tool
+        self.assertFalse(turn.done())
+        self.assertEqual(client.interrupts, 0)
+
+        client.emit_tool_result("tool-1")
+        client.emit_assistant("merged answer")
+        client.emit_result(result="merged answer")
+        outcome, seen = await asyncio.wait_for(turn, timeout=2.0)
+        self.assertIs(outcome, TurnStreamOutcome.COMPLETED)
+        self.assertIsInstance(seen[-1], CompletionEvent)
+        self.assertEqual(client.interrupts, 0)
+        self.assertEqual(self.delivered, [])
+
+    async def test_autonomous_run_gone_quiet_still_hits_a_bound(self) -> None:
+        session, client = await self._start_session()
+        session.set_unsolicited_handler(self._handler)
+        client.emit_assistant("autonomous progress")
+        await _wait_until(lambda: session._unsolicited_inflight)
+        client.turn_scripts.append("hang")
+        outcome, seen = await asyncio.wait_for(
+            self._consume_behind_autonomous_run(
+                session, admission_timeout_seconds=0.03, silent_stall_seconds=0.12
+            ),
+            timeout=2.0,
+        )
+        self.assertIs(outcome, TurnStreamOutcome.ADMISSION_TIMEOUT)
+        self.assertEqual(seen, [])
+        self.assertEqual(client.interrupts, 1)
+
+    async def test_pending_run_progress_follows_the_autonomous_run(self) -> None:
+        session, client = await self._start_session()
+        session.set_unsolicited_handler(self._handler)
+        self.assertIsNone(session.pending_run_progress())
+
+        client.emit_assistant("autonomous progress")
+        await _wait_until(lambda: session._unsolicited_inflight)
+        assert session._last_activity is not None
+        session._last_activity -= 100
+        progress = session.pending_run_progress()
+        assert progress is not None
+        self.assertTrue(progress.running)
+        self.assertGreaterEqual(progress.quiet_seconds, 100)
+
+        # A running tool produces no frames; it is work, not silence.
+        client.emit_tool_use("tool-1")
+        await _wait_until(lambda: session._unsolicited_open_tools == {"tool-1"})
+        session._last_activity -= 100
+        progress = session.pending_run_progress()
+        assert progress is not None
+        self.assertEqual((progress.running, progress.quiet_seconds), (True, 0.0))
+        # A sub-agent's own tools belong to the main-thread tool that runs it.
+        client.emit_tool_use("nested", parent="tool-1")
+        await self._drain(client)
+        self.assertEqual(session._unsolicited_open_tools, {"tool-1"})
+        client.emit_tool_result("tool-1")
+        await _wait_until(lambda: not session._unsolicited_open_tools)
+
+        # The parked result still counts as running until its grace decides.
+        client.turn_scripts.append("hang")
+        turn_task = asyncio.create_task(_collect(session.send_turn("owner question")))
+        await _wait_until(lambda: client.queries == ["owner question"])
+        client.emit_result(result="merged answer")
+        await _wait_until(lambda: session._held_result is not None)
+        progress = session.pending_run_progress()
+        assert progress is not None
+        self.assertEqual((progress.running, progress.quiet_seconds), (True, 0.0))
+
+        client.emit_assistant("user answer")
+        await _wait_until(lambda: session._held_result is None)
+        progress = session.pending_run_progress()
+        assert progress is not None
+        self.assertFalse(progress.running)
+        client.emit_result(result="user answer")
+        await asyncio.wait_for(turn_task, timeout=2.0)
+
+    async def test_pending_run_progress_is_unknown_when_the_reader_dies(self) -> None:
+        session, client = await self._start_session()
+        client.emit_assistant("autonomous progress")
+        await _wait_until(lambda: session._unsolicited_inflight)
+        client.emit(None)
+        await _wait_until(lambda: not session.provider_reader_alive())
+        self.assertIsNone(session.pending_run_progress())
 
     async def test_merged_result_lifecycle_end_precedes_the_park(self) -> None:
         session, client = await self._start_session()

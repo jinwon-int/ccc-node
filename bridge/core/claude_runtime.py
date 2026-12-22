@@ -332,6 +332,10 @@ class ClaudeSession(
         #   * started_at — event-loop time the current autonomous turn began,
         #     so restart gating can report its age (#2305); None outside one.
         self._unsolicited_started_at: float | None = None
+        #   * open_tools / ended_at — what a user turn queued behind the
+        #     autonomous turn needs to tell work from silence (#3274).
+        self._unsolicited_open_tools: set[str] = set()
+        self._unsolicited_ended_at: float | None = None
         self._unsolicited_texts: list[str] = []
         self._unsolicited_discard = False
         #   * discarded_chars — body-free size of the text swallowed under

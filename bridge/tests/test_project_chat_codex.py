@@ -44,6 +44,7 @@ from telegram_bot.core.agent_runtime import (
     ToolStartedEvent,
     deny_approval,
 )
+from telegram_bot.core.pending_run import PendingRunProgress
 from telegram_bot.core.project_chat import ProjectChatHandler
 from telegram_bot.core.project_chat_types import AgentSessionEntry
 from telegram_bot.core.task_ledger import TaskLedger
@@ -3152,6 +3153,32 @@ async def test_turn_admission_timeout_releases_pre_event_waiter_and_fifo(
     assert queued.success is True and queued.content == "ok"
     assert follow.messages == ["queued"]
     assert len(runtime.requests) == 2
+
+
+@pytest.mark.anyio
+async def test_turn_admission_asks_the_session_about_a_run_ahead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3274: the session's own probe reaches the admission bound."""
+
+    waiting = StallSession("thread-1", pre_events=[])
+    asked = 0
+
+    def pending_run_progress() -> PendingRunProgress | None:
+        nonlocal asked
+        asked += 1
+        return PendingRunProgress(running=True, quiet_seconds=0.0) if asked < 3 else None
+
+    waiting.pending_run_progress = pending_run_progress
+    handler, stalled = _stall_handler(tmp_path, FakeRuntime([waiting]), monkeypatch)
+    handler._config.turn_admission_timeout_seconds = 0.05
+    handler._process_timeout_seconds = 5.0
+
+    result = await asyncio.wait_for(handler.process_message("merged", 7, 70), timeout=5)
+
+    assert asked == 3
+    assert result.error == "Agent turn did not start within 0.05s"
+    assert stalled == [1]
 
 
 @pytest.mark.anyio

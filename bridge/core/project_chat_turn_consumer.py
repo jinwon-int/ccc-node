@@ -7,9 +7,11 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from typing import Protocol
 
 from telegram_bot.core.agent_runtime import AgentEvent
+from telegram_bot.core.pending_run import PendingRunProbe, PendingRunProgress
 from telegram_bot.core.project_chat_event_stream import (
     EventWaitTimeout,
     TimeoutPreservingEventReader,
@@ -141,6 +143,51 @@ def _select_timeout(
     return min(candidates, key=lambda candidate: candidate.seconds)
 
 
+def _admission_extension(
+    probe: PendingRunProbe | None,
+    *,
+    admission_timeout_seconds: float,
+    silent_stall_seconds: float,
+) -> float:
+    """Return how much longer to wait for a first event; 0.0 = the bound stands.
+
+    A prompt submitted during an autonomous provider run is worked on inside
+    that run, and no event reaches the user turn until the run ends (#3274).
+    Interrupting then kills the very work the user asked for. While the run
+    shows progress the wait goes on; once it is silent with no tool running it
+    gets the silent-turn bound (0 leaves only the process timeout, as for an
+    admitted turn). After the run ended, the admission bound counts from there.
+    """
+
+    if probe is None:
+        return 0.0
+    try:
+        progress = probe()
+    except Exception:
+        logger.exception("Pending provider run probe failed; admission bound stands")
+        return 0.0
+    if not isinstance(progress, PendingRunProgress):
+        return 0.0
+    remaining = admission_timeout_seconds - progress.quiet_seconds
+    if progress.running:
+        if silent_stall_seconds <= 0:
+            remaining = admission_timeout_seconds
+        else:
+            remaining = max(remaining, silent_stall_seconds - progress.quiet_seconds)
+    if remaining <= 0:
+        return 0.0
+    # Re-check at least once per admission bound: the run may end meanwhile.
+    extension = min(remaining, admission_timeout_seconds)
+    logger.info(
+        "Turn admission extended by %.0fs behind an autonomous run "
+        "(running=%s quiet=%.0fs)",
+        extension,
+        progress.running,
+        progress.quiet_seconds,
+    )
+    return extension
+
+
 async def _abort_stalled_owner(
     abort_stalled_turn: AsyncAction | None,
     *,
@@ -170,6 +217,7 @@ async def _read_bounded_event(
     interrupt: TimeoutAction,
     abort_stalled_turn: AsyncAction | None,
     interrupt_timeout_seconds: float,
+    extend: Callable[[], float] | None = None,
 ) -> _BoundedRead:
     if timeout_seconds <= 0:
         # The bound already elapsed before this read was scheduled —
@@ -188,19 +236,25 @@ async def _read_bounded_event(
             timeout_seconds=interrupt_timeout_seconds,
         )
         return _BoundedRead(event=None, timed_out=True)
-    try:
-        event = await reader.read(timeout_seconds)
-    except EventWaitTimeout:
-        # The provider owns the blocked turn. Interrupt it before cancelling
-        # the retained read that may be holding the provider's shared lock.
-        await interrupt(timeout_outcome)
-        await reader.cancel_pending()
-        await _abort_stalled_owner(
-            abort_stalled_turn,
-            timeout_seconds=interrupt_timeout_seconds,
-        )
-        return _BoundedRead(event=None, timed_out=True)
-    return _BoundedRead(event=event, timed_out=False)
+    while True:
+        try:
+            event = await reader.read(timeout_seconds)
+        except EventWaitTimeout:
+            # The reader retained the provider read, so an extended wait
+            # resumes the same read.
+            timeout_seconds = extend() if extend is not None else 0.0
+            if timeout_seconds > 0:
+                continue
+            # The provider owns the blocked turn. Interrupt it before cancelling
+            # the retained read that may be holding the provider's shared lock.
+            await interrupt(timeout_outcome)
+            await reader.cancel_pending()
+            await _abort_stalled_owner(
+                abort_stalled_turn,
+                timeout_seconds=interrupt_timeout_seconds,
+            )
+            return _BoundedRead(event=None, timed_out=True)
+        return _BoundedRead(event=event, timed_out=False)
 
 
 async def consume_turn_stream(
@@ -217,6 +271,7 @@ async def consume_turn_stream(
     interrupt_timeout_seconds: float,
     delegated_task_stall_seconds: float = 7200.0,
     silent_stall_seconds: float = 0.0,
+    pending_run_probe: PendingRunProbe | None = None,
 ) -> TurnStreamOutcome:
     """Consume a turn without acquiring lifecycle, ledger, or delivery authority.
 
@@ -227,6 +282,12 @@ async def consume_turn_stream(
     """
 
     reader = TimeoutPreservingEventReader[AgentEvent](events)
+    extend_admission = partial(
+        _admission_extension,
+        pending_run_probe,
+        admission_timeout_seconds=admission_timeout_seconds,
+        silent_stall_seconds=silent_stall_seconds,
+    )
     try:
         while True:
             timeout = _select_timeout(
@@ -250,6 +311,11 @@ async def consume_turn_stream(
                         interrupt=interrupt,
                         abort_stalled_turn=abort_stalled_turn,
                         interrupt_timeout_seconds=interrupt_timeout_seconds,
+                        extend=(
+                            extend_admission
+                            if timeout.outcome is TurnStreamOutcome.ADMISSION_TIMEOUT
+                            else None
+                        ),
                     )
                     if read.timed_out:
                         return timeout.outcome

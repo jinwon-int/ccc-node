@@ -246,8 +246,12 @@ class HeartbeatSettingsMixin:
             "per-session turn lock and provider query/admission hangs that the "
             "terminal-stall guard cannot see because no answer text exists yet. "
             "The live session is interrupted before its iterator is closed so a "
-            "late provider result cannot keep the conversation FIFO pinned. Set "
-            "0 to disable and fall back to the full process timeout."
+            "late provider result cannot keep the conversation FIFO pinned. A turn "
+            "submitted while the provider is working on an autonomous run is not "
+            "failed while that run shows progress; a silent run gets "
+            "CCC_SILENT_TURN_STALL_SECONDS, and after it ends this bound counts "
+            "from there (#3274). Set 0 to disable and fall back to the full "
+            "process timeout."
         ),
     )
     heartbeat_duration_log_enabled: bool = Field(
