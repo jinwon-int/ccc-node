@@ -642,6 +642,26 @@ gpayload s90g observation session "PR #77 머지 완료, 승인 확인" | NUNCHI
 ok "G1 still closes when the PR numbers match" \
   'gq "SELECT valid_to IS NOT NULL FROM peer_facts WHERE fact LIKE \"%PR #77 리뷰 진행%\"" | qgrep "(1,)"'
 
+# #3285: Korean glues a particle to the number ("#5101에서", "#5102의"). A
+# Unicode `\b` sees a letter there, so the number read as absent and the guard
+# above was skipped.
+ident() { python3 -c "
+import sys; sys.dont_write_bytecode = True; sys.path.insert(0, '$HERE')
+import nunchi
+print(','.join(sorted(nunchi._identifiers(sys.argv[1]), key=int)))" "$1"; }
+ok "#3285 numbers are read with a particle attached" \
+  '[ "$(ident "#11에 반영, PR#12는 대기, 이슈 # 13으로 이관, repo#14가 정본")" = "11,12,13,14" ]'
+ok "#3285 hex colours, long digit runs and Latin suffixes are not numbers" \
+  '[ -z "$(ident "#123abc #8A8178 #12345678 #12_3 #7th")" ]'
+gpayload s90h context session "배포 #5101에서 이미지 서명 검증 대기 중" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
+gpayload s90i observation session "배포 #5102의 이미지 서명 검증 완료" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
+ok "#3285 G1 keeps the in-flight fact of a different number with a particle" \
+  'gq "SELECT valid_to FROM peer_facts WHERE fact LIKE \"%#5101에서%\"" | qgrep "(None,)"'
+gpayload s90j context session "이슈 #5103의 로그 수집 진행 중" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
+gpayload s90k observation session "이슈 #5103에서 로그 수집 완료" | NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
+ok "#3285 G1 still closes the same number under another particle" \
+  'gq "SELECT valid_to IS NOT NULL FROM peer_facts WHERE fact LIKE \"%#5103의 로그 수집%\"" | qgrep "(1,)"'
+
 # G5 connectives (#1892): Korean causal endings that carry the reason inline
 # (measured on yukson 2026-09-21: 56 of 511 G5-backlog decisions use "~므로",
 # every sampled one a real reason). Sequence markers ("→", "~해서") stay out —
@@ -779,6 +799,13 @@ ok "review-stale --close closes the stale fact" \
 out="$(NUNCHI_DB="$GDB" python3 "$NP" review-stale)"
 ok "review-stale does not pair facts about different PR numbers" \
   '! grep -q "PR #1941" <<<"$out" && gq "SELECT valid_to FROM peer_facts WHERE fact LIKE \"%PR #1941 CI 결과 대기%\"" | qgrep "(None,)"'
+# #3285: same for numbers with a particle attached (live G1 off, so only the
+# retro path decides).
+gpayload s96 context session "작업 #5104에 대한 백업 검증 실행 중" | NUNCHI_NO_AUTO_SUPERSEDE=1 NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
+gpayload s96 observation session "작업 #5105에 대한 백업 검증 종결" | NUNCHI_NO_AUTO_SUPERSEDE=1 NUNCHI_DB="$GDB" python3 "$NP" ingest - >/dev/null
+out="$(NUNCHI_DB="$GDB" python3 "$NP" review-stale)"
+ok "#3285 review-stale reads a number with a particle attached" \
+  '! grep -q "#5104" <<<"$out" && gq "SELECT valid_to FROM peer_facts WHERE fact LIKE \"%#5104에 대한%\"" | qgrep "(None,)"'
 
 # metrics: body-free counters present
 out="$(NUNCHI_DB="$GDB" python3 "$NP" metrics)"
@@ -1500,6 +1527,32 @@ ok "#2222 lineage: merge markers on both sides, retire reason in because" \
 # shellcheck disable=SC2034  # out is read via eval inside ok()
 out="$(NUNCHI_DB="$TRI_DB" python3 "$NP" constraints-triage --apply 2>&1)"
 ok "#2222 second apply is a no-op" 'grep -q "fold=0 retire=0 open_after=6" <<<"$out" && [ "$(tri_open)" = "3,4,5,7,8,9" ]'
+
+# #3285: a number with a particle attached reaches the same fold guard (1-2)
+# and is a phase anchor (3).
+TRIP_DB="$TMP/triage-particle.db"
+NUNCHI_DB="$TRIP_DB" python3 "$NP" init >/dev/null 2>&1
+python3 - "$TRIP_DB" <<'PY'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+old, new = "2026-08-10T00:00:00+00:00", "2099-01-01T00:00:00+00:00"
+rows = [
+    (1, "session:a", "#6101에 대한 머지는 교차계정 신선 승인 필수", new, 2),
+    (2, "session:b", "#6102에 대한 머지는 교차계정 신선 승인 필수", new, 2),
+    (3, "session:c", "#6103의 검토자는 앞 단계 미참여자만 맡는다", old, 1),
+]
+for fid, obs, fact, at, rank in rows:
+    c.execute("INSERT INTO peer_facts(id,observer,observed,kind,fact,evidence,valid_from,dedup,created_at,"
+              "source_rank,mutability) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+              (fid, "family-assistant", obs, "constraint", fact, f"distill:{obs}", at, f"p{fid}", at, rank, "static"))
+c.commit()
+PY
+# shellcheck disable=SC2034  # out is read via eval inside ok()
+out="$(NUNCHI_DB="$TRIP_DB" python3 "$NP" constraints-triage 2>&1)"
+ok "#3285 triage never folds different numbers with a particle attached" \
+  'grep -q "open=3 clusters=0 fold=0 " <<<"$out"'
+ok "#3285 triage anchors a phase rule on a number with a particle attached" \
+  'grep -q "retire #3 rank=1 \[#6103\]" <<<"$out"'
 
 # --- #2221 Tier C g5-legacy-close: deterministic, LLM-free cleanup of the
 # 2026-08 legacy G5 backlog; retag log-shaped rows, policy reason for the rest.

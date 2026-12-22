@@ -432,6 +432,14 @@ sql "INSERT INTO peer_facts(observer,observed,kind,fact,valid_from,dedup,created
 run_asm 8192 ""
 ok "F-23 thirteen distinct rules -> thirteen lines, none folded" \
   '[ "$(grep -c "^- \[제약/" <<<"$ASM")" = 13 ] && ! grep -q "유사" <<<"$ASM"'
+# #3285: the same guard for numbers with a particle attached ("#1951에").
+fixture_db f23p
+sql "INSERT INTO peer_facts(observer,observed,kind,fact,valid_from,dedup,created_at,source_rank,review) VALUES
+ ('family-assistant','node-a','constraint','#1951에 대한 머지 전에는 canary 결과를 기다린다','2026-08-07','fq-1','2026-08-07T00:00:00+00:00',3,0),
+ ('family-assistant','node-a','constraint','#1952에 대한 머지 전에는 canary 결과를 기다린다','2026-08-07','fq-2','2026-08-07T00:00:00+00:00',3,0);"
+run_asm 8192 ""
+ok "F-23 (#3285) different numbers with a particle attached stay two lines" \
+  '[ "$(grep -c "^- \[제약/" <<<"$ASM")" = 2 ] && ! grep -q "유사" <<<"$ASM"'
 
 # ---- F-24 real-shaped re-extractions: one line per rule (#2384 review) -------
 # Shaped after a real node's open constraints, where the first Jaccard stage
