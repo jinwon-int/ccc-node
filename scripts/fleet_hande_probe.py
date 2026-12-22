@@ -91,14 +91,15 @@ def _scan(proc_root: Path) -> tuple[list[tuple[int, list[bytes]]], bool, bool, s
     """(hande bridge processes, a native bot is running, inspection was uncertain,
     the native bots' JWT files)."""
 
-    bridges: list[tuple[int, list[bytes]]] = []
+    declared: list[tuple[int, list[bytes]]] = []
+    in_unit: list[tuple[int, list[bytes]]] = []
     bot = False
     uncertain = False
     jwt_files: set[Path] = set()
     try:
         processes = list(proc_root.iterdir())
     except OSError:
-        return bridges, bot, True, jwt_files
+        return [], bot, True, jwt_files
     for proc in processes:
         if not proc.name.isdigit():
             continue
@@ -118,13 +119,15 @@ def _scan(proc_root: Path) -> tuple[list[tuple[int, list[bytes]]], bool, bool, s
             cgroup = (proc / "cgroup").read_text(errors="replace")
         except OSError:
             cgroup = ""
-        if (env and b"CCC_CHANNEL=hande" in env) or any(
-            line.endswith("/ccc-hande-bridge.service") for line in cgroup.splitlines()
-        ):
-            bridges.append((int(proc.name), env or []))
+        if env and b"CCC_CHANNEL=hande" in env:
+            declared.append((int(proc.name), env))
+        elif any(line.endswith("/ccc-hande-bridge.service") for line in cgroup.splitlines()):
+            in_unit.append((int(proc.name), env or []))
         elif env is None and not cgroup:
             uncertain = True
-    return bridges, bot, uncertain, jwt_files
+    # The cgroup is only a fallback for a bridge whose environment does not say:
+    # whatever a bridge session starts (a test's throwaway bridge) shares it too.
+    return declared or in_unit, bot, uncertain, jwt_files
 
 
 def _jwt_stale(jwt_files: set[Path], now: float, max_jwt_age: int) -> bool:
