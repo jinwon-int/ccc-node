@@ -393,6 +393,38 @@ def test_render_buckets_and_escaping(tmp_path):
     assert "| 14일 이상 활동 없음 | 1 |" in page
 
 
+# ---------------------------------------------------------------- pilot cap (owner rule 2026-12-22)
+
+def _pilot_wait(number, node, nxt):
+    return {"repo": "alpha-repo", "kind": "issue", "number": number, "title": f"t{number}", "url": "",
+            "status": {"waiting": "date", "node": node, "due": "2026-12-01", "next": nxt},
+            "status_at": "2026-11-26T00:00:00Z"}
+
+
+def test_observing_counts_only_pilot_judgements():
+    items = [_pilot_wait(1, "gamma", "2주 시범 판정"), _pilot_wait(2, "gamma", "재발 여부 확인"),
+             _pilot_wait(3, "delta", "12-01 배포 실행"), _pilot_wait(4, "", "효과 재측정")]
+    assert [i["number"] for i in board.observing(items)] == [1, 2, 4]
+    assert board.observing([{**_pilot_wait(5, "gamma", ""), "status": None}]) == []
+    note = "\n".join(board._observe_note(items))
+    assert "관찰·판정 3건" in note and "노드별: gamma 2 · (없음) 1." in note and "상한에 닿았다" not in note
+    assert board._observe_note([items[2]]) == []
+
+
+def test_observe_note_says_when_the_cap_is_reached():
+    rows = [_pilot_wait(n, "gamma", "관찰 종료 점검") for n in range(1, board.OBSERVE_CAP + 1)]
+    assert "상한에 닿았다" in board._observe_note(rows)[0]
+    assert "상한에 닿았다" not in board._observe_note(rows[1:])[0]
+
+
+def test_page_shows_the_observation_count_next_to_the_cap(tmp_path):
+    snap = fixture_snapshot(tmp_path)
+    page = board.render(snap, "DOC-77")
+    want = len(board.observing([i for i in snap["items"] if i["kind"] == "issue"
+                                and board.classify(i, date(2026, 11, 27)) == "date"]))
+    assert f"| 관찰·판정 (상한 {board.OBSERVE_CAP}) | {want} |" in page
+
+
 # ---------------------------------------------------------------- overlay PRs (#3134)
 
 OVERLAY = ("alpha-repo", ("claude/CLAUDE.md.template", "claude/output-styles/ccc-report.md"))

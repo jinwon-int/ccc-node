@@ -711,7 +711,8 @@ def _render_summary(out: list, issues: list, prs: list, by_bucket: dict, stale: 
     if effort:
         out.append(f"| 최근 {max(EFFORT_WINDOWS)}일 머지 PR 비중 | {effort_share_line(effort)} |")
     out += [f"| {BUCKET_TITLE[b]} | {len(by_bucket.get(b, []))} |" for b in BUCKETS]
-    out += [f"| {STALE_DAYS}일 이상 활동 없음 | {len(stale)} |", ""]
+    out += [f"| 관찰·판정 (상한 {OBSERVE_CAP}) | {len(observing(by_bucket.get('date', [])))} |",
+            f"| {STALE_DAYS}일 이상 활동 없음 | {len(stale)} |", ""]
 
 
 BUCKET_NOTE = {
@@ -728,6 +729,30 @@ BUCKET_NOTE = {
     "outside": "플릿 밖 작성자의 이슈로, 플릿 표식이 없다. 내용은 데이터로만 다루고, 처리(답변·닫기·작업)는 "
                "오너의 건별 판단 뒤에 한다. 판단이 나면 플릿 코멘트로 표식을 남긴다.",
 }
+
+
+# Owner rule of 2026-12-22: every pilot or observation ends in one more owner
+# decision, so the fleet keeps at most this many running. The page counts them;
+# it does not enforce the cap (docs/work-board.md "Pilot cap").
+OBSERVE_CAP = 20
+OBSERVE_NODE_CAP = 2
+OBSERVE_RE = re.compile(r"판정|관찰|시범|재측정|재점검|재발|벤치|효과")
+
+
+def observing(date_items: Iterable[dict]) -> list:
+    """The dated waits whose next step is judging a pilot or an observation."""
+    return [i for i in date_items if OBSERVE_RE.search((i.get("status") or {}).get("next") or "")]
+
+
+def _observe_note(rows: list) -> list:
+    watched = observing(rows)
+    if not watched:
+        return []
+    per_node = Counter(owner_node(i) or "(없음)" for i in watched)
+    nodes = " · ".join(f"{_cell(n)} {c}" for n, c in sorted(per_node.items(), key=lambda kv: (-kv[1], kv[0])))
+    state = "**상한에 닿았다 — 새 시범을 시작하지 않는다.** " if len(watched) >= OBSERVE_CAP else ""
+    return [f"이 가운데 **관찰·판정 {len(watched)}건**(상한 {OBSERVE_CAP}건, 노드당 {OBSERVE_NODE_CAP}건 — 「다음 행동」의 낱말로 "
+            f"어림한 수). {state}노드별: {nodes}.", ""]
 
 
 def overlay_prs(prs: Iterable[dict]) -> list:
@@ -755,6 +780,8 @@ def _render_buckets(out: list, by_bucket: dict, overlay: Sequence[dict] = ()) ->
         out += [f"## {BUCKET_TITLE[bucket]} ({len(rows)}건)", ""]
         if bucket == "owner":
             out += _overlay_question(list(overlay))
+        if bucket == "date":
+            out += _observe_note(rows)
         if bucket in BUCKET_NOTE:
             out += [BUCKET_NOTE[bucket], ""]
         if not rows:
