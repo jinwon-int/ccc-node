@@ -11,8 +11,9 @@ alert groups evaluated against configurable thresholds are:
    ``CLAUDE_PROCESS_TIMEOUT`` now that the terminal-stall guard (#411 C)
    releases silent turns much earlier.
 2. **Pending / dropped notifications** — the push-notifier spool backlog plus
-   the cumulative quarantined-transcript counter (notifications recovery gave
-   up on, #411 B).
+   the number of conversations whose transcript recovery gave up on (#411 B).
+   That number never falls while the bridge runs, so its alert fires only when
+   it rises (#3305).
 3. **Orphan children** — PPID-1 ``node claude`` processes from the read-only
    orphan probe (#303).
 
@@ -131,6 +132,9 @@ class Alert:
     # historical dedup key; later stages get their own key so a staged
     # reminder is never collapsed into the first alert by a spool consumer.
     stage: int = 0
+    # Set when the alert reports a total that never falls: the condition cannot
+    # clear, so the gate re-admits it only once the total has risen (#3305).
+    total: Optional[int] = None
 
     def dedup_key(self) -> str:
         if self.stage > 0:
@@ -173,9 +177,12 @@ def evaluate_alerts(signals: HealthSignals, thresholds: AlertThresholds) -> list
             Alert(
                 code="notifications_dropped",
                 message=(
-                    f"{signals.dropped_notifications} background notification(s) "
-                    "were quarantined as unrecoverable."
+                    "Background-result recovery stopped for "
+                    f"{signals.dropped_notifications} conversation(s): the stored "
+                    "transcript could not be read. A result still undelivered "
+                    "there will not be re-sent."
                 ),
+                total=signals.dropped_notifications,
             )
         )
     if signals.orphan_tool_loop_recent >= max(1, thresholds.max_orphan_tool_loop):
@@ -459,13 +466,15 @@ class AlertGate:
     """Edge-triggered per-code cooldown so a persistent condition alerts once.
 
     A code re-fires only after ``cooldown_seconds`` (or after the condition
-    cleared and returned). The push spool's own 5-minute dedup is a second,
-    independent layer.
+    cleared and returned); an alert that carries a ``total`` also needs that
+    total to have risen since it last fired. The push spool's own 5-minute
+    dedup is a second, independent layer.
     """
 
     def __init__(self, cooldown_seconds: float = DEFAULT_ALERT_COOLDOWN_SECONDS) -> None:
         self._cooldown = max(0.0, float(cooldown_seconds))
         self._last_fired: dict[str, float] = {}
+        self._last_total: dict[str, int] = {}
 
     def admit(self, alerts: Iterable[Alert], now: Optional[float] = None) -> list[Alert]:
         current = time.monotonic() if now is None else now
@@ -476,6 +485,10 @@ class AlertGate:
             last = self._last_fired.get(alert.code)
             if last is not None and current - last < self._cooldown:
                 continue
+            if alert.total is not None:
+                if alert.total <= self._last_total.get(alert.code, 0):
+                    continue
+                self._last_total[alert.code] = alert.total
             self._last_fired[alert.code] = current
             fired.append(alert)
         # A cleared condition re-arms immediately so its next occurrence alerts.
@@ -571,7 +584,9 @@ class HealthProbe:
 
                 snapshot = health_reporter.snapshot()
             recovery = snapshot.get("recovery") or {}
-            dropped = int(recovery.get("quarantined_transcripts", 0) or 0)
+            # Not ``quarantined_transcripts``: that one counts events, so a single
+            # conversation adds to it on every reject, even if it recovers later.
+            dropped = int(recovery.get("hard_quarantined_transcripts", 0) or 0)
         except Exception:
             dropped = 0
 

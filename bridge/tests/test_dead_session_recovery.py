@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import os
 import tempfile
@@ -13,7 +14,9 @@ from telegram_bot.core.dead_session_recovery import (
     MARKER_KEY,
     QUARANTINE_KEY,
     TranscriptRejected,
+    _rows_within_limits,
     format_notification,
+    format_quarantine_notice,
     notification_marker,
     parse_conversation_route,
     quarantine_blocks_scan,
@@ -102,6 +105,76 @@ class TranscriptRecoveryParserTests(unittest.TestCase):
         with self.assertRaises(TranscriptRejected):
             scan_transcript(self.path, "session-1", max_line_bytes=512)
 
+    def _reject_reason(self, **limits):
+        with self.assertRaises(TranscriptRejected) as caught:
+            scan_transcript(self.path, "session-1", **limits)
+        return str(caught.exception)
+
+    def test_oversized_row_without_queue_data_is_skipped(self):
+        """#3305: images make rows of several MiB; the FIFO around them is intact."""
+        # Text that only mentions the marker is escaped inside its JSON string.
+        blob = {"type": "api-request-blob", "data": 'x"queue-operation"x' * 200}
+        self._write(
+            _queue("enqueue", content=_task("task-1")),
+            json.dumps(blob) + "\n",
+            _queue("dequeue"),
+            _queue("enqueue", content=_task("task-2")),
+            json.dumps(blob),  # the last row may still lack its newline
+        )
+        found = scan_transcript(self.path, "session-1", max_line_bytes=512)
+        self.assertEqual([item.task_id for item in found], ["task-2"])
+
+    def test_oversized_queue_row_is_rejected_wherever_its_marker_sits(self):
+        limit = 64
+        # Every alignment of the marker against the pieces the row is read in.
+        for pad in range(limit * 3):
+            row = {"pad": "x" * pad, "type": "queue-operation", "end": "x" * limit}
+            self._write(json.dumps(row) + "\n")
+            with self.subTest(pad=pad):
+                self.assertEqual(
+                    self._reject_reason(max_line_bytes=limit),
+                    "transcript line exceeds size limit",
+                )
+
+    def test_torn_oversized_row_is_rejected(self):
+        """The missing part may have held the marker."""
+        whole = json.dumps({"type": "api-request-blob", "data": "x" * 2000})
+        for torn in (whole[:-2], whole[2:] + "\n"):
+            self._write(torn)
+            with self.subTest(starts_with=torn[:5]):
+                self.assertEqual(
+                    self._reject_reason(max_line_bytes=512),
+                    "transcript line exceeds size limit",
+                )
+
+    def test_skipped_rows_count_toward_the_file_and_line_limits(self):
+        big = b'{"data":"' + b"x" * 2000 + b'"}\n'
+        limits = {"max_file_bytes": 10_000, "max_line_bytes": 512, "max_lines": 10}
+        self.assertEqual(list(_rows_within_limits(io.BytesIO(big * 3), **limits)), [])
+        for name, value in (("max_file_bytes", 5_000), ("max_lines", 2)):
+            with self.subTest(limit=name), self.assertRaises(TranscriptRejected):
+                list(_rows_within_limits(io.BytesIO(big * 3), **{**limits, name: value}))
+
+    def test_notice_tells_too_big_from_unreadable(self):
+        self._write(
+            _queue("enqueue", content=_task("task-1")),
+            _queue("enqueue", content=_task("task-2")),
+        )
+        for limit in (
+            {"max_file_bytes": 10},
+            {"max_line_bytes": 64},
+            {"max_lines": 1},
+            {"max_queue_depth": 1},
+        ):
+            with self.subTest(limit=limit):
+                notice = format_quarantine_notice(self._reject_reason(**limit))
+                self.assertIn("기록이 너무 커서", notice)
+        for line in ("{not-json}\n", _queue("enqueue", session_id="foreign")):
+            self._write(line)
+            with self.subTest(line=line):
+                notice = format_quarantine_notice(self._reject_reason())
+                self.assertIn("기록을 읽을 수 없어서", notice)
+
     def test_malformed_line_rejects_instead_of_skipping_a_possible_consume(self):
         self._write(
             _queue("enqueue", content=_task()),
@@ -187,6 +260,21 @@ class DeadSessionScannerTests(unittest.IsolatedAsyncioTestCase):
         self.bot.send_message.assert_awaited_once()
         self.assertEqual(self.bot.send_message.await_args.kwargs["chat_id"], 70)
         self.assertEqual(len(self.sessions.sessions["7:70"][MARKER_KEY]), 1)
+
+    async def test_image_heavy_transcript_is_recovered_with_the_default_limits(self):
+        """#3305: a 139 MiB transcript with multi-MiB rows was quarantined."""
+        path = self.root / f"{self.session_id}.jsonl"
+        with path.open("wb") as fh:
+            fh.write(b'{"type":"api-request-blob","data":"')
+            fh.seek(139 * 1024 * 1024)  # a hole: large to read, no disk used
+            fh.write(b'"}\n' + _queue("enqueue", content=_task()).encode())
+
+        stats = await recover_dead_session_notifications(
+            self.bot, self.sessions, self.handler, self.root
+        )
+
+        self.assertEqual((stats.delivered, stats.rejected), (1, 0))
+        self.assertNotIn(QUARANTINE_KEY, self.sessions.sessions["7:70"])
 
     async def test_scan_cache_skips_unchanged_transcripts(self):
         from unittest.mock import patch
@@ -375,6 +463,10 @@ class TranscriptQuarantineTests(unittest.IsolatedAsyncioTestCase):
             self.bot, self.sessions, self.handler, self.root, **kwargs
         )
 
+    def _notices_sent(self):
+        calls = self.bot.send_message.await_args_list
+        return sum("원인 코드: " in call.kwargs["text"] for call in calls)
+
     def _counting_scan(self):
         import telegram_bot.core.dead_session_recovery as module
 
@@ -406,8 +498,8 @@ class TranscriptQuarantineTests(unittest.IsolatedAsyncioTestCase):
         # Exactly one owner notice, deduplicated afterwards.
         self.bot.send_message.assert_awaited_once()
         text = self.bot.send_message.await_args.kwargs["text"]
-        self.assertIn("quarantined", text)
-        self.assertIn("queue row session id does not match owner", text)
+        self.assertIn("기록을 읽을 수 없어서", text)
+        self.assertIn("원인 코드: queue row session id does not match owner", text)
         record = self.sessions.sessions["7:70"][QUARANTINE_KEY]
         self.assertTrue(record["notified"])
         self.assertTrue(record["fingerprint"].startswith("sha256:"))
@@ -461,7 +553,32 @@ class TranscriptQuarantineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((third.rejected, third.quarantine_skipped), (0, 1))
         record = self.sessions.sessions["7:70"][QUARANTINE_KEY]
         self.assertNotEqual(record["fingerprint"], old_fingerprint)
-        self.assertEqual(self.bot.send_message.await_count, 2)
+        # #3305: a changed file is not news; the owner already knows.
+        self.assertEqual(self._notices_sent(), 1)
+
+    async def test_notice_is_sent_again_after_the_quarantine_lifted(self):
+        await self._recover()
+        self.path.write_text(_queue("enqueue", content=_task()), encoding="utf-8")
+        await self._recover()
+        self.assertEqual(self._notices_sent(), 1)
+
+        self._churn_identity(1)
+        await self._recover()
+
+        self.assertEqual(self._notices_sent(), 2)
+
+    async def test_failed_notice_is_still_owed_after_the_transcript_changed(self):
+        self.bot.send_message.side_effect = RuntimeError("network down")
+        await self._recover()
+        self.bot.send_message.side_effect = None
+
+        for tick in (1, 2):
+            self._churn_identity(tick)
+            await self._recover(max_rejects=10)
+
+        # The first attempt failed, the second one arrived, then silence.
+        self.assertEqual(self._notices_sent(), 2)
+        self.assertTrue(self.sessions.sessions["7:70"][QUARANTINE_KEY]["notified"])
 
     async def test_failed_notice_retries_without_reparsing(self):
         calls = self._counting_scan()
@@ -546,8 +663,7 @@ class TranscriptQuarantineTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn(QUARANTINE_KEY, self.sessions.sessions["7:70"])
         self.bot.send_message.assert_awaited_once()
-        text = self.bot.send_message.await_args.kwargs["text"]
-        self.assertNotIn("quarantined", text)
+        self.assertEqual(self._notices_sent(), 0)
 
     async def test_permanently_missing_root_still_quarantines_after_retry_budget(self):
         """A root that never appears must still fail safe (quarantine) once
@@ -608,7 +724,6 @@ class TranscriptQuarantineTests(unittest.IsolatedAsyncioTestCase):
 
             # Parsing happened up to N (one per soft/hard-transition tick).
             self.assertEqual(len(calls), max_rejects)
-            hard_await_count = self.bot.send_message.await_count
 
             # Subsequent ticks: hard block regardless of identity drift. No
             # re-parse, no re-notify, counted only as quarantine_skipped.
@@ -621,8 +736,8 @@ class TranscriptQuarantineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(stats.hard_quarantined, 0)
                 self.assertEqual(len(calls), max_rejects)  # no re-parse
 
-        # No further owner notice after the conversation went hard.
-        self.assertEqual(self.bot.send_message.await_count, hard_await_count)
+        # One owner notice for all of it, soft rejects and hard block included.
+        self.assertEqual(self._notices_sent(), 1)
         # Exactly one hard-quarantine summary WARNING line.
         summary_lines = [
             line for line in logs.output if "hard-quarantined after" in line
