@@ -298,7 +298,40 @@ so the account name is not an identity.
    reads `null` on repos whose branch protection requires zero approving
    reviews (#1714), so only an explicit `CHANGES_REQUESTED` fails verification.
 
-6. With required review and checks green, squash-merge normally (on
+   **A PR without checks cannot get this review (#3310).** In both directions
+   the helper refuses a head with no reported checks (`GitHub reported no checks
+   for the exact head`). In a repository without CI that never changes, so count
+   them before you ask the owner for "merge after the relay review":
+
+   ```bash
+   gh pr view <n> --repo <owner/repo> --json statusCheckRollup --jq '.statusCheckRollup | length'
+   gh api repos/<owner>/<repo>/actions/workflows --jq .total_count   # 0 = no CI in this repository
+   ```
+
+   No checks but workflows present usually means CI has not registered yet: wait
+   and read again; if it stays at `0`, treat the PR like one without CI. Then
+   tell the owner and offer what can be done instead: a merge without the relay
+   review on the evidence recorded in the PR, a read by another session before
+   deployment, or adding CI first.
+
+6. **Merge in a separate tool call, after reading the review (#3310).** Never
+   put the review and the merge (or the enqueue) in one command. The Claude Code
+   Bash tool runs a command inside an `&&` list, where bash ignores `set -e`,
+   and a pipe such as `… | tail` hides the helper's exit code. On 2026-12-22 the
+   helper refused a review and the merge below it still ran, although the owner
+   had approved "merge after the review". Read the approval recorded on the
+   exact head first; `0` means it did not happen, so stop and tell the owner:
+
+   ```bash
+   gh api "repos/<owner>/<repo>/pulls/<n>/reviews?per_page=100" \
+     --jq '[.[] | select(.state == "APPROVED" and .commit_id == "<full head sha>")] | length'
+   ```
+
+   Treat every "B only if A succeeded" pair the same way (back up, then
+   replace). Steps that must share one call go into a child shell, where
+   `set -e` works: `bash -c 'set -euo pipefail; …'`.
+
+   With required review and checks green, squash-merge normally (on
    `jinwon-int/ccc-node` and `jinwon-int/fleet-skills`, `main` runs a merge
    queue — see the merge-queue subsection at the end of this step; enqueue
    instead of merging):
