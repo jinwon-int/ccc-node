@@ -362,6 +362,7 @@ v() { PATH="$TMP/bin:$PATH" CCC_NUNCHI_VERBATIM_BACKEND="$1" python3 -c \
   "import sys; sys.path.insert(0, '$HERE'); import nunchi; print(nunchi.verbatim_excerpts('교체된 내용', 3))"; }
 ok "default backend stays mempalace" 'out="$(PATH="$TMP/bin:$PATH" python3 -c "import sys; sys.path.insert(0, \"$HERE\"); import nunchi; print(nunchi.verbatim_excerpts(\"교체된\", 3))")"; grep -q MP-STUB-LINE <<<"$out" && ! grep -q 교체된 <<<"$out"'
 ok "gotgan backend serves gotgan only" 'out="$(v gotgan)"; grep -q 교체된 <<<"$out" && ! grep -q MP-STUB-LINE <<<"$out"'
+ok "dialectic gets more than one-line evidence from gotgan" 'out="$(PATH="$TMP/bin:$PATH" CCC_NUNCHI_VERBATIM_BACKEND=gotgan python3 -c "import sys; sys.path.insert(0, \"$HERE\"); import nunchi; print(nunchi.verbatim_excerpts(\"예산 테스트 줄\", 3))")"; [ "$(wc -l <<<"$out")" = 6 ] && [ "${#out}" -gt 2000 ]'
 ok "both backend merges" 'out="$(v both)"; grep -q 교체된 <<<"$out" && grep -q MP-STUB-LINE <<<"$out"'
 cat > "$TMP/bin/mempalace" <<'SH'
 #!/usr/bin/env bash

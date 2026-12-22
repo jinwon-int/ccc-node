@@ -2521,6 +2521,10 @@ def mempalace_verbatim(query, n=3):
     return "\n".join(lines[:40])
 
 
+GOTGAN_HITS = 6          # gotgan excerpts per question ...
+GOTGAN_EXCERPT = 500     # ... and characters per excerpt: about what MemPalace passes on (#3294)
+
+
 def gotgan_verbatim(query, n=3):
     """#2331 — the same excerpt contract served from nunchi's own store.
 
@@ -2534,7 +2538,7 @@ def gotgan_verbatim(query, n=3):
         # Audience isolation is by DB file: a scoped child runs with its own
         # NUNCHI_HOME (the same redirect MemPalace gets via HOME), so no
         # scope filter is layered on top here.
-        hits = gotgan.search(query, n)
+        hits = gotgan.search(query, max(n, GOTGAN_HITS), width=GOTGAN_EXCERPT)
         return "\n".join(gotgan.format_lines(hits)[:40])
     except Exception:
         return ""

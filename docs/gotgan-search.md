@@ -36,6 +36,17 @@ Korean word and a PR number in the same question add up in one score.
 
 Standard library only. There is no model to load and no server to reach.
 
+`nunchi.py dialectic` gets six excerpts of up to 500 characters, about as much
+text as MemPalace passes on.
+
+## What it cannot answer
+
+The store holds what people and agents said, not what tools printed. MemPalace
+also keeps tool output, which includes Wiki pages an agent once opened. It can
+therefore answer some Wiki questions, and it answers them as of the day the
+page was read: asked where a server retired in September runs, it named the old
+host as current. gotgan says it has no record, and the Wiki step answers.
+
 ## Measured (2026-12-22)
 
 Known-item test: a question made from a stored fact counts as answered when the
@@ -47,6 +58,15 @@ chosen on one half of the conversations; the table shows the other half.
 | Six words of the fact, 509 questions: MRR / top 10 | 0.380 / 0.552 | **0.541 / 0.621** |
 | Title of the fact, 294 questions | 0.250 / 0.367 | **0.313 / 0.408** |
 | Spoken question written by a model, 160 questions | 0.194 / 0.338 | **0.255 / 0.350** |
+
+The same comparison on seven more nodes (2,686 to 25,679 messages each, on
+copies of their stores). None of them was used to choose a setting, and every
+node improved on every line:
+
+| Seven nodes together | schema 1 | schema 2 |
+|---|---|---|
+| Six words of the fact, 4,240 questions: MRR / top 10 | 0.514 / 0.703 | **0.680 / 0.782** |
+| Title of the fact, 1,241 questions | 0.382 / 0.501 | **0.452 / 0.538** |
 
 Node B holds 95,946 dialogue messages and a MemPalace with a local Jina
 embedding server. All systems read the same text there.
@@ -107,10 +127,12 @@ took 12.6 ms for 193,535 vectors, against 472 ms for the full scan, and kept
 ## Upgrade and way back
 
 The next `gotgan.py index` run (the daily refresh) upgrades a schema 1 store in
-one transaction, about 10 seconds for 12,500 messages. A run that is cut short
+one transaction: 1 to 15 seconds for 2,700 to 25,700 messages, phones
+included, and the file is about half as large afterwards. A run that is cut short
 leaves the old store, and searches keep reading it with the old ranking.
 Messages schema 1 had cut are read again in full while their transcript still
-exists; rows whose transcript is gone stay as they are.
+exists, which can take two daily runs; rows whose transcript is gone stay as
+they are.
 
 The older code cannot read a schema 2 store. To go back, move `gotgan.db` away
 and let the older version index again. That recovers the transcripts still on
