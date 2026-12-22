@@ -1,0 +1,1 @@
+- **agent-cron: a scheduler tick is one journal record instead of ~67 (#3278).** `scheduler --execute --json` prints the same JSON on one line. The timer fires every minute and journald stores each line separately, which came to 70,000–96,000 records a day per node. `--dry-run` and error output stay indented.

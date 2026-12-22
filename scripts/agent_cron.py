@@ -911,7 +911,12 @@ def scheduler_execute(data, plan, actions, at_value, as_json, max_runs):
 
 def emit_scheduler(result, as_json):
     if as_json:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        # One line per --execute tick: the installed timer fires every minute
+        # and journald stores every stdout line as its own record, so the
+        # indented form cost ~67 records a tick. Same JSON, same fields; the
+        # previews a person reads (--dry-run, errors) stay indented.
+        ticked = result.get('mode') == 'scheduler-execute-one-shot'
+        print(json.dumps(result, ensure_ascii=False, indent=None if ticked else 2))
     else:
         print('# agent-cron scheduler dry-run plan\n')
         print(f"- store: `{result.get('store')}`")
