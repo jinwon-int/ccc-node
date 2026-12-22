@@ -253,6 +253,7 @@ fi
 # server context. A node that opts in with ccc_ef_* keys in its MemPalace config
 # runs sweep/mine/repair through mempalace_ef.py, which tunes only this process.
 mp_cmd=("$mp")
+sweep_cmd=("$mp")
 ef_py="$script_dir/mempalace_ef.py"
 if [ -f "$ef_py" ]; then
   mp_python="$(head -n 1 "$mp" 2>/dev/null | sed -n 's/^#![[:space:]]*\([^[:space:]]*\)[[:space:]]*$/\1/p')"
@@ -268,6 +269,17 @@ if [ -f "$ef_py" ]; then
     elif [ "$ef_rc" != 1 ]; then
       echo "mempalace_ef: tuning settings unreadable (rc=$ef_rc); using the stock CLI" >&2
     fi
+    # `sweep` runs through the same wrapper on every node, tuned or not: the stock
+    # sweep skips the main conversation of a session that used subagents (#3273).
+    case "$provider" in
+      claude|danso)
+        if "$mp_python" -I "$ef_py" --check-sweep </dev/null 2>/dev/null; then
+          sweep_cmd=("$mp_python" -I "$ef_py")
+        else
+          sweep_cmd=("${mp_cmd[@]}")
+          echo "mempalace_ef: sweep correction unavailable; messages may be skipped (#3273)" >&2
+        fi ;;
+    esac
   fi
 fi
 timeout_cli="${CCC_NUNCHI_TIMEOUT_CLI:-$(command -v timeout || true)}"
@@ -374,7 +386,7 @@ else
   # a verified mempalace wing, and mining them as `piri` would misattribute every
   # fact. Accepting the provider here is what keeps the hourly cron from failing
   # `usage` on a Danso node (#1698); a real danso wing is separate work.
-  "$timeout_cli" -k 30s "$timeout_sec" "${mp_cmd[@]}" sweep "$target"
+  "$timeout_cli" -k 30s "$timeout_sec" "${sweep_cmd[@]}" sweep "$target"
 fi
 rc=$?
 set -e

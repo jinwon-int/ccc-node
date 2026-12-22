@@ -55,13 +55,85 @@ class MempalaceConfig:
         self.embedding_api_model = data.get("embedding_api_model")
         self.embedding_api_key = None
 PY
+# A palace that logs every document it embeds, and the parts of MemPalace 3.12's sweeper
+# that matter here: one timestamp cursor per session id, batches, a lookup before each upsert.
+cat > "$LIB/palace.py" <<'PY'
+import json, os
+class Collection:
+    def __init__(self, path):
+        self.path = path
+        self.rows = json.load(open(path)) if os.path.exists(path) else {}
+    def get(self, *, ids=None, where=None, include=None):
+        if ids is not None:
+            flaky = os.environ.get("MP_LOOKUP_FAILS_ONCE")
+            if flaky and not os.path.exists(flaky):
+                open(flaky, "w").close()
+                raise RuntimeError("lookup failed")
+            return {"ids": [i for i in ids if i in self.rows]}
+        return {"metadatas": [m for m in self.rows.values() if m["session_id"] == where["session_id"]]}
+    def upsert(self, *, ids, documents, metadatas):
+        with open(self.path + ".embedded", "a") as fh:
+            fh.writelines(i + "\n" for i in ids)
+        limit = os.environ.get("MP_DIE_AFTER_ROWS")
+        if limit and len(self.rows) >= int(limit):
+            raise SystemExit(124)
+        self.rows.update(zip(ids, metadatas))
+        json.dump(self.rows, open(self.path, "w"))
+def get_collection(palace_path, create=True):
+    return Collection(palace_path)
+PY
+cat > "$LIB/sweeper.py" <<'PY'
+import json
+from pathlib import Path
+from mempalace.palace import get_collection
+def get_palace_cursor(collection, session_id):
+    rows = collection.get(where={"session_id": session_id}, include=["metadatas"])["metadatas"]
+    return max((m["timestamp"] for m in rows), default=None)
+def sweep(jsonl_path, palace_path, source_label=None):
+    collection = get_collection(palace_path, create=True)
+    cursors, batch, count = {}, {}, {"new": 0, "present": 0, "skipped": 0}
+    def _flush():
+        if not batch:
+            return
+        ids = list(batch)
+        try:
+            present = set(collection.get(ids=ids, include=[]).get("ids") or [])
+        except RuntimeError:
+            present = set()
+        count["new"] += sum(i not in present for i in ids)
+        count["present"] += sum(i in present for i in ids)
+        collection.upsert(ids=ids, documents=["d"] * len(ids), metadatas=list(batch.values()))
+        batch.clear()
+    for line in open(jsonl_path):
+        rec = json.loads(line)
+        sid = rec["sessionId"]
+        if sid not in cursors:
+            cursors[sid] = get_palace_cursor(collection, sid)
+        if cursors[sid] is not None and rec["timestamp"] < cursors[sid]:
+            count["skipped"] += 1
+            continue
+        batch["sweep_%s_%s" % (sid, rec["uuid"])] = {"session_id": sid, "timestamp": rec["timestamp"]}
+        if len(batch) >= 4:
+            _flush()
+    _flush()
+    return count
+def sweep_directory(dir_path, palace_path):
+    total = {"new": 0, "present": 0, "skipped": 0}
+    for path in sorted(Path(dir_path).rglob("*.jsonl")):
+        for key, value in sweep(str(path), palace_path).items():
+            total[key] += value
+    return total
+PY
 cat > "$LIB/cli.py" <<'PY'
 import json, os, sys
 import mempalace.embedding as e
 def main():
+    if sys.argv[1] == "sweep" and os.environ.get("MP_PALACE"):
+        from mempalace.sweeper import sweep_directory
+        print(json.dumps(sweep_directory(sys.argv[2], os.environ["MP_PALACE"])))
     lens = e.OpenAICompatEmbeddingFunction()(["x" * 50, "short"])
     rec = {"argv": sys.argv[1:], "timeout": e._EF_API_TIMEOUT, "batch": e._EF_API_BATCH, "lens": lens,
-           "url": os.environ.get("MEMPALACE_EMBEDDING_API_URL", "")}
+           "url": os.environ.get("MEMPALACE_EMBEDDING_API_URL", ""), "nice": os.nice(0)}
     with open(os.environ["MP_CALLS"], "a") as fh:
         fh.write(json.dumps(rec) + "\n")
     return int(os.environ.get("MP_RC", "0"))
@@ -70,7 +142,7 @@ PY
 cat > "$TMP/bin/mp-python" <<SH
 #!/usr/bin/env bash
 [ "\${1:-}" = -I ] && shift
-exec python3 -I -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$TMP/lib" "\$@"
+exec python3 -I -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")' "\${MP_LIB:-$TMP/lib}" "\$@"
 SH
 chmod +x "$TMP/bin/mp-python"
 # A CLI whose shebang names that interpreter (the refresh reads it, never execs it here).
@@ -162,6 +234,59 @@ for bad in 0 14401 '"x"'; do
   ok "refresh bound $bad is refused" '[ "$rc" = 2 ]'
 done
 
+# --- sweep stores what the palace lacks (#3273) -----------------------------------------------
+echo '{"palace_path": "/x"}' > "$CFG/config.json"
+SRC3="$TMP/src3/p"; mkdir -p "$SRC3/S1/subagents"
+say() { # <file> <session> <tag> <from minute> <to minute>
+  local m
+  for m in $(seq "$4" "$5"); do
+    printf '{"sessionId":"%s","uuid":"%s-%s","timestamp":"2026-01-01T00:%02d:00Z"}\n' "$2" "$3" "$m" "$m"
+  done >> "$1"
+}
+say "$SRC3/S1.jsonl" S1 main 0 19                       # the main conversation
+say "$SRC3/S1/subagents/agent-a.jsonl" S1 sub 10 14     # same session id, read first
+say "$SRC3/S2.jsonl" S2 solo 0 5                        # no subagent
+cat > "$TMP/stock.py" <<'PY'
+import sys
+from mempalace.cli import main
+sys.argv = ["mempalace", *sys.argv[1:]]
+main()
+PY
+swept() { # <palace> <script> [env...] — one sweep; prints its counts
+  local palace="$1" script="$2"; shift 2
+  ef MP_PALACE="$palace" "$@" "$TMP/bin/mp-python" -I "$script" sweep "$TMP/src3" 2>"$TMP/sweep.err"
+}
+embedded() { [ -f "$1.embedded" ] && wc -l < "$1.embedded" | tr -d ' ' || echo 0; }
+twice() { sort "$1.embedded" | uniq -d | wc -l | tr -d ' '; }
+A="$TMP/palaceA"
+out="$(swept "$A" "$TMP/stock.py")"
+ok "the stock sweep skips the start of a conversation that used a subagent" '[ "$out" = "{\"new\": 17, \"present\": 0, \"skipped\": 14}" ]'
+: > "$A.embedded"
+out="$(swept "$A" "$EF")"; rc=$?
+ok "the corrected sweep stores exactly the skipped messages" '[ "$rc" = 0 ] && [ "$out" = "{\"new\": 14, \"present\": 17, \"skipped\": 0}" ] && [ "$(embedded "$A")" = 14 ]'
+out="$(swept "$A" "$EF")"
+ok "a second run stores nothing and embeds nothing" '[ "$out" = "{\"new\": 0, \"present\": 31, \"skipped\": 0}" ] && [ "$(embedded "$A")" = 14 ]'
+say "$SRC3/S1.jsonl" S1 main 20 22; say "$SRC3/S1/subagents/agent-a.jsonl" S1 sub 21 22
+out="$(swept "$A" "$EF")"
+ok "the next day only the new messages are embedded" '[ "$out" = "{\"new\": 5, \"present\": 31, \"skipped\": 0}" ] && [ "$(embedded "$A")" = 19 ] && [ "$(twice "$A")" = 0 ]'
+B="$TMP/palaceB"
+swept "$B" "$EF" MP_DIE_AFTER_ROWS=10 >/dev/null; rc=$?
+ok "a sweep cut off in the middle fails" '[ "$rc" = 124 ]'
+before="$(embedded "$B")"; out="$(swept "$B" "$EF")"
+ok "the next sweep resumes: only the batch in flight is embedded again" '[ "$out" = "{\"new\": 25, \"present\": 11, \"skipped\": 0}" ] && [ "$(( $(embedded "$B") - before ))" = 25 ] && [ "$(twice "$B")" = 4 ]'
+swept "$B" "$EF" MP_LOOKUP_FAILS_ONCE="$TMP/flaky" >/dev/null
+ok "a failed lookup is asked again instead of embedding what is held" '[ -e "$TMP/flaky" ] && [ "$(embedded "$B")" = "$(( before + 25 ))" ]'
+: > "$CALLS"; swept "$B" "$EF" >/dev/null; n_sweep="$(field nice)"; run_ef search hello; n_search="$(field nice)"
+ok "only the sweep lowers its CPU priority" '[ "$n_sweep" -gt "$n_search" ]'
+cp -R "$TMP/lib" "$TMP/lib-new"
+sed -i 's/get_palace_cursor/newest_stored/g' "$TMP/lib-new/mempalace/sweeper.py"
+ef "$TMP/bin/mp-python" -I "$EF" --check-sweep; rc=$?
+ok "--check-sweep: the known sweeper fits" '[ "$rc" = 0 ]'
+ef MP_LIB="$TMP/lib-new" "$TMP/bin/mp-python" -I "$EF" --check-sweep; rc=$?
+ok "--check-sweep: a changed sweeper does not" '[ "$rc" = 1 ]'
+C="$TMP/palaceC"; out="$(swept "$C" "$EF" MP_LIB="$TMP/lib-new")"; rc=$?
+ok "a changed sweeper runs as it is, and says so" '[ "$rc" = 0 ] && qgrep "\"skipped\": 22" <<<"$out" && grep -q "unknown sweeper layout" "$TMP/sweep.err"'
+
 # --- mempalace-refresh.sh picks the tuned path ---------------------------------------------
 setup() { # <name>
   H="$TMP/$1"; NH="$H/.nunchi"; SRC="$H/.claude/projects/p"
@@ -204,7 +329,14 @@ ok "without it the 3300 s bound stays" '[ "$(bound)" = 3300 ]'
 setup stock
 echo '{"palace_path": "/x"}' > "$H/cfg/config.json"
 run; rc=$?
-ok "node without opt-in: the stock CLI runs (fake CLI exits 99)" '[ "$rc" = 99 ] && [ ! -s "$CALLS" ]'
+ok "node without opt-in: the sweep is corrected but not tuned" '[ "$rc" = 0 ] && [ "$(field argv)" = "['"'"'sweep'"'"', '"'"'$H/.claude/projects'"'"']" ] && [ "$(field timeout)" = 120 ] && [ "$(field batch)" = 64 ]'
+: > "$CALLS"
+MP_LIB="$TMP/lib-new" run; rc=$?
+ok "a sweeper the correction does not fit: the stock CLI runs, and the log says so" '[ "$rc" = 99 ] && [ ! -s "$CALLS" ] && grep -q "sweep correction unavailable" "$H/stderr"'
+env HOME="$H" NUNCHI_HOME="$NH" CCC_STATE_DIR="$H/.claude/state" MP_CALLS="$CALLS" PATH="$TMP/bin:/usr/bin:/bin" \
+  MEMPALACE_CONFIG_DIR="$H/cfg" CCC_NUNCHI_MEMPALACE_CLI="$TMP/bin/mempalace" \
+  bash "$REFRESH" codex "$H/.claude/projects" >/dev/null 2>"$H/stderr"; rc=$?
+ok "codex (mine) keeps the stock CLI" '[ "$rc" = 99 ] && [ ! -s "$CALLS" ] && ! grep -q "sweep correction" "$H/stderr"'
 
 setup badcfg
 echo '{"ccc_ef_batch": 0}' > "$H/cfg/config.json"

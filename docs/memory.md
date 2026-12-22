@@ -365,6 +365,32 @@ to 55 minutes. Invalid, zero, or larger timeout settings default to 3300
 seconds so GNU `timeout` cannot be disabled. A node with a local embedding
 server can set its own bound, up to 4 hours (`ccc_ef_refresh_timeout`, below).
 
+On Claude (and Danso) lanes the wrapper runs `sweep` through
+`hooks/nunchi/mempalace_ef.py`, which corrects it in the running process
+(#3273; the installed package is never edited). MemPalace 3.12 keeps one
+timestamp cursor per session id and skips every message older than the newest
+stored one. Subagent transcripts (`<session>/subagents/*.jsonl`) carry the
+parent's session id and sort before `<session>.jsonl`, so once they were stored
+the start of the main conversation was skipped — silently, with `state=ok`. On
+nine nodes 44% of eleven days of messages were missing; sessions without
+subagents were complete. The corrected sweep ignores the cursor, asks the palace
+which message ids it holds, and stores exactly the others. That also stops the
+daily re-embedding of every session's last message, and an interrupted sweep
+resumes where it stopped. Three things to know:
+
+- The first run after the update stores everything that is still missing from
+  the transcripts on disk (Claude Code deletes them after `cleanupPeriodDays`,
+  30 by default; what is gone cannot be recovered). It can use the whole time
+  bound, end as `error` with exit 124 and continue the next night. The sweep
+  runs at `nice` 10. Files are read in path order, so until the catch-up is done
+  a recent session can wait for a later run.
+- The log line now reads `+N new, M already present, 0 skipped (< cursor)`;
+  `M` counts every stored message and costs no embedding.
+- When the installed MemPalace no longer has the parts the correction replaces
+  (`mempalace_ef.py --check-sweep`), the stock sweep runs and the log says
+  `sweep correction unavailable`. The Termux wrapper starts MemPalace inside its
+  container, so phones keep the stock sweep for now.
+
 The owner-only status defaults to
 `$NUNCHI_HOME/mempalace-refresh.status.json`; set
 `CCC_NUNCHI_MEMPALACE_STATUS` to select another path for both the cron writer
@@ -468,7 +494,8 @@ in through its MemPalace `config.json` (the directory MemPalace resolves, e.g.
 
 When any of them is set, `mempalace-refresh.sh` runs `sweep`, `mine` and
 `repair-status` as `<interpreter from the mempalace shebang> -I mempalace_ef.py
-…`. A node without these keys runs the stock CLI exactly as before. An
+…`. A node without these keys runs the stock CLI for `mine` and `repair-status`,
+and an untuned but corrected `sweep` (see "Managed MemPalace refresh"). An
 invalid value or an unreadable config makes the wrapper exit
 2 and the refresh falls back to the stock CLI with a warning on stderr. Search
 needs no tuning: a query is one short input. Re-indexing an existing palace is

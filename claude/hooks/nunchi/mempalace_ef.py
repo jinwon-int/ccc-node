@@ -24,7 +24,14 @@ are private, so the URL must be loopback (a remote server is reached through a t
 operator opened). Before a sweep the wrapper embeds one fixed sentence on both servers and
 switches only when the vectors agree; otherwise the sweep uses `embedding_api_url` as before.
 
+`sweep` is also corrected here, on every node and without any setting (#3273). The stock
+sweep skips a message that is older than the newest stored message of its session. Subagent
+transcripts carry the parent's session id and are read first, so most of the main
+conversation was never stored. This wrapper asks the palace which message ids it holds and
+stores exactly the missing ones.
+
 usage: <mempalace interpreter> -I mempalace_ef.py --check-enabled   # exit 0 = tuning on
+       <mempalace interpreter> -I mempalace_ef.py --check-sweep     # exit 0 = sweep correction fits
        <mempalace interpreter> -I mempalace_ef.py --refresh-timeout # prints the bound, if set
        <mempalace interpreter> -I mempalace_ef.py <mempalace args...>
 """
@@ -52,6 +59,8 @@ LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 PROBE_TEXT = "ccc-node embedding probe: 같은 모델이면 두 서버의 벡터가 같다."
 PROBE_TIMEOUT = 30
 PROBE_MIN_COSINE = 0.99
+# What the correction replaces or relies on inside mempalace.sweeper.sweep.
+SWEEP_NAMES = {"get_collection", "get_palace_cursor", "upsert"}
 _STATE = {"max_chars": 0}
 
 
@@ -183,6 +192,72 @@ def use_sweep_url(url):
     return True
 
 
+class _MissingOnly:
+    """The sweep's collection, except that an upsert writes only ids the palace lacks."""
+
+    def __init__(self, collection):
+        self._collection = collection
+        self._checked = ((), frozenset())
+
+    def __getattr__(self, name):
+        return getattr(self._collection, name)
+
+    def _held(self, ids):
+        return frozenset(self._collection.get(ids=list(ids), include=[]).get("ids") or ())
+
+    def get(self, **kwargs):
+        result = self._collection.get(**kwargs)
+        if kwargs.get("ids") is not None:
+            # The sweep asks for a batch's ids right before it upserts that batch.
+            self._checked = (tuple(kwargs["ids"]), frozenset(result.get("ids") or ()))
+        return result
+
+    def upsert(self, *, ids, documents, metadatas):
+        asked, held = self._checked
+        if asked != tuple(ids):  # that lookup failed: ask again rather than embed everything
+            held = self._held(ids)
+        rows = [row for row in zip(ids, documents, metadatas) if row[0] not in held]
+        if rows:
+            new_ids, new_documents, new_metadatas = (list(column) for column in zip(*rows))
+            self._collection.upsert(ids=new_ids, documents=new_documents, metadatas=new_metadatas)
+
+
+def _code_names(code):
+    names = set(code.co_names)
+    for const in code.co_consts:
+        if isinstance(const, type(code)):
+            names |= _code_names(const)
+    return names
+
+
+def sweep_fits():
+    """True when this MemPalace's sweep still has the parts the correction replaces."""
+    try:
+        import mempalace.sweeper as sweeper
+
+        return SWEEP_NAMES <= _code_names(sweeper.sweep.__code__) and all(
+            callable(getattr(sweeper, name, None)) for name in SWEEP_NAMES - {"upsert"}
+        )
+    except (ImportError, AttributeError):
+        return False
+
+
+def store_missing():
+    """Make this process's `sweep` store every message the palace does not hold (#3273)."""
+    if not sweep_fits():
+        print(
+            "mempalace_ef: unknown sweeper layout; stock sweep, messages may be skipped (#3273)",
+            file=sys.stderr,
+        )
+        return False
+    import mempalace.sweeper as sweeper
+
+    open_collection = sweeper.get_collection
+    sweeper.get_palace_cursor = lambda *args, **kwargs: None  # no message is skipped by time
+    sweeper.get_collection = lambda *args, **kwargs: _MissingOnly(open_collection(*args, **kwargs))
+    return True
+
+
 def main(argv):
     try:
         conf = settings()
@@ -191,6 +266,8 @@ def main(argv):
         return 2
     if argv[:1] == ["--check-enabled"]:
         return 0 if conf else 1
+    if argv[:1] == ["--check-sweep"]:
+        return 0 if sweep_fits() else 1
     if argv[:1] == ["--refresh-timeout"]:
         if "refresh_timeout" in conf:
             print(conf["refresh_timeout"])
@@ -199,6 +276,9 @@ def main(argv):
         apply(conf)
     if "sweep_url" in conf and argv and argv[0] in BULK_COMMANDS:
         use_sweep_url(conf["sweep_url"])
+    if argv[:1] == ["sweep"] and store_missing():
+        # The first corrected run stores a month of skipped messages; stay out of the way.
+        os.nice(10)
     from mempalace.cli import main as mempalace_main
 
     sys.argv = ["mempalace", *argv]
