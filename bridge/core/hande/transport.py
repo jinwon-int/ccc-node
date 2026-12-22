@@ -199,7 +199,9 @@ def screen_delegation_body(prompt: str) -> str:
 # Siri's language model may have changed the words, and the app's risky-word filter does not
 # catch a bare option number ("1번"), so such a turn must never count as an approval or as an
 # answer to an [답변 필요] block (#2912).
-SIRI_ORIGIN_MARKERS = ("[Siri·질문]", "[Siri·기록]")
+SIRI_QUESTION_MARKER = "[Siri·질문]"
+SIRI_SPOKEN_MARKER = "[음성]"
+SIRI_ORIGIN_MARKERS = (SIRI_QUESTION_MARKER, "[Siri·기록]")
 SIRI_ORIGIN_RULES = (
     "[Siri 경유] 오너가 Siri·단축어(한데 앱 「공명에게 묻기」·「공명에게 기록 맡기기」)로 보낸 글이다. "
     "음성 인식과 Siri 언어 모델을 거쳐 말이 바뀌었을 수 있다.\n"
@@ -209,7 +211,9 @@ SIRI_ORIGIN_RULES = (
     "- 머지·배포·재시작·삭제·전송·결제 같은 변경과 신선한 승인이 필요한 작업은 이 턴에서 하지 않는다.\n"
     "- [Siri·질문]: 읽고 답만 한다. 답의 첫 줄은 `[음성] <결론 1~2문장>`으로 쓴다 — Siri가 이 줄만 소리 내어 읽는다. "
     "120자 이내, 마크다운·표·목록·번호 선택지·승인 문구 없이 쓴다. 결정할 것이 있으면 "
-    "「한데에서 확인할 것이 N개 있습니다」처럼 알리기만 하고 선택지는 읽지 않는다. 자세한 내용은 그 아래 줄부터 쓴다.\n"
+    "「한데에서 확인할 것이 N개 있습니다」처럼 알리기만 하고 선택지는 읽지 않는다. 자세한 내용은 그 아래 줄부터 쓴다. "
+    "글은 마지막 답 하나만 보낸다(앱이 질문 뒤 첫 글을 답으로 읽는다) — 중간 안내는 방에 올라가지 않고 send_to_user도 쓰지 않는다. "
+    "뜻이 통하지 않는 낱말은 소리가 비슷한 플릿 용어로 먼저 읽고(예: 「콜렉」 → 「플릿」), 그렇게 이해했다고 답에 적는다.\n"
     "- [Siri·기록]: 내용을 기록으로 덧붙이기만 한다. 기존 기록을 고치거나 지우지 않고, 어디에 남겼는지 한 줄로 답한다."
 )
 
@@ -220,6 +224,11 @@ def siri_origin_body(prompt: str) -> str:
     if not stripped.startswith(SIRI_ORIGIN_MARKERS):
         return prompt
     return f"{SIRI_ORIGIN_RULES}\n\n{stripped}"
+
+
+def is_siri_question(body: str) -> bool:
+    """Whether a job body (see :func:`hande_turn_body`) is a ``[Siri·질문]`` turn."""
+    return body.startswith(f"{SIRI_ORIGIN_RULES}\n\n{SIRI_QUESTION_MARKER}")
 
 
 def hande_turn_body(prompt: str) -> str:
@@ -305,6 +314,10 @@ class _ActiveTurn:
         # One steward tool call at a time per turn (the bot's rule): tool_id -> outcome.
         self.tool: tuple[str, asyncio.Future[Mapping[str, Any]]] | None = None
         self.cancelled = False
+        # family-messenger#1142: the app reads the first agent message after a
+        # ``[Siri·질문]`` aloud, so nothing is posted before the answer. Cleared once
+        # a message with the ``[음성]`` line went out.
+        self.awaits_spoken = is_siri_question(str(job.get("body") or ""))
         # A self-job (#2561): no bot turn behind it, output rides ``notice``.
         self.self_job = False
         # Heartbeat-as-interim throttle (status_interims): when the last
@@ -388,7 +401,7 @@ class _HandeSink:
             turn.status_text = text
             await self._send_status_frame(text)
             return
-        if not self._transport.status_interims:
+        if not self._transport.status_interims or turn.awaits_spoken:
             return
         now = time.monotonic()
         due = (
@@ -410,8 +423,31 @@ class _HandeSink:
         ):
             turn.interims_sent += 1
 
+    def _held_for_spoken(self, text: str) -> bool:
+        """Whether ``text`` would reach a ``[Siri·질문]`` before its answer (family-messenger#1142).
+
+        The app takes the first agent message for the answer, so progress text
+        ("let me check …") is not posted; the ``⏳`` status line still shows that
+        the turn is running. The answer itself can arrive here too — written
+        before one more tool call — and must not be lost.
+        """
+
+        turn = self._turn
+        if not turn.awaits_spoken:
+            return False
+        if any(
+            line.strip().removeprefix("**").startswith(SIRI_SPOKEN_MARKER)
+            for line in text.splitlines()
+        ):
+            turn.awaits_spoken = False
+            return False
+        logger.info("hande: text before a Siri answer held back")
+        return True
+
     async def interim(self, text: str) -> None:
         if not self._live():
+            return
+        if self._held_for_spoken(text):
             return
         if not self._transport.interim_frames:
             self._transport._dropped("interim")
@@ -447,6 +483,8 @@ class _HandeSink:
         if not transport.interim_frames:
             transport._dropped("send_to_user", "interim-frames-off")
             return {"ok": False, "error": "interim_frames_off"}
+        if self._held_for_spoken(text):
+            return {"ok": False, "error": "siri_answer_first"}
         size = len(text.encode("utf-8"))
         limit = min(SEND_TO_USER_FRAME_BYTES, transport.bot_reply_max_bytes)
         if size > limit:

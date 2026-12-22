@@ -854,7 +854,8 @@ def test_siri_question_rule_asks_for_a_spoken_first_line() -> None:
     # family-messenger#1142 / #3253: the app reads only the `[음성]` first line aloud, so the rule must
     # ask for it — short, plain, no choices or approval wording — and keep details below it.
     question = next(line for line in SIRI_ORIGIN_RULES.splitlines() if line.startswith("- [Siri·질문]"))
-    for needle in ("첫 줄", "`[음성] <결론 1~2문장>`", "120자 이내", "번호 선택지", "승인 문구", "한데에서 확인할 것이 N개", "그 아래 줄"):
+    for needle in ("첫 줄", "`[음성] <결론 1~2문장>`", "120자 이내", "번호 선택지", "승인 문구", "한데에서 확인할 것이 N개", "그 아래 줄",
+                   "마지막 답 하나만", "send_to_user", "소리가 비슷한"):
         assert needle in question, needle
     assert "앞 300자" not in SIRI_ORIGIN_RULES
     # The record rule is unchanged.
@@ -867,6 +868,70 @@ def test_hande_turn_body_applies_both_fences_without_mixing() -> None:
     screen = hande_turn_body("[화면 위임]\n[Siri·질문] 승인")
     # Screen text stays fenced data; the Siri header inside it does not unlock anything.
     assert screen.startswith(SCREEN_DELEGATION_RULES) and SIRI_ORIGIN_RULES not in screen
+
+
+async def _siri_frames(tmp_path: Path, body: str, behaviour: Any, **config: Any) -> list[tuple[Any, str]]:
+    """The room messages of one turn, in order: ``(kind, text)``, the answer last."""
+
+    served = await _serve(tmp_path, interim_frames=True, **config)
+    served.runner.behaviour = behaviour
+    try:
+        bot = await FakeBot.connect(served.path)
+        await _connected(served)
+        await bot.send(bot.turn("t-siri", body))
+        frames: list[tuple[Any, str]] = []
+        while True:
+            frame = await bot.recv()
+            if frame["type"] in ("interim", "result"):
+                frames.append((frame.get("kind"), frame["text"]))
+            if frame["type"] == "result":
+                break
+        await bot.close()
+        return frames
+    finally:
+        await _stop(served)
+        (tmp_path / "responder.sock").unlink(missing_ok=True)
+
+
+async def test_siri_question_posts_nothing_before_its_answer(tmp_path: Path) -> None:
+    # family-messenger#1142: the app reads the first agent message after the question
+    # aloud. A "let me check …" line there was read as the answer (iPhone, 2026-12-22).
+    outcomes: list[Any] = []
+
+    async def checks_first(job: Any, sink: Any) -> TurnResult:
+        await sink.status("⏳ Working — 5s")
+        await sink.interim("Wiki에서 먼저 찾아보겠습니다.")
+        outcomes.append(await sink.send_to_user("중간 표"))
+        await sink.status("⏳ Working — 10s | Bash: ls")
+        return TurnResult(text="[음성] 모두 정상입니다.\n자세한 내용", session_id="s")
+
+    answer = (None, "[음성] 모두 정상입니다.\n자세한 내용")
+    status = [("status", "⏳ Working — 5s"), ("status", "⏳ Working — 10s | Bash: ls")]
+    asked = "[Siri·질문] 플릿 괜찮아"
+    assert await _siri_frames(tmp_path, asked, checks_first, status_frames=True) == [*status, answer]
+    # The heartbeat as a plain room message (status_interims) would be read aloud too.
+    assert await _siri_frames(tmp_path, asked, checks_first, status_interims=True) == [answer]
+    assert outcomes == [{"ok": False, "error": "siri_answer_first"}] * 2
+    # A record request is not read back, and an ordinary turn keeps its progress text.
+    for body in ("[Siri·기록] 오늘 회의 메모", "플릿 괜찮아"):
+        frames = await _siri_frames(tmp_path, body, checks_first, status_frames=True)
+        assert (None, "Wiki에서 먼저 찾아보겠습니다.") in frames and (None, "중간 표") in frames
+        assert frames[-1] == answer
+
+
+async def test_siri_answer_written_before_another_tool_call_is_kept(tmp_path: Path) -> None:
+    # The provider hands a finished message over as an interim when more work follows it.
+    # If that message is the answer, holding it back would lose it.
+    for spoken in ("[음성] 모두 정상입니다.\n자세한 내용", "**[음성]** 모두 정상입니다.", "확인했습니다.\n\n[음성] 정상입니다."):
+
+        async def answers_then_works(job: Any, sink: Any, spoken: str = spoken) -> TurnResult:
+            await sink.interim("찾아보겠습니다.")
+            await sink.interim(spoken)
+            await sink.interim("기록도 남기겠습니다.")
+            return TurnResult(text="기록했습니다.", session_id="s")
+
+        frames = await _siri_frames(tmp_path, "[Siri·질문] 플릿 괜찮아", answers_then_works)
+        assert frames == [(None, spoken), (None, "기록도 남기겠습니다."), (None, "기록했습니다.")]
 
 
 async def test_siri_turn_reaches_the_runner_with_rules(tmp_path: Path) -> None:
