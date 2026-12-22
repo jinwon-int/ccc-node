@@ -64,6 +64,11 @@ from telegram_bot.core.async_completion_delivery import (
     AsyncCompletionReclaimer,
 )
 from telegram_bot.memory.distill_worker import CodexDistillExtractionWorker
+from telegram_bot.core.claude_saved_totals import (
+    NO_SAVED_TOTALS,
+    delta_from_saved_totals,
+    load_saved_claude_totals,
+)
 from telegram_bot.core.conversation_paths import claude_project_dir_name
 from telegram_bot.core.session_scope import stream_key
 
@@ -321,6 +326,9 @@ class ProjectChatHandler(
         # (#1128). Kept here beside the lock it mirrors so both share a key.
         self._conversation_pending: Dict[Tuple[int, int], int] = {}
         self._claude_usage: Dict[Tuple[int, int, str], UsageSnapshot] = {}
+        # What the CLI process now serving a session started counting from; used
+        # up by that process's first result (see claude_saved_totals).
+        self._claude_usage_baselines: Dict[Tuple[int, int, str], UsageSnapshot] = {}
         # Rate-limit windows are a property of the single underlying Claude
         # subscription/OAuth credential this node authenticates with, not of
         # any one conversation, so — unlike `_claude_usage` above — this is
@@ -1021,10 +1029,8 @@ class ProjectChatHandler(
             # The SDK's ResultMessage totals are session-cumulative running
             # totals, zeroed on ConversationResetMessage — appending them raw
             # re-counted every earlier turn in the window (#1205 D-3). Write
-            # the per-turn delta against the previous cached snapshot for this
-            # session key instead; a reset surfaces as a new key (no previous)
-            # or a backwards total, both handled inside delta_from_snapshots.
-            delta = delta_from_snapshots(self._claude_usage.get(key), snapshot)
+            # the per-turn delta instead.
+            delta = self._claude_turn_delta(key, snapshot)
             if cost_ledger is not None:
                 cost_ledger.record_snapshot(
                     delta,
@@ -1043,6 +1049,50 @@ class ProjectChatHandler(
                     logger.debug("Turn span record failed", exc_info=True)
         self._claude_usage[key] = snapshot
         self._claude_usage = dict(tuple(self._claude_usage.items())[-128:])
+
+    async def _load_saved_claude_totals(
+        self, provider: str, resumed_session_id: Optional[str]
+    ) -> Optional[UsageSnapshot]:
+        """What the CLI about to start counts from; None for other providers."""
+
+        if provider != "claude":
+            return None
+        if not resumed_session_id:
+            return NO_SAVED_TOTALS
+        return await asyncio.to_thread(
+            load_saved_claude_totals, self.conversations_dir, resumed_session_id
+        )
+
+    def _begin_claude_usage(
+        self, user_id: int, chat_id: int, session_id: str, saved: Optional[UsageSnapshot]
+    ) -> None:
+        """Note what a just-started CLI process counts from for this session."""
+
+        if saved is None:
+            return
+        baselines = getattr(self, "_claude_usage_baselines", {})
+        baselines[(user_id, chat_id, session_id)] = saved
+        self._claude_usage_baselines = dict(tuple(baselines.items())[-128:])
+
+    def _claude_turn_delta(
+        self, key: Tuple[int, int, str], snapshot: UsageSnapshot
+    ) -> UsageSnapshot:
+        """This turn's share of the CLI's running totals.
+
+        The first result of a CLI process is measured from what that process
+        started with; every later one from the previous result. A reset
+        surfaces as a new key (no previous) or a backwards total, both handled
+        inside delta_from_snapshots.
+        """
+
+        baselines = getattr(self, "_claude_usage_baselines", {})
+        if key not in baselines:
+            return delta_from_snapshots(self._claude_usage.get(key), snapshot)
+        if not snapshot.total_cost_usd:
+            # A crash/startup-error result carries zeroed totals: keep the
+            # baseline for the first result that reports real ones.
+            return snapshot
+        return delta_from_saved_totals(baselines.pop(key), snapshot)
 
     def _record_claude_rate_limit(self, msg: RateLimitEvent) -> None:
         parsed = parse_claude_rate_limit_event(msg, observed_at=self._clock.time())
