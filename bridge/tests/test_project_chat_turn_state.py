@@ -16,6 +16,7 @@ from telegram_bot.core.agent_runtime import (
     MessageCompletedEvent,
     ReasoningDeltaEvent,
     ResultEvent,
+    StreamActivityEvent,
     TextDeltaEvent,
     ToolCompletedEvent,
     ToolStartedEvent,
@@ -109,6 +110,45 @@ def test_delegated_lifecycle_does_not_clear_pending_approval_route() -> None:
 
     assert state.approval_pending is True
     assert state.approval_pending_since == 10.0
+
+
+def test_stream_activity_rearms_the_silence_clock_and_nothing_else() -> None:
+    state = TurnEventState()
+    state.observe(TextDeltaEvent("Writing the file"), observed_at=10.0)
+
+    transition = state.observe(StreamActivityEvent(), observed_at=200.0)
+
+    assert isinstance(transition, IgnoredTransition)
+    assert state.terminal_stall_started_at == 200.0
+    assert state.admitted is False
+    assert state.needs_attempt_recording is True
+    assert state.busy_depth == 0
+
+
+def test_stream_activity_keeps_a_pending_approval_and_its_deadline() -> None:
+    # Claude Code asks for one tool while the model still writes the next call.
+    state = TurnEventState()
+    state.observe(
+        ApprovalRequestEvent("approval-1", "Bash", {"command": "true"}, "run a command"),
+        observed_at=10.0,
+    )
+
+    state.observe(StreamActivityEvent(), observed_at=12.0)
+
+    assert state.approval_pending is True
+    assert state.approval_pending_since == 10.0
+    assert state.approval_pending_label is not None
+
+
+def test_stream_activity_leaves_the_silence_clock_off_during_delegated_work() -> None:
+    state = TurnEventState()
+    state.observe(DelegatedTaskLifecycleEvent(1, 5.0, "started"), observed_at=100.0)
+
+    state.observe(StreamActivityEvent(), observed_at=110.0)
+
+    assert state.terminal_stall_started_at is None
+    assert state.delegated_tasks_oldest_started_at == 95.0
+    assert state.delegated_tasks_last_activity_at == 100.0
 
 
 def test_text_and_message_transitions_preserve_event_identity() -> None:

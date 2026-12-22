@@ -39,6 +39,7 @@ from telegram_bot.core.agent_runtime import (
     SessionHistoryMessage,
     SessionRequest,
     SessionSummary,
+    StreamActivityEvent,
     TextDeltaEvent,
     ToolCompletedEvent,
     ToolStartedEvent,
@@ -3695,6 +3696,24 @@ async def test_silent_admission_failure_is_retried_and_can_succeed(
 
     assert result.success is True and result.content == "ok"
     assert len(runtime.requests) == 2  # the retry ran on a fresh session
+
+
+@pytest.mark.anyio
+async def test_a_stream_that_dies_while_thinking_is_still_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3300: stream activity is not admission, so nothing blocks the retry."""
+
+    thinking = _silent()
+    thinking.pre_events = [StreamActivityEvent(), StreamActivityEvent()]
+    runtime = FakeRuntime([thinking, FakeSession("thread-1")])
+    handler, _ = _retry_handler(tmp_path, runtime, monkeypatch)
+
+    result = await asyncio.wait_for(handler.process_message("hi", 7, 70), timeout=5)
+
+    assert result.success is True and result.content == "ok"
+    assert thinking.interrupt_calls == 1
+    assert len(runtime.requests) == 2
 
 
 @pytest.mark.anyio

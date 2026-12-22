@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 import logging
 import re
+import time
 from typing import TYPE_CHECKING, cast
 
 from claude_agent_sdk import (
@@ -27,6 +28,7 @@ from .agent_runtime import (
     MessageCompletedEvent,
     ReasoningDeltaEvent,
     ResultEvent,
+    StreamActivityEvent,
     TextDeltaEvent,
     ToolCompletedEvent,
     ToolStartedEvent,
@@ -77,6 +79,32 @@ def is_progress_thinking_model(model: object, prefixes: tuple[str, ...]) -> bool
     name = str(model or "").strip().lower()
     return bool(name) and any(name.startswith(prefix) for prefix in prefixes)
 
+
+# #3300: stream frames that exist only because the model is generating. A
+# keep-alive ``ping`` arrives without generation, so it is left out, and so is
+# any frame type this adapter does not know: counting one of those would keep a
+# dead response alive.
+_GENERATION_FRAME_TYPES = frozenset(
+    {
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+    }
+)
+# Thinking and tool input arrive as many frames a second. The silence bounds are
+# a minute or longer, so one signal a second is precise enough and keeps the
+# rest out of the turn queue.
+STREAM_ACTIVITY_MIN_INTERVAL_SECONDS = 1.0
+
+
+def _is_generation_frame(event: object) -> bool:
+    """Whether a raw stream frame proves that the model is generating (#3300)."""
+    return isinstance(event, Mapping) and event.get("type") in _GENERATION_FRAME_TYPES
+
+
 _SNAKE_CASE_CODE = re.compile(r"^[a-z][a-z0-9_]*$")
 _RETRYABLE_HTTP_STATUSES = frozenset({408, 429, 500, 502, 503, 504, 529})
 
@@ -98,6 +126,18 @@ class ClaudeSessionTurnEventsMixin:
             active.streamed_current_message = True
             active.emitted_text = True
             active.queue.put_nowait(TextDeltaEvent(delta))
+            return
+        # #3300: thinking, tool input and block boundaries show nothing to the
+        # user, but they prove the model is generating. Dropping them made a
+        # long thought look like a dead stream, and the silence bounds
+        # interrupted a healthy turn.
+        if not _is_generation_frame(message.event):
+            return
+        now = time.monotonic()
+        last = active.stream_activity_at
+        if last is None or now - last >= STREAM_ACTIVITY_MIN_INTERVAL_SECONDS:
+            active.stream_activity_at = now
+            active.queue.put_nowait(StreamActivityEvent())
 
     def _route_assistant_message(self, active: _ActiveTurn, message: AssistantMessage) -> None:
         for block in message.content:

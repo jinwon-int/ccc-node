@@ -15,11 +15,15 @@ from __future__ import annotations
 
 import asyncio
 
+from telegram_bot.core.agent_runtime import StreamActivityEvent
 from telegram_bot.core.project_chat_process import (
     ProjectChatProcessMixin,
     _TurnCallbacks,
 )
-from telegram_bot.core.project_chat_turn_consumer import TurnStreamOutcome
+from telegram_bot.core.project_chat_turn_consumer import (
+    TurnEventDirective,
+    TurnStreamOutcome,
+)
 from telegram_bot.core.project_chat_turn_state import TurnEventState
 from telegram_bot.core.project_chat_types import _PendingRequest
 from telegram_bot.core.request_lifecycle import RequestPhase
@@ -140,5 +144,37 @@ def test_no_pending_approval_only_interrupts_the_session() -> None:
         assert len(host.interrupted) == 1
         # The lifecycle is untouched: terminal ownership belongs to the caller.
         assert request.lifecycle.phase is not RequestPhase.TIMEOUT
+
+    asyncio.run(run())
+
+
+def test_stream_activity_refreshes_the_clocks_without_admitting_the_turn() -> None:
+    """#3300: a turn that only thinks so far keeps its admission bound and retry."""
+
+    async def run() -> None:
+        request = _request()
+        state = TurnEventState()
+        apply = ProjectChatProcessMixin._make_event_applier(
+            # No metering, registry or lifecycle projection: touching the host
+            # would raise AttributeError.
+            object(),  # type: ignore[arg-type]
+            turn_token=None,
+            session=None,
+            progress_request=request,
+            output=None,  # type: ignore[arg-type]
+            turn_state=state,
+            streaming_handler=None,
+            deliver_pending_interim=None,  # type: ignore[arg-type]
+            usage_mode="interactive",
+        )
+        phase = request.lifecycle.phase
+
+        assert await apply(StreamActivityEvent(), 42.0) is TurnEventDirective.CONTINUE
+
+        assert request.last_event_at == 42.0
+        assert state.terminal_stall_started_at == 42.0
+        assert state.admitted is False
+        assert state.needs_attempt_recording is True
+        assert request.lifecycle.phase is phase
 
     asyncio.run(run())
