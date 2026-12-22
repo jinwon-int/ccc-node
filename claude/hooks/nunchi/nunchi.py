@@ -436,7 +436,10 @@ def _tokens(text):
 
 # Issue / PR numbers as written in fleet prose: "#1941", "PR #1941", "PR#1941",
 # "이슈 #1504". Only the number is kept; the prefix is decoration.
-_IDENT = re.compile(r"#\s?(\d{1,7})\b")
+# re.ASCII (#3285): Korean glues a particle to the number ("#1504에서"), and a
+# Unicode `\b` counts Hangul as a word character, so the number read as absent.
+# Not `(?!\d)`: that would also read hex colours ("#8A8178") as numbers.
+_IDENT = re.compile(r"#\s?(\d{1,7})\b", re.ASCII)
 
 
 def _identifiers(text):
