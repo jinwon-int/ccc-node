@@ -343,5 +343,81 @@ echo '{"ccc_ef_batch": 0}' > "$H/cfg/config.json"
 run; rc=$?
 ok "bad tuning: warns and falls back to the stock CLI" '[ "$rc" = 99 ] && grep -q "tuning settings unreadable" "$H/stderr"'
 
+# --- a phone: the managed wrapper, corrected inside its container (#3282) --------------------
+# The real wrapper runs against a fake proot-distro. It logs how the container was started and
+# what ran in it, then plays the guest: `python` is the fake interpreter, `mempalace` exits 99.
+SCRIPTS="$HERE/../../../scripts"
+cat > "$TMP/bin/proot-distro" <<'SH'
+#!/usr/bin/env bash
+start=()
+while [[ "$1" != /opt/ccc-mempalace/venv/bin/* ]]; do start+=("$1"); shift; done
+printf '%s\n' "$(printf '%q ' "${start[@]}")" >> "$GUEST_LOG.start"
+printf '%s\n' "$(printf '%q ' "$@")" >> "$GUEST_LOG"
+[ "${1##*/}" = python ] || exit 99
+[ -z "${GUEST_DOWN:-}" ] || exit 1
+shift
+exec "${0%/*}/mp-python" "$@"
+SH
+cat > "$TMP/bin/timeout-cut" <<'SH'
+#!/usr/bin/env bash
+shift 3
+case " $* " in *" --check-sweep "*) exit 124 ;; esac
+exec "$@"
+SH
+chmod +x "$TMP/bin/proot-distro" "$TMP/bin/timeout-cut"
+phone_setup() { # <name> — like setup, with the managed wrapper and an awkward transcript path
+  setup "$1"
+  SRC="$H/.claude/pro jects;\$(no-exec)'\""; mkdir -p "$SRC"; printf '{"a":1}\n' > "$SRC/s1.jsonl"
+  echo '{"palace_path": "/x"}' > "$H/cfg/config.json"
+  cp "$SCRIPTS/termux-mempalace-wrapper.sh" "$H/mempalace"; chmod +x "$H/mempalace"
+}
+on_phone() { # [env...] <command...>
+  env HOME="$H" NUNCHI_HOME="$NH" CCC_STATE_DIR="$H/.claude/state" MP_CALLS="$CALLS" PATH="$TMP/bin:/usr/bin:/bin" \
+    MEMPALACE_CONFIG_DIR="$H/cfg" CCC_NUNCHI_MEMPALACE_CLI="$H/mempalace" GUEST_LOG="$H/guest" \
+    CCC_TERMUX_MEMPALACE_PROOT_CLI="$TMP/bin/proot-distro" CCC_MEMORY_PROBE_PATH="$SCRIPTS/ccc_memory_probe.py" "$@"
+}
+phone() { # <provider> [env...] — one refresh; $guest is what ran in the container, in order
+  local provider="$1"; shift
+  : > "$CALLS"; : > "$H/guest"; : > "$H/guest.start"
+  on_phone "$@" bash "$REFRESH" "$provider" "$SRC" >/dev/null 2>"$H/stderr"; rc=$?
+  guest="$(cat "$H/guest")"
+}
+guest_line() { printf '%q ' "/opt/ccc-mempalace/venv/bin/$1" "${@:2}"; }
+no_correction() { grep -q "sweep correction unavailable" "$H/stderr"; }
+
+phone_setup phone
+check="$(guest_line python -I "$EF" --check-sweep)"
+stock="$(guest_line mempalace sweep "$SRC")"
+phone claude
+ok "phone: check and sweep use the container's python, repair-status the stock CLI" \
+  '[ "$rc" = 0 ] && [ "$guest" = "$check"$'"'\n'"'"$(guest_line python -I "$EF" sweep "$SRC")"$'"'\n'"'"$(guest_line mempalace repair-status)" ] && ! no_correction'
+ok "phone: the sweep gets the transcript path unchanged" \
+  '[ "$(python3 -c "import json,sys;print(json.loads(sys.argv[1])[\"argv\"] == [\"sweep\", sys.argv[2]])" "$(last)" "$SRC")" = True ]'
+on_phone "$H/mempalace" status >/dev/null 2>&1
+ok "phone: every start equals the wrapper's own (container, bind, environment)" \
+  '[ "$(wc -l < "$H/guest.start")" = 4 ] && [ "$(sort -u "$H/guest.start" | wc -l)" = 1 ] && grep -qF "login --isolated --bind $H:$H ccc-mempalace -- env -i " "$H/guest.start" && grep -qF " MEMPALACE_BACKEND=sqlite_exact " "$H/guest.start"'
+phone codex
+ok "phone: codex (mine) never asks and keeps the stock CLI" \
+  '[ "$rc" = 99 ] && [ "$guest" = "$(guest_line mempalace mine "$SRC" --mode convos --wing codex)" ] && ! no_correction'
+phone claude GUEST_DOWN=1
+ok "phone: a failing container check falls back to the stock sweep, and the log says so" \
+  '[ "$rc" = 99 ] && [ "$guest" = "$check"$'"'\n'"'"$stock" ] && no_correction'
+phone claude MP_LIB="$TMP/lib-new"
+ok "phone: so does a MemPalace whose sweeper has changed" \
+  '[ "$rc" = 99 ] && [ "$guest" = "$check"$'"'\n'"'"$stock" ] && no_correction'
+phone claude CCC_NUNCHI_TIMEOUT_CLI="$TMP/bin/timeout-cut"
+ok "phone: the container check is bounded; a cut-off check falls back too" \
+  '[ "$rc" = 99 ] && [ "$guest" = "$stock" ] && no_correction'
+phone claude CCC_NUNCHI_MEMPALACE_SKIP_UNCHANGED=1; first="$rc"
+phone claude CCC_NUNCHI_MEMPALACE_SKIP_UNCHANGED=1
+ok "phone: a run skipped as unchanged does not start the container" \
+  '[ "$first" = 0 ] && [ "$rc" = 0 ] && [ -z "$guest" ] && ! no_correction && grep -q sweep-skipped-unchanged "$NH/mempalace-refresh.status.json"'
+sed -i '/termux-mempalace-wrapper:v1/d' "$H/mempalace"; phone claude
+ok "phone: a wrapper without the managed marker runs as it is, and the log says so" \
+  '[ "$rc" = 99 ] && [ "$guest" = "$stock" ] && no_correction'
+sed 's|/bin/mempalace "\$@"|/bin/mempalace --quiet "$@"|' "$SCRIPTS/termux-mempalace-wrapper.sh" > "$H/mempalace"; phone claude
+ok "phone: a managed wrapper with another last line runs as it is" \
+  '[ "$rc" = 99 ] && [ "$guest" = "$(guest_line mempalace --quiet sweep "$SRC")" ] && no_correction'
+
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

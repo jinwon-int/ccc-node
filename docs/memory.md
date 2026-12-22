@@ -376,7 +376,7 @@ nine nodes 44% of eleven days of messages were missing; sessions without
 subagents were complete. The corrected sweep ignores the cursor, asks the palace
 which message ids it holds, and stores exactly the others. That also stops the
 daily re-embedding of every session's last message, and an interrupted sweep
-resumes where it stopped. Three things to know:
+resumes where it stopped. Four things to know:
 
 - The first run after the update stores everything that is still missing from
   the transcripts on disk (Claude Code deletes them after `cleanupPeriodDays`,
@@ -386,10 +386,19 @@ resumes where it stopped. Three things to know:
   a recent session can wait for a later run.
 - The log line now reads `+N new, M already present, 0 skipped (< cursor)`;
   `M` counts every stored message and costs no embedding.
-- When the installed MemPalace no longer has the parts the correction replaces
-  (`mempalace_ef.py --check-sweep`), the stock sweep runs and the log says
-  `sweep correction unavailable`. The Termux wrapper starts MemPalace inside its
-  container, so phones keep the stock sweep for now.
+- When the correction cannot run, the stock sweep runs and the log says
+  `sweep correction unavailable`: the installed MemPalace no longer has the
+  parts it replaces (`mempalace_ef.py --check-sweep`), or its launcher is
+  neither a Python script nor the managed Termux wrapper.
+- On Termux the wrapper starts MemPalace inside its container. The refresh runs
+  the wrapper's own text with only the last word, the guest program, replaced by
+  the container's Python and `mempalace_ef.py` (#3282), so the container, the
+  home bind and the environment are always the wrapper's. `mine`,
+  `repair-status` and `mempalace` typed by hand still go through the wrapper. A
+  phone embeds with one CPU thread, so its catch-up can take several nights of
+  55 minutes; while it writes, an exact search can fail with `Palace changed
+  repeatedly`. Afterwards an idle sweep is shorter than the stock one, which
+  scans the palace once per transcript file.
 
 The owner-only status defaults to
 `$NUNCHI_HOME/mempalace-refresh.status.json`; set

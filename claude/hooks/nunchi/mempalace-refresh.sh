@@ -253,33 +253,34 @@ fi
 # server context. A node that opts in with ccc_ef_* keys in its MemPalace config
 # runs sweep/mine/repair through mempalace_ef.py, which tunes only this process.
 mp_cmd=("$mp")
-sweep_cmd=("$mp")
+ef_cmd=()  # mempalace_ef.py under MemPalace's own interpreter, once that is known
 ef_py="$script_dir/mempalace_ef.py"
 if [ -f "$ef_py" ]; then
   mp_python="$(head -n 1 "$mp" 2>/dev/null | sed -n 's/^#![[:space:]]*\([^[:space:]]*\)[[:space:]]*$/\1/p')"
-  if [ -n "$mp_python" ] && [ -f "$mp_python" ] && [ -x "$mp_python" ]; then
+  if grep -qxF '# ccc-node:termux-mempalace-wrapper:v1' "$mp" 2>/dev/null; then
+    # A phone: the managed wrapper starts MemPalace inside its container. Run the
+    # wrapper's own text with only its last word, the guest program, replaced
+    # (#3282), so container, bind and environment cannot drift from the wrapper.
+    # The hooks live under $HOME, which the wrapper binds at the same path.
+    guest="$(cat "$mp")"
+    guest_end='/opt/ccc-mempalace/venv/bin/mempalace "$@"'
+    case "$guest" in
+      *" $guest_end")
+        ef_cmd=(bash -c "${guest%"$guest_end"}/opt/ccc-mempalace/venv/bin/python -I \"\$@\"" mempalace "$ef_py") ;;
+    esac
+  elif [ -n "$mp_python" ] && [ -f "$mp_python" ] && [ -x "$mp_python" ]; then
+    ef_cmd=("$mp_python" -I "$ef_py")
     ef_rc=0
-    "$mp_python" -I "$ef_py" --check-enabled </dev/null || ef_rc=$?
+    "${ef_cmd[@]}" --check-enabled </dev/null || ef_rc=$?
     if [ "$ef_rc" = 0 ]; then
-      mp_cmd=("$mp_python" -I "$ef_py")
+      mp_cmd=("${ef_cmd[@]}")
       # The managed cron line always passes 3300, so the per-node bound lives in
       # the MemPalace config with the other knobs (validated there: 1..14400).
-      ef_timeout="$("$mp_python" -I "$ef_py" --refresh-timeout </dev/null 2>/dev/null || true)"
+      ef_timeout="$("${ef_cmd[@]}" --refresh-timeout </dev/null 2>/dev/null || true)"
       case "$ef_timeout" in ''|*[!0-9]*) ;; *) timeout_sec="$ef_timeout" ;; esac
     elif [ "$ef_rc" != 1 ]; then
       echo "mempalace_ef: tuning settings unreadable (rc=$ef_rc); using the stock CLI" >&2
     fi
-    # `sweep` runs through the same wrapper on every node, tuned or not: the stock
-    # sweep skips the main conversation of a session that used subagents (#3273).
-    case "$provider" in
-      claude|danso)
-        if "$mp_python" -I "$ef_py" --check-sweep </dev/null 2>/dev/null; then
-          sweep_cmd=("$mp_python" -I "$ef_py")
-        else
-          sweep_cmd=("${mp_cmd[@]}")
-          echo "mempalace_ef: sweep correction unavailable; messages may be skipped (#3273)" >&2
-        fi ;;
-    esac
   fi
 fi
 timeout_cli="${CCC_NUNCHI_TIMEOUT_CLI:-$(command -v timeout || true)}"
@@ -371,6 +372,20 @@ DECIDE
     exit 0
   fi
 fi
+
+# `sweep` runs through mempalace_ef.py on every node, tuned or not: the stock sweep
+# skips the main conversation of a session that used subagents (#3273). Asked only
+# when a sweep really follows, because on a phone the question starts the container.
+sweep_cmd=("${mp_cmd[@]}")
+case "$provider" in
+  claude|danso)
+    if [ "${#ef_cmd[@]}" -gt 0 ] \
+        && "$timeout_cli" -k 5s 120 "${ef_cmd[@]}" --check-sweep </dev/null >/dev/null 2>&1; then
+      sweep_cmd=("${ef_cmd[@]}")
+    else
+      echo "mempalace_ef: sweep correction unavailable; messages may be skipped (#3273)" >&2
+    fi ;;
+esac
 
 write_status running -1 "$started" 0
 cd "$HOME"
