@@ -821,6 +821,12 @@ Delivery rides the durable outbox; the marker is written after the outbox
 accepted the notice (at-least-once). Only Claude-owned sessions are eligible.
 The opt-in dead-session *wakeup* (`CCC_DEAD_SESSION_WAKEUP`) is not run by this
 frontend, so recovery never defers to it.
+A transcript over 512 MiB, or one that cannot be read, is quarantined: the room
+gets one notice, in Korean by owner decision, until the transcript reads again
+or `/new` starts another one (#3305). Rows over 2 MiB (pasted images, whole API
+requests) are skipped unless they hold queue data. After
+`CCC_DEAD_SESSION_MAX_REJECTS` rejects recovery stops for that conversation, and
+the `notifications_dropped` health alert reports it once.
 
 ## Background services rebuilt for Matrix (#1825)
 

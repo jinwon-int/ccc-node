@@ -23,7 +23,9 @@ persisted in the conversation's session record, the owner is notified once with
 a redacted reason, and the file is not parsed again until its identity changes
 or the session rotates.  Retention is bounded by construction: one quarantine
 record per conversation, replaced on re-evaluation and cleared when the
-transcript parses again.
+transcript parses again.  "Once" means until the quarantine lifts: a live
+conversation changes its file on every turn, and telling the owner again after
+each change repeated the same news (#3305).
 """
 
 from __future__ import annotations
@@ -39,7 +41,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, Mapping, Optional
+from typing import Any, BinaryIO, Dict, Iterator, Mapping, Optional
 from xml.etree import ElementTree
 
 logger = logging.getLogger(__name__)
@@ -54,7 +56,11 @@ TERMINAL_STATUSES = frozenset(
 )
 _SESSION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 
-DEFAULT_MAX_FILE_BYTES = 128 * 1024 * 1024
+#: Images sit in the transcript as base64, several copies each, so one
+#: image-heavy day reached 139 MiB (#3305). A full pass over that file took
+#: 0.6 s on a 2-vCPU node; it runs in a worker thread, once per file change.
+DEFAULT_MAX_FILE_BYTES = 512 * 1024 * 1024
+#: Rows above this are never parsed: see ``_skip_oversized_row``.
 DEFAULT_MAX_LINE_BYTES = 2 * 1024 * 1024
 DEFAULT_MAX_LINES = 100_000
 DEFAULT_MAX_QUEUE_DEPTH = 1_024
@@ -75,6 +81,10 @@ DEFAULT_SCAN_INTERVAL = 60.0
 #: quarantine safety net is unchanged for a real removal/corruption.
 DEFAULT_ROOT_RETRY_ATTEMPTS = 3
 DEFAULT_ROOT_RETRY_BACKOFF_SECONDS = 0.1
+
+#: Every FIFO row holds this quoted value. Text that merely mentions it is
+#: escaped inside its JSON string (``\"queue-operation\"``) and does not match.
+_QUEUE_ROW_MARKER = b'"queue-operation"'
 
 
 class TranscriptRejected(ValueError):
@@ -287,6 +297,52 @@ def _apply_queue_operation(
         raise TranscriptRejected("unknown queue operation")
 
 
+def _skip_oversized_row(stream: BinaryIO, head: bytes, piece_bytes: int) -> int:
+    """Read past one row above the line limit; return the bytes read after ``head``.
+
+    Such rows hold pasted images or whole API requests.  They are read in
+    pieces, so a huge row never sits in memory, and are skipped only when the
+    replay cannot need them: one complete JSON object without the FIFO marker.
+    A row that could be an enqueue or a consume, or a torn one, still rejects
+    the transcript.  Assistant rows, the only other type the replay reads, hold
+    one block of model output and stay far below the limit.
+    """
+    read = 0
+    window = head
+    while True:
+        if _QUEUE_ROW_MARKER in window:
+            raise TranscriptRejected("transcript line exceeds size limit")
+        piece = b"" if window.endswith(b"\n") else stream.readline(piece_bytes)
+        if not piece:
+            break
+        read += len(piece)
+        # Carry the previous piece's end over: the marker may span two pieces.
+        window = window[-len(_QUEUE_ROW_MARKER) :] + piece
+    if not head.startswith(b"{") or not window.rstrip().endswith(b"}"):
+        raise TranscriptRejected("transcript line exceeds size limit")
+    return read
+
+
+def _rows_within_limits(
+    stream: BinaryIO, *, max_file_bytes: int, max_line_bytes: int, max_lines: int
+) -> Iterator[bytes]:
+    """Yield the rows to parse; reject the transcript when a limit is broken."""
+    bytes_seen = 0
+    line_number = 0
+    while raw_line := stream.readline(max_line_bytes + 1):
+        line_number += 1
+        bytes_seen += len(raw_line)
+        oversized = len(raw_line) > max_line_bytes
+        if oversized:
+            bytes_seen += _skip_oversized_row(stream, raw_line, max_line_bytes)
+        if bytes_seen > max_file_bytes:
+            raise TranscriptRejected("transcript exceeds file-size limit")
+        if line_number > max_lines:
+            raise TranscriptRejected("transcript exceeds line-count limit")
+        if not oversized:
+            yield raw_line
+
+
 def replay_transcript_queue(
     path: Path,
     expected_session_id: str,
@@ -305,16 +361,13 @@ def replay_transcript_queue(
     except FileNotFoundError:
         return TranscriptQueueReplay(pending=(), last_assistant_timestamp=None)
 
-    bytes_seen = 0
     with stream:
-        for line_number, raw_line in enumerate(stream, 1):
-            bytes_seen += len(raw_line)
-            if bytes_seen > max_file_bytes:
-                raise TranscriptRejected("transcript exceeds file-size limit")
-            if line_number > max_lines:
-                raise TranscriptRejected("transcript exceeds line-count limit")
-            if len(raw_line) > max_line_bytes:
-                raise TranscriptRejected("transcript line exceeds size limit")
+        for raw_line in _rows_within_limits(
+            stream,
+            max_file_bytes=max_file_bytes,
+            max_line_bytes=max_line_bytes,
+            max_lines=max_lines,
+        ):
             try:
                 row = json.loads(raw_line.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -520,14 +573,18 @@ def quarantine_blocks_scan(record: Any, session_id: str, path: Path) -> bool:
 
 
 def format_quarantine_notice(reason: str) -> str:
-    """Owner-facing quarantine notice; carries only the constant reason code."""
+    """Owner-facing quarantine notice; carries only the constant reason code.
+
+    Korean by owner decision (#3305), unlike the other preset strings here.
+    """
+    # Every size reject names the limit it broke; the others are unreadable files.
+    cause = "기록이 너무 커서" if reason.endswith("limit") else "기록을 읽을 수 없어서"
     return (
-        "⚠️ Background-task recovery for this conversation is quarantined.\n\n"
-        f"Reason: {reason}.\n\n"
-        "The stored session transcript cannot be replayed safely, so completed "
-        "background results recorded there will not be re-delivered "
-        "automatically. Send a new message to continue; re-run the task if you "
-        "still need its result."
+        f"⚠️ 이 대화의 {cause}, 전달되지 않은 백그라운드 작업 결과가 있는지 "
+        "확인할 수 없습니다. 있어도 자동으로 다시 보내 드리지 못합니다.\n\n"
+        "대화는 평소처럼 이어 가시면 됩니다. 기다리던 결과가 있으면 물어봐 주세요. "
+        "새 대화(/new)를 시작하면 대개 풀립니다.\n\n"
+        f"원인 코드: {reason}"
     )
 
 
@@ -579,11 +636,10 @@ async def _quarantine_transcript(
 ) -> bool:
     """Quarantine one rejected transcript; True when a send attempt was consumed.
 
-    The first rejection for a fingerprint notifies the owner once and persists
-    the record; an identical rejection (same session, reason, and file
-    identity) is deduplicated silently.  A failed notice leaves
-    ``notified=False`` in the persisted record so later ticks retry only the
-    cheap send, never the parse.
+    The first rejection notifies the owner and persists the record; later ones
+    stay silent until the quarantine lifts, whether or not the file changed in
+    between.  A failed notice leaves ``notified=False`` in the persisted record
+    so later ticks retry only the cheap send, never the parse.
 
     A consecutive-reject counter is layered on the record (#423): every reject
     tick for a conversation that already has a quarantine record increments
@@ -644,9 +700,11 @@ async def _quarantine_transcript(
                     )
             return consumed
         # Fingerprint drifted (new identity or reason) but the conversation is
-        # still rejecting: carry the incremented counter onto the fresh record.
+        # still rejecting: carry the incremented counter onto the fresh record,
+        # and with it whether the owner already heard about this quarantine.
+        record["notified"] = bool(existing.get("notified"))
         consumed = False
-        if can_notify:
+        if can_notify and not record["notified"]:
             consumed = True
             record["notified"] = await _send_quarantine_notice(
                 bot, chat_id, reason, send_timeout

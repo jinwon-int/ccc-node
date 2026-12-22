@@ -434,6 +434,25 @@ class AlertGateTests(unittest.TestCase):
         self.assertEqual(gate.admit([], now=1.0), [])  # condition cleared
         self.assertEqual(gate.admit([alert], now=2.0), [alert])
 
+    def test_total_alert_fires_only_when_the_total_rises(self):
+        """#3305: the total never falls, so the same news came every cooldown."""
+        gate = AlertGate(cooldown_seconds=100.0)
+
+        def fired(total, now):
+            signals = HealthSignals(dropped_notifications=total)
+            alerts = gate.admit(evaluate_alerts(signals, AlertThresholds()), now=now)
+            return [alert.total for alert in alerts]
+
+        self.assertEqual(fired(1, now=0.0), [1])
+        self.assertEqual(fired(1, now=100.0), [])
+        # A tick that could not read the total is not a new occurrence.
+        self.assertEqual(fired(0, now=200.0), [])
+        self.assertEqual(fired(1, now=300.0), [])
+        self.assertEqual(fired(2, now=400.0), [2])
+        # A rise inside the cooldown is reported once the cooldown is over.
+        self.assertEqual(fired(3, now=450.0), [])
+        self.assertEqual(fired(3, now=500.0), [3])
+
 
 class SpoolTests(unittest.TestCase):
     def test_init_retry_alerts_carry_numbers_only(self):
@@ -590,7 +609,12 @@ class HealthProbeTests(unittest.IsolatedAsyncioTestCase):
                 project_chat=handler,
                 spool_dir=spool,
                 orphan_probe=lambda: [111, 222],
-                health_snapshot=lambda: {"recovery": {"quarantined_transcripts": 3}},
+                health_snapshot=lambda: {
+                    "recovery": {
+                        "quarantined_transcripts": 9,  # events, not conversations
+                        "hard_quarantined_transcripts": 3,
+                    }
+                },
             )
 
             signals = probe.collect(now=1000.0)
