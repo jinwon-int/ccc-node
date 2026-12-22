@@ -40,13 +40,9 @@ COMMON_PATH_KEYS = (
 # wrapper), so they must be executable — caught at check time, not at exec time.
 # The bridges are .mjs files passed to Node, so they only need to exist.
 EXEC_KEYS = ("A2A_NATIVE_NODE_BIN",)
-# Intent-aware drop-in bridges accepted for OPENCLAW_BIN. The patch bridge
-# (a2a-nexus #1021, claude-a2a-patch-bridge.mjs) behaves IDENTICALLY to the
-# analysis bridge for analysis-intent tasks and adds a deterministic
-# single-shot PATCH path; it shares the same CLI contract, stdout envelope,
-# and OPENCLAW_BIN/A2A_OPENCLAW_ANALYSIS_BIN env var, so it is a safe superset.
+# Bridges accepted for OPENCLAW_BIN / A2A_OPENCLAW_ANALYSIS_BIN: they answer
+# analysis tasks.
 ANALYSIS_BRIDGE = "claude-a2a-analysis-bridge.mjs"
-PATCH_BRIDGE = "claude-a2a-patch-bridge.mjs"
 CODEX_BRIDGE = "codex-a2a-analysis-bridge.mjs"
 # Fleet-owned piri harness lane (a2a-nexus #1745/#1899): the in-repo bridge
 # shares the same OpenClaw-shaped argv/stdout contract and spawns the piri CLI
@@ -54,18 +50,32 @@ CODEX_BRIDGE = "codex-a2a-analysis-bridge.mjs"
 # launcher only validates the piri CLI entry point and stays out of provider
 # credentials — the bridge preflights them fail-closed.
 PIRI_BRIDGE = "piri-a2a-analysis-bridge.mjs"
-ALLOWED_BRIDGES = (ANALYSIS_BRIDGE, PATCH_BRIDGE, CODEX_BRIDGE, PIRI_BRIDGE)
+ALLOWED_BRIDGES = (ANALYSIS_BRIDGE, CODEX_BRIDGE, PIRI_BRIDGE)
+# Patch-only bridges (#3303). The Claude one used to answer analysis tasks too
+# (a2a-nexus #1021); since a2a-nexus #2621 it refuses them, and a worker whose
+# analysis command is a patch bridge stops advertising canAnalyze.
+PATCH_BRIDGE = "claude-a2a-patch-bridge.mjs"
+PATCH_BRIDGES = (PATCH_BRIDGE, "piri-a2a-patch-bridge.mjs")
+# Where a2a-task-handler.mjs looks for each bridge, in its order. The analysis
+# keys other than the required two are optional but come first, so a patch
+# bridge left in any of them can be the one that runs.
+ANALYSIS_BIN_KEYS = (
+    "A2A_DANSO_ANALYSIS_BIN",
+    "A2A_PIRI_ANALYSIS_BIN",
+    "A2A_HERMES_ANALYSIS_BIN",
+    "A2A_OPENCLAW_ANALYSIS_BIN",
+    "OPENCLAW_BIN",
+)
+PATCH_BIN_KEYS = ("A2A_PIRI_BIN", "A2A_PIRI_PATCH_BIN")
 # The adapter id the worker must register, keyed by the wired bridge file, so
 # WORKER_METADATA_JSON stays honest about which bridge is actually spawned.
 BRIDGE_ADAPTER = {
     ANALYSIS_BRIDGE: "claude-a2a-analysis-bridge",
-    PATCH_BRIDGE: "claude-a2a-patch-bridge",
     CODEX_BRIDGE: "codex-a2a-analysis-bridge",
     PIRI_BRIDGE: "piri-a2a-analysis-bridge",
 }
 BRIDGE_METADATA = {
     ANALYSIS_BRIDGE: {"runtime": "claude-code", "harness": "claude"},
-    PATCH_BRIDGE: {"runtime": "claude-code", "harness": "claude"},
     CODEX_BRIDGE: {"runtime": "codex", "harness": "codex"},
     PIRI_BRIDGE: {"runtime": "piri", "harness": "piri"},
 }
@@ -190,6 +200,40 @@ def validate_metadata(
     return metadata
 
 
+def refuse_patch_bridge_for_analysis(env: dict[str, str]) -> None:
+    """Fail when any analysis key points at a bridge that only patches (#3303)."""
+    for key in ANALYSIS_BIN_KEYS:
+        value = env.get(key)
+        if value and Path(value).expanduser().resolve().name in PATCH_BRIDGES:
+            raise ConfigError(
+                f"{key} points at a patch-only bridge, which refuses analysis tasks: {value} — "
+                f"use {ANALYSIS_BRIDGE} here and put the patch bridge in A2A_PIRI_PATCH_BIN"
+            )
+
+
+def validate_patch_bridge(env: dict[str, str]) -> Path | None:
+    """Check the host patch keys and return the bridge patch tasks will run, if set."""
+    wired: list[Path] = []
+    for key in PATCH_BIN_KEYS:
+        if not env.get(key):
+            continue
+        check_forbidden_context(Path(env[key]).expanduser(), key)
+        bridge = existing_file(key, env[key]).resolve()
+        if bridge.name not in PATCH_BRIDGES:
+            raise ConfigError(f"{key} must be one of: " + ", ".join(PATCH_BRIDGES))
+        wired.append(bridge)
+    patch_mode = env.get("A2A_CLAUDE_CODE_PATCH_MODE", "").strip().lower()
+    if patch_mode and patch_mode not in PATCH_MODE_VALUES:
+        raise ConfigError(
+            "A2A_CLAUDE_CODE_PATCH_MODE must be one of: " + ", ".join(PATCH_MODE_VALUES)
+        )
+    if patch_mode and (not wired or wired[0].name != PATCH_BRIDGE):
+        raise ConfigError(
+            f"A2A_CLAUDE_CODE_PATCH_MODE requires A2A_PIRI_PATCH_BIN to be {PATCH_BRIDGE}"
+        )
+    return wired[0] if wired else None
+
+
 def derive_worker_handler_env(
     env: dict[str, str], worker_root: Path, node_bin: Path, handler_script: Path
 ) -> dict[str, str]:
@@ -247,6 +291,7 @@ def validate_env(env: dict[str, str]) -> tuple[Path, list[str], dict[str, object
         checked_paths[key] = (executable_file if key in EXEC_KEYS else existing_file)(key, env[key])
     check_forbidden_context(worker_script, "A2A_WORKER_SCRIPT")
 
+    refuse_patch_bridge_for_analysis(env)
     openclaw = checked_paths["OPENCLAW_BIN"].resolve()
     a2a_openclaw = checked_paths["A2A_OPENCLAW_ANALYSIS_BIN"].resolve()
     if openclaw != a2a_openclaw:
@@ -284,17 +329,7 @@ def validate_env(env: dict[str, str]) -> tuple[Path, list[str], dict[str, object
         )
         executable_file("A2A_CLAUDE_CODE_BIN", env["A2A_CLAUDE_CODE_BIN"])
 
-    patch_mode = env.get("A2A_CLAUDE_CODE_PATCH_MODE", "").strip().lower()
-    if patch_mode:
-        if patch_mode not in PATCH_MODE_VALUES:
-            raise ConfigError(
-                "A2A_CLAUDE_CODE_PATCH_MODE must be one of: " + ", ".join(PATCH_MODE_VALUES)
-            )
-        if openclaw.name != PATCH_BRIDGE:
-            raise ConfigError(
-                f"A2A_CLAUDE_CODE_PATCH_MODE requires OPENCLAW_BIN to be {PATCH_BRIDGE}"
-            )
-
+    validate_patch_bridge(env)
     validate_broker_url(env["BROKER_URL"])
     metadata = validate_metadata(
         env["WORKER_METADATA_JSON"],
@@ -368,6 +403,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         "A2A_OPENCLAW_ANALYSIS_ENABLED", handler_env.get("A2A_OPENCLAW_ANALYSIS_ENABLED", "")
     )
     print(f"analysisBridge={'enabled' if analysis_enabled == '1' else analysis_enabled or 'unset'}")
+    patch_bridge = validate_patch_bridge(env)
+    print(f"patchBridge={patch_bridge.name if patch_bridge else 'none (A2A_PIRI_PATCH_BIN unset)'}")
     return 0
 
 

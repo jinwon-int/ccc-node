@@ -23,6 +23,7 @@ printf 'console.log("bridge fixture");\n' > "$TMP/worker/scripts/claude-a2a-anal
 printf 'console.log("patch bridge fixture");\n' > "$TMP/worker/scripts/claude-a2a-patch-bridge.mjs"
 printf 'console.log("codex bridge fixture");\n' > "$TMP/worker/scripts/codex-a2a-analysis-bridge.mjs"
 printf 'console.log("piri bridge fixture");\n' > "$TMP/worker/scripts/piri-a2a-analysis-bridge.mjs"
+printf 'console.log("piri patch bridge fixture");\n' > "$TMP/worker/scripts/piri-a2a-patch-bridge.mjs"
 printf 'console.log("task handler fixture");\n' > "$TMP/worker/scripts/a2a-task-handler.mjs"
 chmod +x "$TMP/bin/node-native" "$TMP/bin/claude-native" "$TMP/bin/codex-native"
 printf '#!/usr/bin/env bash\necho piri "$@"\n' > "$TMP/bin/piri-cli"
@@ -45,20 +46,21 @@ USE_BUILTIN_RIPGREP=0
 EOF
 }
 
-# Patch-bridge (a2a-nexus #1021) env: intent-aware superset wired as OPENCLAW_BIN,
-# with adapter set to claude-a2a-patch-bridge and optional single-shot opt-in.
+# Analysis bridge for analysis, patch bridge in its own key, single-shot opt-in
+# (#3303: the patch bridge refuses analysis tasks since a2a-nexus #2621).
 write_patch_env() {
   cat > "$1" <<EOF
 A2A_TERMUX_NATIVE=1
 A2A_NATIVE_NODE_BIN=$TMP/bin/node-native
 A2A_WORKER_ROOT=$TMP/worker
 A2A_CLAUDE_CODE_BIN=$TMP/bin/claude-native
-OPENCLAW_BIN=$TMP/worker/scripts/claude-a2a-patch-bridge.mjs
-A2A_OPENCLAW_ANALYSIS_BIN=$TMP/worker/scripts/claude-a2a-patch-bridge.mjs
+OPENCLAW_BIN=$TMP/worker/scripts/claude-a2a-analysis-bridge.mjs
+A2A_OPENCLAW_ANALYSIS_BIN=$TMP/worker/scripts/claude-a2a-analysis-bridge.mjs
+A2A_PIRI_PATCH_BIN=$TMP/worker/scripts/claude-a2a-patch-bridge.mjs
 A2A_CLAUDE_CODE_PATCH_MODE=single-shot
 BROKER_URL=http://127.0.0.1:18790
 WORKER_MODE=persistent
-WORKER_METADATA_JSON={"runtime":"claude-code","harness":"claude","adapter":"claude-a2a-patch-bridge","nodeId":"mobile-native"}
+WORKER_METADATA_JSON={"runtime":"claude-code","harness":"claude","adapter":"claude-a2a-analysis-bridge","nodeId":"mobile-native"}
 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 DISABLE_GROWTHBOOK=1
 USE_BUILTIN_RIPGREP=0
@@ -91,6 +93,7 @@ good="$TMP/good.env"
 write_env "$good"
 out="$(bash "$TOOL" check --env-file "$good" 2>&1)"; rc=$?
 ok "valid native worker env passes" '[ "$rc" = 0 ] && grep -q "safe to launch" <<<"$out" && grep -q "adapter=claude-a2a-analysis-bridge" <<<"$out"'
+ok "an env without a patch bridge says so" 'grep -q "^patchBridge=none" <<<"$out"'
 
 out="$(bash "$TOOL" print-command --env-file "$good" 2>&1)"; rc=$?
 ok "print-command renders native node worker.js" '[ "$rc" = 0 ] && grep -q "$TMP/bin/node-native" <<<"$out" && grep -q "$TMP/worker/dist/worker.js" <<<"$out"'
@@ -156,11 +159,65 @@ PY
 out="$(bash "$TOOL" check --env-file "$bad_native" 2>&1)"; rc=$?
 ok "non-native marker fails closed" '[ "$rc" = 2 ] && grep -q "A2A_TERMUX_NATIVE" <<<"$out"'
 
-# --- patch bridge (a2a-nexus #1021) drop-in cases ---
+# --- patch bridge cases (#3303) ---
 patch_good="$TMP/patch-good.env"
 write_patch_env "$patch_good"
 out="$(bash "$TOOL" check --env-file "$patch_good" 2>&1)"; rc=$?
-ok "patch bridge + single-shot passes" '[ "$rc" = 0 ] && grep -q "safe to launch" <<<"$out" && grep -q "adapter=claude-a2a-patch-bridge" <<<"$out"'
+ok "analysis bridge + patch bridge in A2A_PIRI_PATCH_BIN + single-shot passes" '[ "$rc" = 0 ] && grep -q "safe to launch" <<<"$out" && grep -q "adapter=claude-a2a-analysis-bridge" <<<"$out" && grep -qx "patchBridge=claude-a2a-patch-bridge.mjs" <<<"$out"'
+
+# The wiring this checker used to recommend: the patch bridge for analysis too.
+patch_as_analysis="$TMP/patch-as-analysis.env"
+write_env "$patch_as_analysis"
+sed -i 's|claude-a2a-analysis-bridge|claude-a2a-patch-bridge|g' "$patch_as_analysis"
+out="$(bash "$TOOL" check --env-file "$patch_as_analysis" 2>&1)"; rc=$?
+ok "patch bridge for analysis fails closed and names the right key" '[ "$rc" = 2 ] && grep -q "patch-only bridge" <<<"$out" && grep -q "A2A_PIRI_PATCH_BIN" <<<"$out"'
+
+# The handler tries these keys before the two required ones, so a patch bridge
+# left in one of them would be the analysis command.
+for key in A2A_DANSO_ANALYSIS_BIN A2A_PIRI_ANALYSIS_BIN A2A_HERMES_ANALYSIS_BIN; do
+  for runtime in claude piri; do
+    stale_key="$TMP/stale-$key-$runtime.env"
+    write_env "$stale_key"
+    printf '%s=%s\n' "$key" "$TMP/worker/scripts/$runtime-a2a-patch-bridge.mjs" >> "$stale_key"
+    out="$(bash "$TOOL" check --env-file "$stale_key" 2>&1)"; rc=$?
+    ok "$runtime patch bridge in $key fails closed" '[ "$rc" = 2 ] && grep -q "$key points at a patch-only bridge" <<<"$out"'
+  done
+done
+
+# The analysis bridge in every analysis key plus a patch key: what a running
+# Claude worker looks like.
+all_keys="$TMP/all-keys.env"
+write_env "$all_keys"
+for key in A2A_PIRI_ANALYSIS_BIN A2A_HERMES_ANALYSIS_BIN; do
+  printf '%s=%s\n' "$key" "$TMP/worker/scripts/claude-a2a-analysis-bridge.mjs" >> "$all_keys"
+done
+printf 'A2A_PIRI_PATCH_BIN=%s\n' "$TMP/worker/scripts/claude-a2a-patch-bridge.mjs" >> "$all_keys"
+out="$(bash "$TOOL" check --env-file "$all_keys" 2>&1)"; rc=$?
+ok "analysis bridge in every analysis key plus a patch key passes" '[ "$rc" = 0 ] && grep -qx "patchBridge=claude-a2a-patch-bridge.mjs" <<<"$out"'
+
+# The patch keys take an existing patch bridge only.
+patch_missing="$TMP/patch-missing.env"
+write_env "$patch_missing"
+printf 'A2A_PIRI_PATCH_BIN=%s\n' "$TMP/worker/scripts/absent-a2a-patch-bridge.mjs" >> "$patch_missing"
+out="$(bash "$TOOL" check --env-file "$patch_missing" 2>&1)"; rc=$?
+ok "missing patch bridge file fails closed" '[ "$rc" = 2 ] && grep -q "A2A_PIRI_PATCH_BIN must point to an existing file" <<<"$out"'
+
+patch_wrong="$TMP/patch-wrong.env"
+write_env "$patch_wrong"
+printf 'A2A_PIRI_PATCH_BIN=%s\n' "$TMP/worker/scripts/claude-a2a-analysis-bridge.mjs" >> "$patch_wrong"
+out="$(bash "$TOOL" check --env-file "$patch_wrong" 2>&1)"; rc=$?
+ok "analysis bridge in A2A_PIRI_PATCH_BIN fails closed" '[ "$rc" = 2 ] && grep -q "A2A_PIRI_PATCH_BIN must be one of: claude-a2a-patch-bridge.mjs" <<<"$out"'
+# Not only `check`: run and supervise go through the same validation.
+out="$(bash "$TOOL" print-command --env-file "$patch_wrong" 2>&1)"; rc=$?
+ok "print-command refuses it too" '[ "$rc" = 2 ] && grep -q "A2A_PIRI_PATCH_BIN must be one of" <<<"$out"'
+
+patch_context="$TMP/patch-context.env"
+write_env "$patch_context"
+mkdir -p "$TMP/.openclaw"
+cp "$TMP/worker/scripts/claude-a2a-patch-bridge.mjs" "$TMP/.openclaw/"
+printf 'A2A_PIRI_PATCH_BIN=%s\n' "$TMP/.openclaw/claude-a2a-patch-bridge.mjs" >> "$patch_context"
+out="$(bash "$TOOL" check --env-file "$patch_context" 2>&1)"; rc=$?
+ok "patch bridge inside an OpenClaw context fails closed" '[ "$rc" = 2 ] && grep -q "A2A_PIRI_PATCH_BIN points at forbidden OpenClaw" <<<"$out"'
 
 write_piri_env() {
   cat > "$1" <<EOF
@@ -204,12 +261,32 @@ sed -i '/^A2A_CODEX_BIN=/d' "$codex_missing_bin"
 out="$(bash "$TOOL" check --env-file "$codex_missing_bin" 2>&1)"; rc=$?
 ok "Codex bridge without A2A_CODEX_BIN fails closed" '[ "$rc" = 2 ] && grep -q "A2A_CODEX_BIN" <<<"$out"'
 
-# single-shot opt-in requires the patch bridge, not the analysis bridge.
-patch_on_analysis="$TMP/patch-on-analysis.env"
-write_env "$patch_on_analysis"
-printf 'A2A_CLAUDE_CODE_PATCH_MODE=single-shot\n' >> "$patch_on_analysis"
-out="$(bash "$TOOL" check --env-file "$patch_on_analysis" 2>&1)"; rc=$?
-ok "patch mode on analysis bridge fails closed" '[ "$rc" = 2 ] && grep -q "claude-a2a-patch-bridge.mjs" <<<"$out"'
+# The shipped example follows the same rules, as is and with its patch lines on,
+# so it cannot recommend a wiring that this checker refuses.
+example="$TMP/example.env"
+sed -e "s|/data/data/com.termux/files/home/.local/bin|$TMP/bin|g" \
+  -e "s|/data/data/com.termux/files/home/a2a-broker-worker|$TMP/worker|g" \
+  "$ROOT/docs/examples/a2a-termux-native-worker.env.example" > "$example"
+out="$(bash "$TOOL" check --env-file "$example" 2>&1)"; rc=$?
+ok "shipped example passes" '[ "$rc" = 0 ] && grep -q "^patchBridge=none" <<<"$out"'
+sed -i -e 's/^# A2A_PIRI_PATCH_BIN=/A2A_PIRI_PATCH_BIN=/' \
+  -e 's/^# A2A_CLAUDE_CODE_PATCH_MODE=/A2A_CLAUDE_CODE_PATCH_MODE=/' "$example"
+out="$(bash "$TOOL" check --env-file "$example" 2>&1)"; rc=$?
+ok "shipped example passes with its patch lines on" '[ "$rc" = 0 ] && grep -qx "patchBridge=claude-a2a-patch-bridge.mjs" <<<"$out" && grep -qx "A2A_CLAUDE_CODE_PATCH_MODE=single-shot" "$example"'
+
+# single-shot opt-in requires the Claude patch bridge as the one that runs.
+patch_no_bridge="$TMP/patch-no-bridge.env"
+write_env "$patch_no_bridge"
+printf 'A2A_CLAUDE_CODE_PATCH_MODE=single-shot\n' >> "$patch_no_bridge"
+out="$(bash "$TOOL" check --env-file "$patch_no_bridge" 2>&1)"; rc=$?
+ok "patch mode without a patch bridge fails closed" '[ "$rc" = 2 ] && grep -q "requires A2A_PIRI_PATCH_BIN to be claude-a2a-patch-bridge.mjs" <<<"$out"'
+
+# A2A_PIRI_BIN comes first, so the Claude bridge in A2A_PIRI_PATCH_BIN never runs.
+patch_outranked="$TMP/patch-outranked.env"
+write_patch_env "$patch_outranked"
+printf 'A2A_PIRI_BIN=%s\n' "$TMP/worker/scripts/piri-a2a-patch-bridge.mjs" >> "$patch_outranked"
+out="$(bash "$TOOL" check --env-file "$patch_outranked" 2>&1)"; rc=$?
+ok "patch mode with another patch bridge first fails closed" '[ "$rc" = 2 ] && grep -q "requires A2A_PIRI_PATCH_BIN to be claude-a2a-patch-bridge.mjs" <<<"$out"'
 
 # unrecognized patch-mode value fails closed.
 patch_badmode="$TMP/patch-badmode.env"
@@ -223,13 +300,13 @@ PY
 out="$(bash "$TOOL" check --env-file "$patch_badmode" 2>&1)"; rc=$?
 ok "bad patch-mode value fails closed" '[ "$rc" = 2 ] && grep -q "A2A_CLAUDE_CODE_PATCH_MODE" <<<"$out"'
 
-# adapter must match the wired bridge: patch bridge with analysis adapter fails.
+# adapter names the analysis bridge; the patch bridge's adapter there fails.
 patch_mismatch="$TMP/patch-mismatch.env"
 write_patch_env "$patch_mismatch"
 python3 - "$patch_mismatch" <<'PY'
 import sys
 p = sys.argv[1]
-s = open(p, encoding='utf-8').read().replace('"adapter":"claude-a2a-patch-bridge"', '"adapter":"claude-a2a-analysis-bridge"')
+s = open(p, encoding='utf-8').read().replace('"adapter":"claude-a2a-analysis-bridge"', '"adapter":"claude-a2a-patch-bridge"')
 open(p, 'w', encoding='utf-8').write(s)
 PY
 out="$(bash "$TOOL" check --env-file "$patch_mismatch" 2>&1)"; rc=$?
