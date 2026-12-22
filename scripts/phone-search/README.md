@@ -10,7 +10,7 @@ crawler.
 ```
 phone_search.mjs serve  [--config F] [--listen 127.0.0.1:8791]   # HTTP API
 phone_search.mjs query  [--config F] [--engine ENGINE] [--device NAME] [-n N] <words...>
-                        # ENGINE: naver | google | naver_shopping | aliexpress
+                        # ENGINE: naver | google | naver_shopping | aliexpress | coupang
 phone_search.mjs status [--config F]                              # per-device verdicts
 phone_search.mjs usage  [--config F] [--days N]                   # count-only usage, last N KST days (default 7)
 phone_search_mcp.mjs                                              # MCP stdio tool -> serve
@@ -44,7 +44,7 @@ caller that reads only `title/url/snippet` still sees the price. Sponsored produ
 
 Limits worth knowing:
 
-- Every page is a **logged-out** visitor's view in a cookie-less context: no member prices,
+- Every web page is a **logged-out** visitor's view in a cookie-less context: no member prices,
   and AliExpress shows new-customer deals (many items at one low price) — check the item page
   before quoting. Nothing is logged in to, put in a cart or bought.
 - `msearch.shopping.naver.com` sends such a browser to the Naver login page, which is why
@@ -53,11 +53,44 @@ Limits worth knowing:
   stops changing (at most 10 s), so a shopping query takes about 20–30 s.
 - Results are cached for `cache_ttl_sec` (1 h) like any other query — but an answer with no
   results is never cached (it may be a refusal page the extractor did not recognise).
-- **There is no Coupang engine (#3256).** Coupang's terms of use forbid robots, scrapers and
-  other automated access without its prior approval, for its web and app alike (#3255), and its
-  `robots.txt` allows `/np/search` to named search engines only. `engine=coupang` is refused
-  with that reason (400) before any phone is used (`RETIRED_ENGINES`). Coupang had also refused
-  the phones' shared home IP after about seven searches in an hour on 2026-12-18 (#3224).
+
+## Coupang, through its app (#3279)
+
+`engine=coupang` does not open a web page (that engine was removed in #3256). It opens the
+installed Coupang app at its own search link (`coupang://search?q=…`) and reads the results
+screen through the adb shell (`coupang_app.mjs`). Korean words need no keyboard input.
+
+- **Opt-in per device:** only devices with `"coupang_app": true` are used; the others answer
+  `no-coupang-app`. A person signs in to the app on the device. The engine holds no credentials
+  and never types: when the app asks for a login it stops (`502`).
+- **Looks and scrolls only.** No product, cart, coupon or buy button is ever tapped. Afterwards
+  the phone goes back to its home screen (and to sleep if it was asleep). The app is not
+  force-stopped, which would silence its notifications. While someone has the app open on a lit
+  screen the device answers `app-in-use`.
+- **What comes back:** `price` (what this signed-in account sees, so member or coupon prices may
+  be included), `original_price`, `discount`, `reviews` and delivery `badges`. The screen shows no
+  product address, so `url` is a Coupang search for the product's name, for a person to open
+  (`url_resolved: false`). Sponsored products are dropped; that label is the last line of a cell,
+  so a cell cut off at the bottom of the screen is read only after the next scroll. The app gives
+  a bare `-` for each search word it highlights in a name: these are filled in from the query when
+  they clearly stand for it, otherwise shown as `…`.
+- **Limits of its own**, counted for the whole service rather than per device (the devices share
+  an account and a home IP): one search a minute (`app_min_interval_sec` 60), 20 a day
+  (`app_daily_max`, from the usage files, so a restart does not reset it). A refusal or login page
+  rests the engine for 6 h (`app_cooldown_sec` 21600), an unreadable screen for `cooldown_sec`.
+  Nothing is retried or handed to another device. A restart does clear a running rest.
+- **Risk to know:** Coupang's terms forbid automated access without its approval, for its web and
+  app alike (#3255). The owner of this service chose to use it at this low volume. A refusal could
+  affect the signed-in account as well as the shared home IP, and each search stays in the
+  account's search history.
+- **Reading the screen:** `uiautomator dump` first waits for a second without screen events, and a
+  results page with a rotating banner never has one. `ui-dump/UiDump.java` prints the same tree
+  without that wait (about 0.5 s). It is a 3.6 KB read-only helper built from the source here
+  (`ui-dump/build.sh`, reproducible; a test ties the shipped `ui_dump_dex.mjs` to the source), put
+  in the phone's `/data/local/tmp` for the search and removed afterwards. Do not pause the app
+  with `am freeze` instead: Android then kills it.
+- It depends on the app's screen layout (`result_recycler_view`, `edit_text`, `star_rating_text`;
+  seen in 9.5.5). An app update can break it; the search then fails with "no product list".
 
 MCP: `claude mcp add -s user phone-search -- node <checkout>/scripts/phone-search/phone_search_mcp.mjs`
 (the tool forwards to `PHONE_SEARCH_URL`, default `http://127.0.0.1:8791`, so every session shares
@@ -129,12 +162,14 @@ Start from `devices.example.json`. Real device names and network names do not be
 | `.home_only` | only while on one of `home_ssids` (a device someone carries; avoids mobile data) |
 | `.idle_only` | only while its screen is off; the screen is turned off again afterwards |
 | `.min_interval_sec` | per-device gap between queries (default 10) |
+| `.coupang_app` | `true` = the Coupang app on this device is installed, signed in and may be used for `engine=coupang` |
 
 Live checks, every query: adb reachable, **USB debugging on** (Chrome opens its DevTools socket only
 then), no secure lock screen, not busy, not cooling down.
 
 Top-level defaults: `pick` `"lru"` (or `"order"`), `min_interval_sec` 10, `cache_ttl_sec` 3600, `cooldown_sec` 1800,
-`nav_timeout_ms` 15000, `deadline_ms` 60000, `max_results` 10, `lease_ttl` `"3m"`, `usage_dir`
+`nav_timeout_ms` 15000, `deadline_ms` 60000, `max_results` 10, `lease_ttl` `"3m"`, `app_min_interval_sec` 60, `app_daily_max` 20,
+`app_cooldown_sec` 21600, `usage_dir`
 (default `~/.local/state/phone-search/usage`, `false` = off), `usage_keep_days` 90.
 
 ## Usage counter (#3234)

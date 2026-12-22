@@ -5,8 +5,9 @@
 // as JSON: [{title, url, snippet}]. Shopping engines (#3218: naver_shopping,
 // aliexpress) add product fields when the page shows them:
 // price, original_price, coupon_price, discount, rating, reviews, sold,
-// sellers, badges, price_text. Sponsored products are dropped. The coupang
-// engine is off (#3256): Coupang's terms forbid automated access, see RETIRED_ENGINES.
+// sellers, badges, price_text. Sponsored products are dropped. The coupang engine
+// reads Coupang's Android app instead of a web page (#3279, coupang_app.mjs), only
+// on devices that set coupang_app, and has its own tighter limits.
 //
 // Path per query (same as phone-browser-mcp, #2522):
 //   this node --ssh -L--> phone 127.0.0.1:<pp> --adb forward-->
@@ -15,7 +16,7 @@
 // Usage:
 //   phone_search.mjs serve   [--config F] [--listen 127.0.0.1:8791]
 //   phone_search.mjs query   [--config F] [--engine ENGINE] [--device NAME] [-n N] <query...>
-//                            ENGINE: naver|google|naver_shopping|aliexpress
+//                            ENGINE: naver|google|naver_shopping|aliexpress|coupang
 //   phone_search.mjs status  [--config F]
 //   phone_search.mjs usage   [--config F] [--days N]   (count-only daily usage, #3234; also GET /usage?days=N)
 //
@@ -27,6 +28,7 @@
 //   blackout ["HH:MM-HH:MM"]     -> blackout (KST, e.g. a scheduled job's slot)
 //   lease=true                   -> shared screen: device_lease.py acquire/release
 //   home_only=true               -> only on one of home_ssids (Wi-Fi)
+//   coupang_app=true             -> its installed, signed-in Coupang app may be used (#3279)
 //   via="host" [ssh_port=N]      -> reach the phone through that fleet host (its key, its network)
 // Selection (top-level `pick`): "lru" (default) = least recently used eligible
 // device; "order" = devices are a preference list, first eligible one wins.
@@ -44,6 +46,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { COUPANG_PACKAGE, UNINSTALL, searchCoupangApp } from "./coupang_app.mjs";
 
 export const DEFAULTS = Object.freeze({
   serial: "127.0.0.1:5555",
@@ -57,17 +60,20 @@ export const DEFAULTS = Object.freeze({
   lease_ttl: "3m",
   home_ssids: [],
   usage_keep_days: 90,
+  // App engines (#3279) act as a signed-in person: far fewer searches, a long rest after a refusal.
+  app_min_interval_sec: 60,
+  app_daily_max: 20,
+  app_cooldown_sec: 21600,
 });
 
-export const ENGINES = Object.freeze(["naver", "google", "naver_shopping", "aliexpress"]);
+export const ENGINES = Object.freeze(["naver", "google", "naver_shopping", "aliexpress", "coupang"]);
+
+/** Engines read from an installed Android app, not from a Chrome tab (#3279). */
+export const APP_ENGINES = Object.freeze(["coupang"]);
 
 // Engines that were switched off on purpose. A request for one is refused with
 // this reason (400) before any device is picked, so no phone opens the site.
-export const RETIRED_ENGINES = Object.freeze({
-  coupang: "engine coupang is off (#3256): Coupang's terms of use forbid robots, scrapers and other " +
-    "automated access without its prior approval, for its web and app alike (#3255). " +
-    "For Korean shopping prices use naver_shopping or aliexpress",
-});
+export const RETIRED_ENGINES = Object.freeze({});
 
 // ---------------------------------------------------------------- pure helpers
 
@@ -110,7 +116,7 @@ export function buildSearchUrl(engine, query) {
   throw new Error(`unknown engine: ${engine}`);
 }
 
-export const SHOPPING_ENGINES = Object.freeze(["naver_shopping", "aliexpress"]);
+export const SHOPPING_ENGINES = Object.freeze(["naver_shopping", "aliexpress", "coupang"]);
 
 /** 19800 -> "19,800" (no locale data needed). */
 export function groupDigits(n) {
@@ -169,18 +175,23 @@ export function shouldCache(value) {
 
 /**
  * Can this device take a query now? Pure: `probe` is the live snapshot
- * (see probeDevice), `st` the in-process state {busy, lastUsed, cooldownUntil}.
+ * (see probeDevice), `st` the in-process state {busy, lastUsed, cooldownUntil},
+ * plus {appLastUsed, appCooldownUntil} for app engines, which carry their own limits.
  * Returns {ok:true} or {ok:false, reason}.
  */
-export function eligibility(dev, probe, nowMs, st = {}, cfg = DEFAULTS) {
+export function eligibility(dev, probe, nowMs, st = {}, cfg = DEFAULTS, engine = undefined) {
   if (!dev || dev.enabled === false) return { ok: false, reason: "disabled" };
   if (dev.consent !== undefined && dev.consent !== "granted") return { ok: false, reason: "consent-pending" };
+  const app = APP_ENGINES.includes(engine);
+  if (app && dev[`${engine}_app`] !== true) return { ok: false, reason: `no-${engine}-app` };
   const minutes = kstMinutes(new Date(nowMs));
   for (const w of dev.blackout ?? []) if (inWindow(minutes, w)) return { ok: false, reason: `blackout ${w}` };
   if (st.busy) return { ok: false, reason: "busy" };
   if (st.cooldownUntil && nowMs < st.cooldownUntil) return { ok: false, reason: "cooldown" };
   const gap = (dev.min_interval_sec ?? cfg.min_interval_sec) * 1000;
   if (st.lastUsed && nowMs - st.lastUsed < gap) return { ok: false, reason: "rate-limit" };
+  if (app && st.appCooldownUntil && nowMs < st.appCooldownUntil) return { ok: false, reason: "app-cooldown" };
+  if (app && st.appLastUsed && nowMs - st.appLastUsed < cfg.app_min_interval_sec * 1000) return { ok: false, reason: "app-rate-limit" };
   if (!probe || probe.unreachable) return { ok: false, reason: "unreachable" };
   if (probe.adb !== "device") return { ok: false, reason: "adb" };
   if (probe.adbEnabled !== "1") return { ok: false, reason: "usb-debugging-off" };
@@ -190,6 +201,8 @@ export function eligibility(dev, probe, nowMs, st = {}, cfg = DEFAULTS) {
     if (!probe.ssid || !homes.includes(probe.ssid)) return { ok: false, reason: "not-home" };
   }
   if (dev.idle_only && probe.wakefulness === "Awake") return { ok: false, reason: "in-use" };
+  // Someone is shopping in the app right now: do not take the screen from them.
+  if (app && probe.wakefulness === "Awake" && probe.focus === COUPANG_PACKAGE) return { ok: false, reason: "app-in-use" };
   return { ok: true };
 }
 
@@ -398,6 +411,7 @@ export const EXTRACTORS = Object.freeze({
 /** Shown with every result of an engine (where its numbers need a caveat). */
 export const ENGINE_NOTES = Object.freeze({
   aliexpress: "aliexpress prices are what a logged-out visitor sees (they can include new-customer deals): check the item page before quoting a price",
+  coupang: "coupang prices are what the signed-in Coupang app shows (they can include member or coupon prices); search words the app highlights in a name are filled in from the query, unreadable ones show as …; url is a Coupang search for the product's name for a person to open, not the product page",
 });
 
 // ---------------------------------------------------------------- config / IO
@@ -413,6 +427,7 @@ export function loadConfig(file) {
     if (!/^[A-Za-z0-9._:-]+$/.test(serial)) throw new Error(`bad serial for ${d.name}`);
     if (d.via !== undefined && (typeof d.via !== "string" || !/^[A-Za-z0-9._@-]+$/.test(d.via))) throw new Error(`bad via for ${d.name}`);
     if (d.ssh_port !== undefined && !(Number.isInteger(d.ssh_port) && d.ssh_port > 0 && d.ssh_port < 65536)) throw new Error(`bad ssh_port for ${d.name}`);
+    if (d.coupang_app !== undefined && typeof d.coupang_app !== "boolean") throw new Error(`coupang_app must be true or false for ${d.name}`);
     if (d.via && d.lease) throw new Error(`${d.name}: lease is not supported through via (device_lease.py needs a direct ssh target)`);
     cfg.devices.push({ ...d, serial });
   }
@@ -619,6 +634,56 @@ async function withPhoneChrome(cfg, dev, probe, fn) {
     }
     if (res.phonePort) await sshRun(dev, `${A} forward --remove tcp:${res.phonePort}`);
     for (const c of res.restore) await sshRun(dev, c);
+    if (res.leased) await leaseOp(cfg, dev, "release", sessionId);
+    mark("cleanup");
+  }
+}
+
+/**
+ * Run fn(adb, aborted) with an app engine on the phone: lease, wake, fn, then always
+ * give back the home screen (never leave the signed-in app in front), the screen
+ * state and the lease. The app is not force-stopped: that would silence its notifications.
+ */
+async function withPhoneApp(cfg, dev, probe, fn) {
+  const A = adbLine(dev);
+  const mark = cfg.mark || (() => {});
+  const sessionId = `phone-search-${process.pid}`;
+  const res = { leased: false, touched: false, aborted: false };
+  const adb = async (words) => {
+    const r = await sshRun(dev, `${A} ${words} ${NOIN} 2>/dev/null\n`, 20000);
+    return r.out;
+  };
+  const work = async () => {
+    if (dev.lease) {
+      const l = await leaseOp(cfg, dev, "acquire", sessionId);
+      if (!l.ok) throw Object.assign(new Error(`lease busy: ${l.detail}`), { code: "busy" });
+      res.leased = true;
+      mark("lease");
+    }
+    if (res.aborted) return null;
+    res.touched = true;
+    if (probe.wakefulness !== "Awake") await adb("shell input keyevent KEYCODE_WAKEUP");
+    const out = await fn(adb, () => res.aborted);
+    mark("search");
+    return out;
+  };
+  let timer;
+  const deadline = new Promise((_, rej) => {
+    timer = setTimeout(() => { res.aborted = true; rej(new Error(`search on ${dev.name} exceeded ${cfg.deadline_ms} ms`)); }, cfg.deadline_ms);
+  });
+  const job = work();
+  try {
+    return await Promise.race([job, deadline]);
+  } finally {
+    clearTimeout(timer);
+    res.aborted = true;
+    // The step in flight ends first, so it cannot bring the app back after the home key.
+    await Promise.race([job.catch(() => {}), sleep(5000)]);
+    if (res.touched) {
+      await adb("shell input keyevent KEYCODE_HOME");
+      if (probe.wakefulness !== "Awake") await adb("shell input keyevent KEYCODE_SLEEP");
+      await adb(`shell ${UNINSTALL}`);
+    }
     if (res.leased) await leaseOp(cfg, dev, "release", sessionId);
     mark("cleanup");
   }
@@ -893,6 +958,12 @@ export class UsageCounter {
   }
 }
 
+/** Searches of an engine that reached (or may have reached) its site or app on a KST day. */
+export function liveUses(day, engine) {
+  const o = day?.by_engine?.[engine] ?? {};
+  return ["ok", "empty", "blocked", "login", "error"].reduce((s, k) => s + (Number.isFinite(o[k]) ? o[k] : 0), 0);
+}
+
 /** Totals over the last `days` KST days ending today (missing days count as zero). */
 export function summarizeUsage(dir, { days = 7, now = Date.now() } = {}) {
   days = Math.max(1, Math.min(366, Math.trunc(Number(days)) || 7));
@@ -928,6 +999,19 @@ export class PhoneSearch {
     this.state = Object.fromEntries(cfg.devices.map((d) => [d.name, {}]));
     this.cache = new Map();
     this.usage = usage ?? new UsageCounter(cfg);
+    // Per app engine, not per device: the devices share an account and a home IP, so a
+    // refusal on one must not send the next search to another.
+    this.apps = Object.fromEntries(APP_ENGINES.map((e) => [e, { busy: false, lastUsed: 0, cooldownUntil: 0, date: "", count: 0 }]));
+    this.runApp = searchCoupangApp;
+    this.withApp = withPhoneApp;
+  }
+
+  /** App searches of an engine today: the larger of the usage file (survives a restart) and this process's count. */
+  appUsesToday(engine, now = Date.now()) {
+    const date = kstDate(now);
+    const mine = this.apps[engine].date === date ? this.apps[engine].count : 0;
+    const dir = usageDir(this.cfg);
+    return Math.max(mine, dir ? liveUses(readUsageDay(dir, date), engine) : 0);
   }
 
   async status() {
@@ -967,15 +1051,21 @@ export class PhoneSearch {
     const hit = this.cache.get(key);
     if (hit && Date.now() - hit.at < this.cfg.cache_ttl_sec * 1000) return { ...hit.value, cached: true };
 
+    const app = APP_ENGINES.includes(engine);
+    if (app && this.appUsesToday(engine) >= this.cfg.app_daily_max) {
+      throw Object.assign(new Error(`${engine}: today's limit of ${this.cfg.app_daily_max} app searches is used up (KST day)`), { http: 503, usage: "no_device" });
+    }
     const pool = device ? this.cfg.devices.filter((d) => d.name === device) : this.cfg.devices;
     const now = Date.now();
     const optimistic = { adb: "device", adbEnabled: "1", lockDisabled: "true", ssid: this.cfg.home_ssids?.[0] };
     const assess = async (dev) => {
-      const st = this.state[dev.name];
-      const pre = eligibility(dev, optimistic, now, st, this.cfg); // config/state refusals: no ssh round trip
+      const a = app ? this.apps[engine] : null;
+      const st = a ? { ...this.state[dev.name], busy: this.state[dev.name].busy || a.busy, appLastUsed: a.lastUsed, appCooldownUntil: a.cooldownUntil }
+        : this.state[dev.name];
+      const pre = eligibility(dev, optimistic, now, st, this.cfg, engine); // config/state refusals: no ssh round trip
       if (!pre.ok) return { dev, verdict: pre };
       const probe = await probeDevice(dev);
-      return { dev, probe, verdict: eligibility(dev, probe, now, st, this.cfg) };
+      return { dev, probe, verdict: eligibility(dev, probe, now, st, this.cfg, engine) };
     };
     const candidates = [];
     if (this.cfg.pick === "order") {
@@ -993,6 +1083,8 @@ export class PhoneSearch {
       const why = Object.fromEntries(candidates.map((c) => [c.dev.name, c.verdict.reason]));
       throw Object.assign(new Error(`no device available: ${JSON.stringify(why)}`), { http: 503, usage: "no_device" });
     }
+    // Another app search may have started while this one was probing.
+    if (app && this.apps[engine].busy) throw Object.assign(new Error(`no device available: ${engine} app is busy`), { http: 503, usage: "no_device" });
     const probe = candidates.find((c) => c.dev === dev).probe;
     const st = this.state[dev.name];
     st.busy = true;
@@ -1001,7 +1093,14 @@ export class PhoneSearch {
     let last = t0;
     const mark = (name) => { const t = Date.now(); phases[name] = t - last; last = t; };
     try {
-      const page = await withPhoneChrome({ ...this.cfg, mark }, dev, probe, (ws) => searchOverCdp(ws, engine, query, { ...this.cfg, want: n, mark, resolve }));
+      const page = app ? await this.searchApp(engine, query, n, dev, probe, mark)
+        : await withPhoneChrome({ ...this.cfg, mark }, dev, probe, (ws) => searchOverCdp(ws, engine, query, { ...this.cfg, want: n, mark, resolve }));
+      if (page.captcha && app) {
+        throw Object.assign(new Error(`${engine} showed a refusal page on ${dev.name}; its app rests ${this.cfg.app_cooldown_sec}s`), { http: 503, usage: "blocked" });
+      }
+      if (page.login && app) {
+        throw Object.assign(new Error(`${engine} app on ${dev.name} asks for a login; a person has to sign in on the device`), { http: 502, usage: "login" });
+      }
       if (page.captcha) {
         st.cooldownUntil = Date.now() + this.cfg.cooldown_sec * 1000;
         throw Object.assign(new Error(`${engine} showed a CAPTCHA/block page on ${dev.name}; device resting ${this.cfg.cooldown_sec}s`), { http: 503, usage: "blocked" });
@@ -1026,6 +1125,27 @@ export class PhoneSearch {
     } finally {
       st.busy = false;
       st.lastUsed = Date.now();
+    }
+  }
+
+  /** One search in an app. A refusal or an unreadable screen rests the app engine, not the phone's Chrome. */
+  async searchApp(engine, query, n, dev, probe, mark) {
+    const a = this.apps[engine];
+    const date = kstDate(Date.now());
+    if (a.date !== date) Object.assign(a, { date, count: 0 });
+    a.count += 1;
+    a.busy = true;
+    const rest = (sec) => { a.cooldownUntil = Date.now() + sec * 1000; };
+    try {
+      const page = await this.withApp({ ...this.cfg, mark }, dev, probe, (adb, aborted) => this.runApp(adb, query, { want: n, sleep, shq, aborted }));
+      if (page.captcha || page.login) rest(this.cfg.app_cooldown_sec);
+      return page;
+    } catch (e) {
+      if (!["busy", "not-opened"].includes(e?.code)) rest(this.cfg.cooldown_sec); // those two: the app was never opened
+      throw e;
+    } finally {
+      a.busy = false;
+      a.lastUsed = Date.now();
     }
   }
 }

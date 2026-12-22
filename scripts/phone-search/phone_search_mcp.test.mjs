@@ -79,9 +79,8 @@ test("tool schema lists the same engines as the service (#3218)", () => {
   assert.deepEqual([...ENGINE_NAMES], [...ENGINES]);
   assert.deepEqual(TOOL.inputSchema.properties.engine.enum, [...ENGINES]);
   assert.equal(TOOL.inputSchema.properties.engine.default, "naver");
-  assert.match(TOOL.description, /\(naver_shopping, aliexpress\)/);
-  assert.ok(!TOOL.inputSchema.properties.engine.enum.includes("coupang"), "coupang is off (#3256)");
-  assert.match(TOOL.description, /no Coupang engine/);
+  assert.match(TOOL.description, /\(naver_shopping, aliexpress, coupang\)/);
+  assert.match(TOOL.description, /coupang reads the signed-in Coupang app .* daily limit/);
   assert.equal(searchTarget({ query: "보조배터리", engine: "naver_shopping", n: 5 }), "/search?q=%EB%B3%B4%EC%A1%B0%EB%B0%B0%ED%84%B0%EB%A6%AC&engine=naver_shopping&n=5");
 });
 
