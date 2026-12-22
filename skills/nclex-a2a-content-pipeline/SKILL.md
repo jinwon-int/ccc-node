@@ -26,6 +26,8 @@ description: Drive a jinwon-int/nclex content PR through the full narrow-gate A2
   `(set -a; . /root/.a2a-broker-edge.env; set +a; <명령>)`처럼 source한 서브셸에서
   `A2A_EDGE_SECRET` env로만 넘긴다. 옛 경로 `packages/broker/.env`의 `EDGE_SECRET`은
   그 호스트에 없을 수 있으니, 쓰기 전에 변수 이름만 확인한다(`sed -E 's/=.*/=<redacted>/'`).
+- 보낼 때는 `--wait`로 끝까지 기다리고 시간표를 남긴다(§4-3). 체크아웃이 오래돼 `--help`에
+  `--wait`가 없거나, 이미 보낸 태스크 하나만 볼 때는 `watch-task.sh`를 쓴다(§2-3).
 - 신뢰 워커는 keyring `refs/a2a-public-keyring.json` 등록 노드만 — 레인별 등록
   목록은 키링 파일이 정본이고 저자 노드는 구조적 제척. **미등록 노드의 PASS는
   `a2a/receipts`에서 무효** — 디스패치 전 등록 여부를 확인한다.
@@ -189,11 +191,40 @@ T2 레인은 **역할마다 lineage 1개**에 묶는다(PR×역할). lineage는 
    (a2a-nexus 체크아웃 `8fc5f328` 이후). 하나라도 잘못되면 아무것도 나가지 않는다.
    ```bash
    node scripts/a2a-dispatch-round.mjs --manifest pr<a>.json --manifest pr<b>.json --dry-run
-   node scripts/a2a-dispatch-round.mjs --manifest pr<a>.json --manifest pr<b>.json --verify --json
    ```
+   실제 발송은 §4-3의 명령에 `--manifest`를 여러 번 준다.
    `NOT STARTED`는 브로커 문제로 멈춘 라운드다. 원인을 확인하고 같은 명령을 다시 실행한다.
 5. 그 뒤는 PR마다 따로 진행한다. 한 PR의 BLOCK이 다른 PR을 막지 않는다. 처음 다섯 묶음은
    전체 시간과 라운드별 시간의 합, 실패한 레인 수를 a2a-nexus #2669에 적는다(노드 이름 제외).
+
+### 4-3. 보내고 끝까지 기다리기 + 시간표 (a2a-nexus #2669)
+
+terminology와 content 라운드 모두 같다. 체크아웃은 a2a-nexus `b1ce03ea` 이후여야 한다.
+
+1. manifest를 브로커 호스트로 옮길 때는 `scp -p`를 쓴다. 파일의 저장 시각이 「보내기 전」
+   시간의 시작점이라, `-p` 없이 옮기면 승인 대기가 사라져 보인다. 승인 뒤에 파일을 다시
+   저장하지 않는다.
+2. 브로커 호스트에서 분리 실행한다(`<w>`는 디스패치 작업장, `<r>`는 라운드 이름):
+   ```bash
+   (set -a; . /root/.a2a-broker-edge.env; set +a; umask 077; nohup node scripts/a2a-dispatch-round.mjs \
+     --manifest <w>/<r>.json --wait --tasks-dir <w>/<r>-out --json > <w>/<r>.result.json 2> <w>/<r>.log &)
+   ```
+   진행은 `<r>.log`에 상태가 바뀔 때마다 한 줄씩 남는다. `<r>.result.json`이 채워지면 끝난 것이다.
+   중간에 끊겼으면 같은 명령을 다시 실행한다. 이미 만든 레인은 새로 만들지 않고 이어서 기다린다.
+3. **종료코드 1은 도구 오류가 아닐 수 있다.** BLOCK이나 실패한 레인이 있어도 1이다.
+   `jq '.wait.rounds[] | {roundId, ready, missing}' <w>/<r>.result.json`으로 이유를 보고,
+   `review_verdict_failed`면 §2-4를 따른다. `wait` 항목이 아예 없으면 발송이 덜 된 것이니
+   `results`의 `failed` 레인부터 본다.
+4. `<r>-out/`에 레인별 전체 태스크 JSON이 있다. §5의 receipt는 여기서 만든다. 프롬프트와
+   결과가 들어 있으니 그 호스트 밖으로 옮기거나 붙여 넣지 않는다.
+5. **처음 20개 라운드는 시간표를 모은다.** 아래 출력만 a2a-nexus #2669에 코멘트로 올린다.
+   레인 이름, 상태, 초 단위 시간만 나온다. 노드 이름과 PR 번호를 덧붙이지 않는다.
+   ```bash
+   jq -r '.wait.rounds[].lanes[] | [(.id|split(":")|last), .status, ((.beforeSendMs,.queueMs,.workMs,.modelMs,.detectMs)
+     | if . == null then "-" else (./1000|round) end)] | @tsv' <w>/<r>.result.json
+   ```
+   칸 순서: 레인 · 상태 · 보내기 전 · 줄 서기 · 작업 · 모델 · 알아채기.
+   코멘트가 20개 모이면 더 올리지 않는다.
 
 ## 5. receipt 게시와 마감
 
