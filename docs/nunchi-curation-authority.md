@@ -33,7 +33,10 @@ passes add and update, deletion is a human-confirmed proposal.
 | schema migration | first open | backfill derived columns (`mutability`) | `nunchi.py` `_migrate_gate_cols` |
 
 A lower-rank fact never closes a higher-rank one (G2), so an agent inference cannot bury a user
-statement through G1 or B2. B2 also never closes a constraint: constraints are retired only by the
+statement through G1 or B2. The prompt of a run nobody attends is not a user statement: a
+`user-stated` item from one is stored at rank 1 and closes nothing
+([#3286](nunchi-recall.md#an-unattended-jobs-prompt-is-not-the-owner-speaking-3286)).
+B2 also never closes a constraint: constraints are retired only by the
 owner commands below (`constraints-triage`, `supersede`, `merge`, `retire`) and, opt-in per node, by the
 session-constraint idle TTL, which ages only `session:*` constraints (#2838). G1 skips a protected candidate
 and takes the next best; B2 instead closes nothing when its best match is protected, because the

@@ -415,7 +415,7 @@ class ClaudeSessionFrameRoutingMixin:
                 raise
             if self._held_result is not held:
                 return
-            self._held_result = None
+            self._clear_held_result()
             if held.active.finished or self._closed:
                 # The waiter gave up (stall release, cancellation, close)
                 # before the grace ran out: nothing is left to complete, but
@@ -454,13 +454,25 @@ class ClaudeSessionFrameRoutingMixin:
         self._cancel_held_result()
         await self._deliver_unsolicited(held.raw, held.message.session_id)
 
+    def _clear_held_result(self) -> None:
+        """Forget the parked result; the run ahead is over only now (#3274).
+
+        A park counts as a run at work, so the waiting turn's admission bound
+        starts when the park ends. Counting from the ResultMessage would charge
+        the turn for the grace, and a wait expiring between the completion and
+        its read would interrupt a turn that already has its answer.
+        """
+
+        self._held_result = None
+        self._unsolicited_ended_at = time.monotonic()
+
     def _take_held_result(self) -> _HeldResult | None:
         """Detach the parked result and stop its timer; the caller owns it."""
 
         held = self._held_result
         if held is None:
             return None
-        self._held_result = None
+        self._clear_held_result()
         timer = held.timer
         if timer is not None and not timer.done():
             timer.cancel()

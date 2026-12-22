@@ -23,6 +23,7 @@ import asyncio
 from collections import deque
 from collections.abc import AsyncIterator
 import sys
+import time
 import unittest
 import uuid
 
@@ -80,6 +81,7 @@ from telegram_bot.core.agent_runtime import (  # noqa: E402
     TextDeltaEvent,
 )
 from telegram_bot.core.claude_runtime import ClaudeRuntime, ClaudeSession  # noqa: E402
+from telegram_bot.core.pending_run import PendingRunProgress  # noqa: E402
 from telegram_bot.core.project_chat_turn_consumer import (  # noqa: E402
     TurnEventDirective,
     TurnStreamOutcome,
@@ -1353,11 +1355,11 @@ class ClaudeRuntimeUnsolicitedTests(unittest.IsolatedAsyncioTestCase):
         client.turn_scripts.append("hang")
         turn = asyncio.create_task(
             self._consume_behind_autonomous_run(
-                session, admission_timeout_seconds=0.05, silent_stall_seconds=0.05
+                session, admission_timeout_seconds=0.1, silent_stall_seconds=0.1
             )
         )
         await _wait_until(lambda: client.queries == ["owner question"])
-        await asyncio.sleep(0.3)  # several admission bounds, one silent tool
+        await asyncio.sleep(0.35)  # several admission bounds, one silent tool
         self.assertFalse(turn.done())
         self.assertEqual(client.interrupts, 0)
 
@@ -1369,6 +1371,41 @@ class ClaudeRuntimeUnsolicitedTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(seen[-1], CompletionEvent)
         self.assertEqual(client.interrupts, 0)
         self.assertEqual(self.delivered, [])
+
+    async def test_answer_queued_as_the_admission_wait_expires_is_delivered(
+        self,
+    ) -> None:
+        """#3274: the grace completes the turn just before its wait expires."""
+
+        session, client = await self._start_session()
+        session.set_unsolicited_handler(self._handler)
+        session._merged_turn_grace_seconds = 0.15
+        ask = session.pending_run_progress
+        stalls = 0
+
+        def ask_then_stall() -> PendingRunProgress | None:
+            nonlocal stalls
+            if session._held_result is not None and not stalls:
+                stalls += 1
+                # Blocks the loop once the wait is re-armed, so the grace timer
+                # and the later wait timer come due in the same loop pass.
+                asyncio.get_running_loop().call_soon(time.sleep, 0.2)
+            return ask()
+
+        session.pending_run_progress = ask_then_stall
+        client.emit_assistant("autonomous progress")
+        await _wait_until(lambda: session._unsolicited_inflight)
+        client.turn_scripts.append("hang")
+        turn = asyncio.create_task(
+            self._consume_behind_autonomous_run(session, admission_timeout_seconds=0.1)
+        )
+        await _wait_until(lambda: client.queries == ["owner question"])
+        client.emit_result(result="merged answer")
+        outcome, seen = await asyncio.wait_for(turn, timeout=2.0)
+        self.assertEqual(stalls, 1)
+        self.assertIs(outcome, TurnStreamOutcome.COMPLETED)
+        self.assertIsInstance(seen[-1], CompletionEvent)
+        self.assertEqual(client.interrupts, 0)
 
     async def test_autonomous_run_gone_quiet_still_hits_a_bound(self) -> None:
         session, client = await self._start_session()
@@ -1424,11 +1461,15 @@ class ClaudeRuntimeUnsolicitedTests(unittest.IsolatedAsyncioTestCase):
         assert progress is not None
         self.assertEqual((progress.running, progress.quiet_seconds), (True, 0.0))
 
+        # The admission bound counts from the end of the park, not of the run.
+        assert session._unsolicited_ended_at is not None
+        session._unsolicited_ended_at -= 100
         client.emit_assistant("user answer")
         await _wait_until(lambda: session._held_result is None)
         progress = session.pending_run_progress()
         assert progress is not None
         self.assertFalse(progress.running)
+        self.assertLess(progress.quiet_seconds, 50)
         client.emit_result(result="user answer")
         await asyncio.wait_for(turn_task, timeout=2.0)
 
