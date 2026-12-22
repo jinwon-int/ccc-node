@@ -145,6 +145,38 @@ context reference, not matched) 17 carry a real finding and are rightly kept, 3 
 the rules miss. `claude/hooks/nunchi/meta-records.test.sh` pins the behaviour on a synthetic
 fixture.
 
+## An unattended job's prompt is not the owner speaking (#3286)
+
+Source rank 3 means the owner said it, and the task-progress and constraint age sweeps skip such a
+row. In a `claude -p` run (timers, pipelines) the "user" turn is the job's own prompt, so one-off
+instructions like "keep the output under 800 characters" were stored as owner rules and injected
+at every session start.
+
+Claude Code marks its transcript records with `entrypoint`: `sdk-cli` for `claude -p`, `sdk-py` for
+the bridge, `cli` for a terminal session. When **every** marked record says `sdk-cli`, `ingest()`
+reads a `user-stated` item as the job's prompt:
+
+- it is stored at rank 1, without the G2 review flag — there is no owner statement to verify;
+- a `constraint` or `preference` is stored as an `observation`: searchable, never injected, closed
+  after `NUNCHI_OBSERVATION_TTL_DAYS` (7);
+- it closes nothing through G1 or B2: "report once the check is 완료" is not a completion;
+- it is counted in `unattended_user_stated=` on the summary line.
+
+What the run measured or inferred itself is stored as before. So is everything from an attended or
+mixed transcript (a person resumed the session), one without the marker (older CLI, other
+providers), and a feed that passes no transcript. A `claude -p` typed by hand counts as unattended,
+because its transcript looks the same. Rows already in a store are not touched; closing them is a
+separate, owner-approved step.
+
+Knob: `NUNCHI_UNATTENDED_GATE` (on; `0`/`false`/`off`/`no` = store them as before).
+
+Read-only measurement on ten nodes, 30 days to 2026-12-22: these runs produced 445 facts, 121 of
+them at rank 3 — 71% of the 170 new rank-3 facts. None of the 445 had closed another fact, so that
+rule is preventive. On one node they were 94 of 216 open constraints and 45 of the 66 constraint
+lines injected at session start; with their prompts stored this way the same budget would carry 51
+lines, none from a job. `claude/hooks/nunchi/unattended-runs.test.sh` pins the behaviour on a
+synthetic fixture.
+
 ## Point-in-time recall, citations and `why` (#2464 제안 3, #2466)
 
 All LLM-free except the one dialectic call that already existed.
