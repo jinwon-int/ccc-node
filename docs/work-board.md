@@ -147,6 +147,29 @@ a shared tracking issue. `--replace` cannot be combined with `--note`.
 `gh-pr-flow` (approval requests) and `bridge-safe-detached-run` (scheduled
 checks) tell agents when to leave one.
 
+## Pilot cap
+
+Owner rule of 2026-12-22. Every pilot or observation ends in one more owner
+decision, so the fleet limits how many run at once and settles the end up front:
+
+1. The proposal that starts a pilot names the pass criterion, the end time and
+   what happens on a miss (switch off, clean up, close the issue). One approval
+   covers all of it. On a miss, or when nothing used the pilot, the node carries
+   out that approved ending and reports the result. Widening is a new question.
+2. At most **20** pilots and observations fleet-wide and **2** per node. At the
+   cap, nothing new starts.
+3. An issue that only waits for a flake to come back is closed with its reopen
+   condition, and reopened when it does.
+4. Judgements are asked together on Monday 10:00 KST. Safety and outages are not
+   held back.
+5. No new `ccc-node` features from 2026-12-28 to 2027-01-25 (KST). Exceptions and
+   the list for later ideas: #3288.
+
+The page shows the count in the summary (`관찰·판정 (상한 20)`) and per node above
+the 날짜 대기 table. The count is an estimate: it reads the marker's `next` for
+words such as 판정 · 관찰 · 시범 · 재측정 · 재발. The page reports; it does not
+block anything. Nodes learn the rule from `claude/hooks/lib/tools-fleet-notes.txt`.
+
 ## Install (hub node)
 
 ```bash
