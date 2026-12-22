@@ -100,18 +100,24 @@ Required shape:
 - `A2A_NATIVE_NODE_BIN` points at the Termux native glibc-runner Node wrapper.
 - `A2A_WORKER_ROOT/dist/worker.js` exists and is launched by that native Node.
 - `A2A_CLAUDE_CODE_BIN` points at the native Claude wrapper.
-- `OPENCLAW_BIN` and `A2A_OPENCLAW_ANALYSIS_BIN` both point at the same bridge
-  file, one of:
-  - `claude-a2a-analysis-bridge.mjs` — read-only analysis only, or
-  - `claude-a2a-patch-bridge.mjs` — intent-aware superset (a2a-nexus #1021):
-    identical analysis behavior plus a deterministic single-shot GitHub PATCH
-    path. To enable single-shot, also set `A2A_CLAUDE_CODE_PATCH_MODE=single-shot`
-    (the checker fails closed if this is set without the patch bridge).
+- `OPENCLAW_BIN` and `A2A_OPENCLAW_ANALYSIS_BIN` both point at the same file,
+  `claude-a2a-analysis-bridge.mjs`, which answers analysis tasks.
+- `A2A_PIRI_PATCH_BIN` (optional) points at `claude-a2a-patch-bridge.mjs`, which
+  runs GitHub patch tasks. Without it the worker has no bridge for them, and
+  `check` prints `patchBridge=none`. To enable the deterministic single-shot
+  path, also set `A2A_CLAUDE_CODE_PATCH_MODE=single-shot` (the checker fails
+  closed if this is set without the patch bridge).
+- No analysis key points at a patch bridge: not the two above, and not
+  `A2A_DANSO_ANALYSIS_BIN`, `A2A_PIRI_ANALYSIS_BIN` or `A2A_HERMES_ANALYSIS_BIN`,
+  which the task handler tries first. The patch bridge used to answer analysis
+  tasks too (a2a-nexus #1021); since a2a-nexus #2621 it refuses them, and a
+  worker wired that way stops advertising `canAnalyze`.
 - `BROKER_URL=http://127.0.0.1:18790` so the worker uses the local tunnel to the
   broker instead of embedding remote broker details in the launcher.
 - `WORKER_MODE=persistent` and `WORKER_METADATA_JSON` includes
-  `runtime=claude-code`, `harness=claude`, and an `adapter` that matches the
-  wired bridge (`claude-a2a-analysis-bridge` or `claude-a2a-patch-bridge`).
+  `runtime=claude-code`, `harness=claude`, and
+  `adapter=claude-a2a-analysis-bridge` (the analysis bridge, also when a patch
+  bridge is wired).
 - Env hygiene is enabled:
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_GROWTHBOOK=1`, and
   `USE_BUILTIN_RIPGREP=0`.
