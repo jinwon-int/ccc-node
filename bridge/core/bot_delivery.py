@@ -345,7 +345,7 @@ class BotDeliveryMixin:
                 logger.warning(f"Failed to send file {p}: {e}")
         if withheld:
             logger.warning("Withheld %d login or secret file(s) named in an answer", withheld)
-            await bot.send_message(chat_id, f"🔒 {withheld} file(s) not sent: logins and secrets stay on the host.")
+            await bot.send_message(chat_id, f"🔒 {withheld} file(s) not sent: a login or secret, or could not be checked.")
 
     async def _maybe_prompt_outside_files(
         self, chat_id: int, user_id: Optional[int], outside_paths: List[FilePath]

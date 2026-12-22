@@ -49,6 +49,13 @@ _SECRET_NAME_RE = re.compile(
     r"\.(?:json|jsonl|ndjson|ya?ml|xml|txt|csv|tsv|log)"
 )
 _COMPRESSION_SUFFIX_RE = re.compile(r"\.(?:gz|bz2|xz)$")
+# Login and key files that are no deliverable on their own (``.env``, a private
+# key) but travel inside an archive of a project or a home directory.
+_SECRET_MEMBER_RE = re.compile(
+    r"\.env(?:\.(?!example$|sample$|template$|dist$).+)?"
+    r"|\.netrc|\.git-credentials|\.pgpass|\.pypirc|credentials|id_(?:rsa|dsa|ecdsa|ed25519)"
+    r"|.+\.(?:pem|key|p12|pfx|jks|keystore)"
+)
 
 _TEXT_SUFFIXES = frozenset(
     {
@@ -94,7 +101,8 @@ def is_secret_path(path: PurePath) -> bool:
             return True
         if parent == ".config" and _GH_CONFIG_DIR_RE.fullmatch(directory):
             return True
-    return _SECRET_NAME_RE.fullmatch(_COMPRESSION_SUFFIX_RE.sub("", parts[-1])) is not None
+    name = _COMPRESSION_SUFFIX_RE.sub("", parts[-1])
+    return bool(_SECRET_NAME_RE.fullmatch(name) or _SECRET_MEMBER_RE.fullmatch(name))
 
 
 def holds_secret(path: PurePath, data: bytes) -> bool:

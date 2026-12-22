@@ -118,7 +118,7 @@ def test_a_login_file_leaves_no_spool_copy_and_the_line_says_why(tmp_path: Path,
     assert caught.value.reason == "secret"
     assert list(spool.iterdir()) == []
     assert outbound.not_sent_line("hosts.yml", "secret") == (
-        "🔒 로그인·비밀 파일로 보여 첨부하지 않았습니다: hosts.yml"
+        "🔒 로그인·비밀 파일로 보이거나 확인할 수 없어 첨부하지 않았습니다: hosts.yml"
     )
 
 

@@ -553,7 +553,7 @@ under `PROJECT_ROOT` — follows the answer. Matrix-specific:
   `O_NOFOLLOW`; a muted room uploads nothing until it reopens. A login or
   secret file is not uploaded (#3309, `core/credential_files.py`; the rule
   is described in `docs/hande-frontend.md`): the room gets
-  `🔒 로그인·비밀 파일로 보여 첨부하지 않았습니다: <name>` instead.
+  `🔒 로그인·비밀 파일로 보이거나 확인할 수 없어 첨부하지 않았습니다: <name>` instead.
 - **Direct rooms only**: a family room gets one notice instead — an
   owner-host file never lands where other people read.
 - **Bounded**: at most 10 files per turn; each under 50 MB or the

@@ -188,7 +188,7 @@ prompt-level guard; tool use in the turn is still governed by the node's normal 
     directory (`.ssh`, `.aws`, `.config/gh`, `secrets`, …) or with a login name (`auth.json`,
     `*credentials*.json`, `cookies.txt`, …); text that holds a credential-shaped value or is
     nothing but one token; text over 8 MiB, which is not read; a zip or tar archive with a
-    member of such a name. The answer says `🔒 로그인·비밀 파일로 보여 첨부하지 않았습니다: <name>`,
+    member of such a name or with an `.env`, `.netrc` or key file (`*.pem`, `id_rsa`, …). The answer says `🔒 로그인·비밀 파일로 보이거나 확인할 수 없어 첨부하지 않았습니다: <name>`,
     and neither the log nor the room is told what matched. Images, PDFs, office documents and
     the text inside archives are not read: this stops accidents, not a deliberate leak.
 

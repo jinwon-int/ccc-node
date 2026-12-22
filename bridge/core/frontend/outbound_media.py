@@ -20,7 +20,7 @@ from telegram_bot.core.credential_files import holds_secret, is_secret_path
 
 # The ``reason`` of a login or secret file, and what the room is told (#3309).
 SECRET_FILE = "secret"
-FILE_WITHHELD = "🔒 로그인·비밀 파일로 보여 첨부하지 않았습니다: {name}"
+FILE_WITHHELD = "🔒 로그인·비밀 파일로 보이거나 확인할 수 없어 첨부하지 않았습니다: {name}"
 
 
 class OutboundMediaError(RuntimeError):

@@ -215,6 +215,18 @@ def test_an_archive_is_judged_by_its_member_names(tmp_path: Path, name: str, mak
     assert _reason(_write(tmp_path, f"c/{name}", make(["conf/auth.json"])), tmp_path) == "secret"
 
 
+@pytest.mark.parametrize(
+    "member", [".env", "app/.env.local", ".git-credentials", "home/.netrc", "tls/server.key", "tls/server.pem", "id_ed25519"]
+)
+def test_an_archive_with_a_key_or_env_file_is_withheld(tmp_path: Path, member: str) -> None:
+    assert _reason(_write(tmp_path, "project.zip", _zip(["src/app.py", member])), tmp_path) == "secret"
+
+
+def test_an_archive_of_ordinary_source_goes_out(tmp_path: Path) -> None:
+    names = [".env.example", "src/env.py", "docs/keys.md", "monkey", "package.json", "tokenizer.json"]
+    assert _reason(_write(tmp_path, "project.zip", _zip(names)), tmp_path) is None
+
+
 def test_an_archive_that_unpacks_too_far_to_check_is_withheld(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

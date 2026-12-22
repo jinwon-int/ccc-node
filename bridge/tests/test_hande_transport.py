@@ -1547,7 +1547,7 @@ async def test_attachment_out_withholds_a_login_file_and_still_sends_the_report(
             {"type": "attachment_ack", "turn_id": "t-o9", "sha256": frame["attachment"]["sha256"][:12]}
         )
         result = await bot.recv_kind("result")
-        assert result["text"] == "done\n\n🔒 로그인·비밀 파일로 보여 첨부하지 않았습니다: auth.json"
+        assert result["text"] == "done\n\n🔒 로그인·비밀 파일로 보이거나 확인할 수 없어 첨부하지 않았습니다: auth.json"
         signals = served.transport.health_signals()
         assert signals["attachments_out_withheld"] == 1
         assert signals["attachments_out_failed"] == 0 and signals["attachments_out_sent"] == 1
