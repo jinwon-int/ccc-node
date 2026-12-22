@@ -510,6 +510,12 @@ directories and symlinks are never touched. Kill switch:
 `CCC_SPAN_LEDGER_ENABLED=false` (default `true`); `CCC_USAGE_METER_ENABLED=false`
 turns spans off together with the meter and the cost ledger.
 
+**Danso turns.** A turn whose main provider is Danso writes the same `turn`
+span from the worker's terminal event: model, duration, token counts (input
+includes cached input) and outcome. Danso reports no price, so `ccc.cost_usd` is
+absent and the turn is left out of the cost-ledger cross-check. A failed turn
+carries its error code and no tokens. Danso tool calls are not recorded.
+
 ### Tool spans (#2684 slice 2)
 
 Source: the SDK frame stream the bridge already observes

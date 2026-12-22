@@ -71,6 +71,7 @@ from telegram_bot.core.request_lifecycle import (
     RequestPhase,
     TerminalAttemptKind,
 )
+from telegram_bot.core.span_ledger import turn_span_from_danso_event
 from telegram_bot.core.usage import claude_endpoint_host
 from telegram_bot.core.usage_meter import MODE_INTERACTIVE
 from telegram_bot.core.sdk_text import TERMINAL_STALL_NOTICE, is_edge_block_message
@@ -883,6 +884,36 @@ class ProjectChatProcessMixin:
 
         setter(observe_sdk_frame)
 
+    def _record_danso_turn_span(
+        self, session: Any, request: Any, transition: Any, *, now: float
+    ) -> None:
+        """One body-free ``turn`` span per finished Danso turn (#2684).
+
+        Claude turns get theirs from the SDK result frame; Danso has none, so a
+        node whose main session runs on Danso reported zero turns to the fleet
+        rollup. Never blocks the turn.
+        """
+
+        ledger = getattr(self, "_span_ledger", None)
+        if (
+            ledger is None
+            or getattr(self._config, "agent_provider", "claude") != "danso"
+            or not isinstance(transition, (ResultTransition, ErrorTransition))
+        ):
+            return
+        try:
+            ledger.record(
+                turn_span_from_danso_event(
+                    transition.event,
+                    session_id=session.session_id,
+                    model=request.model or getattr(self._config, "danso_model", None),
+                    duration_s=now - request.started_at,
+                    end_ts=self._clock.time(),
+                )
+            )
+        except Exception:
+            logger.debug("Danso turn span record failed", exc_info=True)
+
     async def _agent_progress_loop(self, request: _PendingRequest) -> None:
         """Keep provider-neutral turns visibly alive between runtime events."""
         try:
@@ -1358,6 +1389,7 @@ class ProjectChatProcessMixin:
             if _observer is not None:
                 _observer.observe(event, session_id=session.session_id)
             transition = turn_state.observe(event, observed_at=now)
+            self._record_danso_turn_span(session, progress_request, transition, now=now)
             if isinstance(transition, ToolStartedTransition):
                 # Body-free, fail-open: did the agent use a recommended skill?
                 observe_advice_tool(
