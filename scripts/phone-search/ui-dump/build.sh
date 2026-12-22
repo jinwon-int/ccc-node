@@ -31,7 +31,7 @@ public class AccessibilityNodeInfo {
   public boolean isVisibleToUser() { return false; }
 }
 J
-javac --release 11 -d "$tmp/stub" $(find "$tmp/src" -name '*.java')
+javac --release 11 -d "$tmp/stub" "$tmp"/src/android/app/*.java "$tmp"/src/android/graphics/*.java "$tmp"/src/android/view/accessibility/*.java
 javac --release 11 -g:none -cp "$tmp/stub" -d "$tmp/out" UiDump.java
 java -cp "$tmp/r8.jar" com.android.tools.r8.D8 --release --min-api 34 --classpath "$tmp/stub" --output "$tmp/dex" "$tmp/out/UiDump.class" >&2
 {
