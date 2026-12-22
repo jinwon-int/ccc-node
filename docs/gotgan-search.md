@@ -114,6 +114,46 @@ That is 115 times faster than the schema 1 mode with comparable answers. The
 time barely depends on the size: 11 ms for 105,485 rows, 13 ms for 256,744.
 A command-line call adds about 0.1 s to start Python.
 
+## Whole answers (2026-12-22)
+
+The tests above ask whether the right conversation is found. This one asks
+whether a question gets an answer: `nunchi.py dialectic` on the 48 questions of
+the weekly bench, then the Wiki step where nunchi has none. Five of the 48 ask
+for things that do not exist; every run below refused all five.
+
+| Node A, excerpts from | nunchi | Wiki step | no answer | answer step, median |
+|---|---|---|---|---|
+| schema 1 and MemPalace (`both`) | 17 | 11 | 15 | 15 s |
+| **schema 2 and MemPalace (`both`)** | 16 | 14 | 13 | 14 s |
+| MemPalace only | 13 | 17 | 13 | 13.5 s |
+| schema 1 only | 6 | 21 | 16 | 5 s |
+| **schema 2 only (`gotgan`)** | 7 | 24 | 12 | **4 s** |
+
+| Two more nodes: nunchi / Wiki step / no answer | Node C | Node D |
+|---|---|---|
+| schema 1 and MemPalace, weekly run of the day before | 19 / 14 / 10, 22 s | 8 / 20 / 15, 10 s |
+| **schema 2 and MemPalace** | 13 / 14 / 15, 22 s (one row failed) | 10 / 22 / 11, 9 s |
+| **schema 2 only** | 10 / 22 / 11, **4 s** | 6 / 25 / 12, **3 s** |
+
+- **Answers.** On these three nodes schema 2 alone answered 94 of 129
+  questions, schema 2 with MemPalace 89. In November schema 1 alone answered 84
+  and made up one answer, which is why no node uses gotgan alone yet.
+- **Time.** Reading excerpts takes 6.6 s with MemPalace and 0.026 s with gotgan
+  (node A). `both` waits for MemPalace, so an answer gets faster only on a node
+  that no longer calls it.
+- **Chance.** Each row is one run, and a difference of two or three is chance.
+  Node C's fall from 19 to 13 is not the new code: 18 of its questions, asked
+  three times each with the old and the new code in the same minutes, got 34
+  answers out of 54 from both. The model accepts the same evidence once and
+  refuses it the next time.
+- **MemPalace had seen the answers.** It keeps nunchi's own earlier calls: 820
+  to 1,440 sessions per node, with 42 of the 43 answerable questions and the
+  answers given then. On node A, 10 of the 13 questions it answered had such a
+  session among their excerpts. gotgan does not store these calls, so to it a
+  bench question is as new as any other. That, and the tool output described
+  above, is why nunchi itself answers more with MemPalace and the Wiki step
+  answers more without it.
+
 ## Tried and left out
 
 | Idea | Result on the tuning half |
