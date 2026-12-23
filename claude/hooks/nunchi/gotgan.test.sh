@@ -231,6 +231,46 @@ print(c.execute("SELECT COUNT(*) FROM stok WHERE stok MATCH ?", ("\"자전\"",))
 PY
 )" = "0 0" ]'
 
+# ---- 6f''. the caller's own conversation (#3327) -------------------------------------
+# What is still in the caller's context is left out; what a compaction dropped is not.
+OWN="0f0e0d0c-1111-2222-3333-444455556666"
+THREAD="0a0b0c0d-7777-8888-9999-000011112222"
+python3 - "$TMP/claude/v2" "$TMP/codex" "$OWN" "$THREAD" <<'PY'
+import json, os, sys
+root, codex, own, thread = sys.argv[1:5]
+def say(text, minute, kind="user", session=own):
+    return {"type": kind, "sessionId": session, "timestamp": f"2026-10-20T01:{minute:02d}:00.000Z",
+            "message": {"content": text}}
+def w(path, rows):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in rows))
+w(f"{root}/{own}.jsonl", [
+    say("은하수표식 압축 전 이야기", 1),
+    {"type": "system", "subtype": "compact_boundary", "sessionId": own, "timestamp": "2026-10-20T01:05:00.000Z"},
+    say("은하수표식 압축 뒤 이야기", 6),
+    say('인용문 "subtype":"compact_boundary" 은하수표식', 7, "assistant")])
+w(f"{root}/{own}/subagents/agent-a.jsonl", [say("은하수표식 하위 작업 지시", 8)])
+w(f"{root}/older.jsonl", [say("은하수표식 지난 대화", 0, session="older")])
+w(f"{root}/fresh.jsonl", [say("은하수표식 압축 없는 대화", 9, session="fresh-session-id")])
+w(f"{codex}/rollout-2026-10-20T01-00-00-{thread}.jsonl", [
+    {"type": "response_item", "timestamp": "2026-10-20T01:01:00Z", "payload": {"type": "message", "role": "user",
+     "content": [{"type": "input_text", "text": "해왕성표식 압축 전"}]}},
+    {"type": "compacted", "timestamp": "2026-10-20T01:02:00Z", "payload": {"message": ""}},
+    {"type": "response_item", "timestamp": "2026-10-20T01:03:00Z", "payload": {"type": "message", "role": "user",
+     "content": [{"type": "input_text", "text": "해왕성표식 압축 뒤"}]}}])
+PY
+python3 "$GG" index claude "$TMP/claude" >/dev/null; python3 "$GG" index codex "$TMP/codex" >/dev/null
+unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID
+own() { CLAUDE_CODE_SESSION_ID="$OWN" python3 "$GG" search "$@" -n 10; }
+ok "outside a session nothing is left out" '[ "$(hits 은하수표식 | wc -w)" = 4 ]'
+ok "what is still in the caller's context is left out, subagents included" 'out="$(own 은하수표식)"; ! grep -qE "압축 뒤|하위 작업|인용문" <<<"$out" && grep -q "지난 대화" <<<"$out"'
+ok "what a compaction dropped stays searchable" 'grep -q "압축 전 이야기" <<<"$(own 은하수표식)"'
+ok "--own searches all of it" 'grep -qE "압축 뒤|하위 작업|인용문" <<<"$(own 은하수표식 --own)"'
+ok "a conversation never compacted is left out whole" 'out="$(CLAUDE_CODE_SESSION_ID=fresh-session-id python3 "$GG" search 은하수표식 -n 10)"; ! grep -q "압축 없는 대화" <<<"$out" && grep -q "지난 대화" <<<"$out"'
+ok "a Codex thread is matched by the end of its file name" 'out="$(CODEX_THREAD_ID="$THREAD" python3 "$GG" search 해왕성표식 -n 10)"; grep -q "압축 전" <<<"$out" && ! grep -q "압축 뒤" <<<"$out"'
+ok "an unknown or odd session id changes nothing" '[ "$(CLAUDE_CODE_SESSION_ID="%" python3 "$GG" search 은하수표식 -n 10)" = "$(CLAUDE_CODE_SESSION_ID=nobody-here-1 python3 "$GG" search 은하수표식 -n 10)" ] && [ "$(CLAUDE_CODE_SESSION_ID="%" python3 "$GG" search 은하수표식 -n 10 | wc -l)" = 4 ]'
+
 # ---- 6f'. what must not leave (or enter) the store --------------------------------
 # Built at run time, so no secret-like or phone-like literal is committed.
 FAKE_KEY="gh""p_$(printf 'a1B2%.0s' 1 2 3 4 5 6 7 8)"

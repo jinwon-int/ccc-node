@@ -579,9 +579,10 @@ install-nunchi.sh --apply                              # mempalace (default) —
 ```
 
 `CCC_NUNCHI_VERBATIM_BACKEND` in the installer's environment is equivalent to
-the flag. `gotgan`/`both` add one managed cron line at `02:47` daily (30 min
-after the MemPalace `02:17` daily sweep, so the two transcript readers do not
-overlap even on a day's backlog; both were hourly before #2850) running
+the flag. `gotgan`/`both` add one managed cron line, hourly at `:27`. (#2850
+made both refreshes daily because of MemPalace's cost, 43 to 222 s a run; a
+gotgan run with nothing new takes 0.03 to 0.2 s, so #3327 made it hourly again
+and left the MemPalace sweep at `02:17`.) It runs
 `hooks/nunchi/gotgan-refresh.sh <provider> <transcript-dir>` under the same
 discipline as the MemPalace refresh: `nunchi.mode` gate, single-flight
 `flock`, hard `timeout` (`CCC_NUNCHI_GOTGAN_REFRESH_TIMEOUT_SEC`, default

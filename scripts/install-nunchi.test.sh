@@ -898,8 +898,8 @@ ok "default status reports verbatim_backend=mempalace and does not count the sha
   'st="$(run_install 2>&1)"; grep -q "^verbatim_backend: mempalace gotgan_cron=0" <<<"$st"'
 # shellcheck disable=SC2034
 out="$(run_install --apply --codex --verbatim-backend both 2>&1)"; rc=$?
-ok "--verbatim-backend both adds a managed :27 gotgan refresh beside the MemPalace sweep (4 managed lines)" \
-  '[ "$rc" = 0 ] && [ "$(grep -c "nunchi:#816" "$cron_store")" = 4 ] && grep -q "^47 2 \* \* \* .*gotgan-refresh.sh codex $codex_home/sessions .*nunchi:#816 gen=$want_gen$" "$cron_store" && grep -q "mempalace-refresh.sh codex" "$cron_store"'
+ok "--verbatim-backend both adds an hourly :27 gotgan refresh (#3327) beside the MemPalace sweep (4 managed lines)" \
+  '[ "$rc" = 0 ] && [ "$(grep -c "nunchi:#816" "$cron_store")" = 4 ] && grep -q "^27 \* \* \* \* .*gotgan-refresh.sh codex $codex_home/sessions .*nunchi:#816 gen=$want_gen$" "$cron_store" && grep -q "mempalace-refresh.sh codex" "$cron_store"'
 ok "gotgan line carries db/status/timeout/flock pins" \
   'grep "gotgan-refresh.sh" "$cron_store" | qgrep "GOTGAN_DB=$nunchi_home/gotgan.db CCC_NUNCHI_GOTGAN_STATUS=$nunchi_home/gotgan-refresh.status.json CCC_NUNCHI_GOTGAN_REFRESH_TIMEOUT_SEC=1500 CCC_NUNCHI_TIMEOUT_CLI="'
 ok "both: hand-installed gotgan-shadow line is retired" \

@@ -177,14 +177,25 @@ a first pass over the sign bits and an exact second pass over 300 candidates
 took 12.6 ms for 193,535 vectors, against 472 ms for the full scan, and kept
 95.8% of the exact top ten.
 
+## The caller's own conversation (#3327)
+
+The refresh runs every hour, so the conversation that asks is in the store too.
+On a copy of one store it took places in the top five of 4 of 8 questions. A
+search therefore leaves out what the caller still has in its context: the
+messages of its own conversation after the last compaction, subagents included.
+What a compaction dropped stays searchable. The conversation is known from
+`CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`; without one, nothing is left out.
+`gotgan.py search --own` searches everything. `gotgan-eval.py` always does, so
+its numbers do not depend on who runs it.
+
 ## Upgrade and way back
 
-The next `gotgan.py index` run (the daily refresh) upgrades a schema 1 store in
+The next `gotgan.py index` run (the hourly refresh) upgrades a schema 1 store in
 one transaction: 1 to 25 seconds for 2,700 to 25,700 messages, phones
 included, and the file is about half as large afterwards. A run that is cut short
 leaves the old store, and searches keep reading it with the old ranking.
 Messages schema 1 had cut are read again in full while their transcript still
-exists: 77 to 232 MB on six stores, so two to four daily runs of 64 MiB. Each
+exists: 77 to 232 MB on six stores, so two to four runs of 64 MiB. Each
 transcript is read again whole or not at all. Until its turn comes its old rows
 stay searchable, and they stay for good if the transcript expires first.
 Replayed on copies of six stores until nothing was pending: no conversation was

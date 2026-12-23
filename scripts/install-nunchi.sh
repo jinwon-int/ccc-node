@@ -115,13 +115,16 @@ WIKI_PROMOTE_APPLY="${CCC_NUNCHI_WIKI_PROMOTE_APPLY:-0}"
 # bench; recall, snapshot and assemble never read it. Measured 2026-11-21 over
 # 12 nodes: 4 dialectic calls in 28 days against an hourly refresh costing
 # ~32,300 s/day fleet-wide, so the owner chose a once-a-day early-morning run.
-# 02:17 / 02:47 KST keep clear of wiki-agent (03:4x), self-update (04:45/05:45),
-# the conflict sweep (04:53) and the Monday 11:07 bench, and leave 30 min
-# between the two transcript readers because a day's backlog runs longer than
-# an hour's. The doctor's sweep age gate (CCC_NUNCHI_SWEEP_STALE_MIN, 1560 min
-# = 26 h) already fits a daily tick.
+# 02:17 KST keeps clear of wiki-agent (03:4x), self-update (04:45/05:45), the
+# conflict sweep (04:53) and the Monday 11:07 bench. The doctor's sweep age
+# gate (CCC_NUNCHI_SWEEP_STALE_MIN, 1560 min = 26 h) already fits a daily tick.
+#
+# gotgan is hourly again (#3327): that cost was MemPalace's (43-222 s a run).
+# A gotgan run with nothing new takes 0.03-0.2 s, and only an hourly one makes
+# today's conversations searchable and drains a backlog within a day. :27 ends
+# well before the :45 self-update and is not the :41 judge batch.
 MEMPALACE_REFRESH_SCHEDULE="17 2 * * *"
-GOTGAN_REFRESH_SCHEDULE="47 2 * * *"
+GOTGAN_REFRESH_SCHEDULE="27 * * * *"
 AUDIENCE_SCOPED="${CCC_NUNCHI_AUDIENCE_SCOPED:-0}"
 AUDIENCE_ROOT="${CCC_NUNCHI_AUDIENCE_ROOT:-}"
 # #2331 P3-2 — which verbatim store the hourly refresh keeps current and the
@@ -1044,8 +1047,8 @@ case "$ACTION" in
     else
       echo "mempalace CLI, refresh hook or transcript dir missing — verbatim refresh cron skipped"
     fi
-    # :27 — offset from the MemPalace :17 sweep so a `both` node never runs
-    # the two transcript readers at once. GOTGAN_RUN_BYTES is passed through
+    # On a `both` node the 02:27 run may meet the MemPalace sweep (02:17); they
+    # only read the same transcripts and share no lock. GOTGAN_RUN_BYTES is passed through
     # only when the operator set it (Termux nodes pin a smaller budget).
     if [ "$gotgan_ready" = 1 ]; then
       strip_gotgan_shadow
@@ -1054,7 +1057,7 @@ case "$ACTION" in
       gotgan_py_env=""
       if [ -n "$GOTGAN_PYTHON_PIN" ]; then gotgan_py_env="CCC_NUNCHI_GOTGAN_PYTHON=$(cron_quote "$GOTGAN_PYTHON_PIN") "; fi
       append_cron_line "$GOTGAN_REFRESH_SCHEDULE CCC_STATE_DIR=$(cron_quote "$STATE") ${scoped_env}${gotgan_budget_env}${gotgan_py_env}NUNCHI_HOME=$(cron_quote "$NUNCHI_DIR") GOTGAN_DB=$(cron_quote "$GOTGAN_DB_PATH") CCC_NUNCHI_GOTGAN_STATUS=$(cron_quote "$GOTGAN_STATUS") CCC_NUNCHI_GOTGAN_REFRESH_TIMEOUT_SEC=$(cron_quote "$GOTGAN_TIMEOUT") CCC_NUNCHI_TIMEOUT_CLI=$(cron_quote "$timeout_bin") CCC_NUNCHI_FLOCK_CLI=$(cron_quote "$flock_bin") $(cron_quote "$bash_bin") $(cron_quote "$gotgan_refresh") $resolved_provider $(cron_quote "$sweep_dir") >> $(cron_quote "$NUNCHI_DIR/gotgan-refresh.cron.log") 2>&1 $MARK gen=$GEN"
-      echo "gotgan daily refresh cron added ($GOTGAN_REFRESH_SCHEDULE, $resolved_provider: $sweep_dir, backend=$VERBATIM_BACKEND)"
+      echo "gotgan hourly refresh cron added ($GOTGAN_REFRESH_SCHEDULE, $resolved_provider: $sweep_dir, backend=$VERBATIM_BACKEND)"
     fi
     write_backend_file "$VERBATIM_BACKEND"
     # Bench must score the backend the node actually reads at SessionStart;

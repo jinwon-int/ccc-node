@@ -21,12 +21,13 @@ message, BM25 of its conversation, and the share of the question's words
 (weighted by rarity) the message really contains. Near-copies are folded and
 one conversation holds at most ``PER_SESSION`` places. Output lines mirror the
 excerpt lines nunchi.py already feeds to dialectic, so the caller is
-backend-agnostic. How these were chosen, and what was tried and dropped
+backend-agnostic. The part of the caller's own conversation that is still in
+its context is left out (``--own`` brings it back). How these were chosen, and what was tried and dropped
 (vectors included): ``docs/gotgan-search.md``.
 
 Usage:
   gotgan.py index <claude|codex|piri> <transcript-dir> [--scope S]
-  gotgan.py search <query> [-n N] [--scope S] [--json]
+  gotgan.py search <query> [-n N] [--scope S] [--own] [--json]
   gotgan.py status
   gotgan.py prune            # drop already-indexed harness/self-prompt rows
 
@@ -42,6 +43,7 @@ import argparse
 import hashlib
 import json
 import math
+import mmap
 import os
 import re
 import sqlite3
@@ -74,6 +76,12 @@ WORD_SHARE = 1.5         # weight of the share of question words a message holds
 PER_SESSION = 2          # places one conversation may hold in the result
 RECENCY_SHARE = 0.02     # the same tie-breaker on the schema 2 scale (0..3)
 PROVIDERS = ("claude", "codex", "piri")
+# The caller's own conversation: the id its shell carries, and the transcript
+# record that says "everything before this left the context" (#3327). Inside a
+# JSON string the quotes are escaped, so quoted text never looks like one.
+_OWN_ENV = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
+_OWN_ID = re.compile(r"[0-9A-Za-z-]{8,64}")
+_COMPACTED = (b'"subtype":"compact_boundary"', b'"type":"compacted"')
 
 _HANGUL_RUN = re.compile(r"[가-힣]+")
 _TOKEN = re.compile(r"[A-Za-z0-9_.\-/#]+|[가-힣]+")
@@ -670,17 +678,64 @@ def _excerpt(body, ts):
     return ("…" if start else "") + piece + ("…" if start + EXCERPT < len(body) else "")
 
 
-def search(query, n=3, scope="", path=None, width=EXCERPT):
+def _last_compaction(path):
+    """Time of the last context compaction in a transcript, "" when it has none."""
+    try:
+        with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as text:
+            at = max(text.rfind(mark) for mark in _COMPACTED)
+            if at < 0:
+                return ""
+            end = text.find(b"\n", at)
+            line = text[text.rfind(b"\n", 0, at) + 1:end if end >= 0 else len(text)]
+        return str(json.loads(line).get("timestamp") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def _own_talk(c):
+    """``(session, since)`` of the caller's own conversation, or None.
+
+    What was said after ``since`` is still in the caller's context, so finding
+    it again only takes places away from older conversations (#3327). What a
+    compaction took out of the context stays searchable.
+    """
+    own = next((os.environ[k] for k in _OWN_ENV if os.environ.get(k)), "")
+    if not _OWN_ID.fullmatch(own):
+        return None
+    # a Codex conversation is stored under its file name, which ends in the id
+    row = c.execute("SELECT session FROM convs WHERE session=? OR session LIKE ?",
+                    (own, f"%-{own}")).fetchone()
+    if row is None:
+        return None
+    paths = [p for (p,) in c.execute("SELECT DISTINCT path FROM chunks WHERE session=?", row)]
+    main = next((p for p in paths if Path(p).stem == row[0]), "")
+    return row[0], _last_compaction(main)
+
+
+def _limits(scope, own):
+    """SQL that keeps a message out of the ranking, and its parameters."""
+    sql, args = "", []
+    if scope:
+        sql += " AND rowid IN (SELECT id FROM chunks WHERE scope=?)"
+        args.append(scope)
+    if own:
+        sql += " AND rowid NOT IN (SELECT id FROM chunks WHERE session=? AND COALESCE(ts, '9') > ?)"
+        args += own
+    return sql, args
+
+
+def search(query, n=3, scope="", path=None, width=EXCERPT, own=False):
+    """The ``n`` best messages. ``own`` also searches what the caller still has in context."""
     if not os.path.exists(path or db_path()):
         return []
     c = connect_ro(path)
     try:
-        return _search(c, query, n, scope, width)
+        return _search(c, query, n, scope, width, own)
     finally:
         c.close()
 
 
-def _search(c, query, n, scope, width):
+def _search(c, query, n, scope, width, own=False):
     if not _has(c, "tok"):
         return _search_v1(c, query, n, scope)
     total = c.execute("SELECT MAX(id) FROM chunks").fetchone()[0]
@@ -694,13 +749,14 @@ def _search(c, query, n, scope, width):
         elif _HEX.fullmatch(tok):               # may still start a longer commit id
             seen[tok] = 1
     picked = _picked(seen)
-    scores = _message_scores(c, picked, scope)
+    mine = None if own else _own_talk(c)
+    scores = _message_scores(c, picked, _limits(scope, mine))
     if not scores:
         return []
     rows = {r[0]: r for r in c.execute(
         f"SELECT id, provider, session, ts, role, body FROM chunks WHERE id IN "
         f"({','.join('?' * len(scores))})", tuple(scores))}
-    talk = _conversation_scores(c, picked)
+    talk = _conversation_scores(c, picked, mine[0] if mine and not mine[1] else None)
     words = _word_weights(query, seen, total)
     whole = sum(weight for _forms, weight in words) or 1.0
     for rid, r in list(rows.items()):
@@ -762,19 +818,21 @@ def _scaled(rows):
     return {key: score / best for key, score in rows} if best > 0 else {k: 0.0 for k, _ in rows}
 
 
-def _message_scores(c, picked, scope):
+def _message_scores(c, picked, limits):
     if not picked:
         return {}
-    where = " AND rowid IN (SELECT id FROM chunks WHERE scope=?)" if scope else ""
+    where, args = limits
     return _scaled(c.execute(
         f"SELECT rowid, -rank FROM tok WHERE tok MATCH ?{where} ORDER BY rank LIMIT ?",
-        (_match(picked), *((scope,) if scope else ()), CANDIDATES)).fetchall())
+        (_match(picked), *args, CANDIDATES)).fetchall())
 
 
-def _conversation_scores(c, picked):
+def _conversation_scores(c, picked, hidden=None):
+    # the best conversation sets the scale, so a hidden one must not be ranked
     ranked = _scaled(c.execute(
-        "SELECT rowid, -rank FROM stok WHERE stok MATCH ? ORDER BY rank LIMIT ?",
-        (_match(picked), CONVERSATIONS)).fetchall())
+        "SELECT rowid, -rank FROM stok WHERE stok MATCH ?"
+        " AND rowid NOT IN (SELECT id FROM convs WHERE session=?) ORDER BY rank LIMIT ?",
+        (_match(picked), hidden, CONVERSATIONS)).fetchall())
     names = dict(c.execute(
         f"SELECT id, session FROM convs WHERE id IN ({','.join('?' * len(ranked))})", tuple(ranked)))
     return {names[cid]: score for cid, score in ranked.items() if cid in names}
@@ -893,6 +951,8 @@ def main(argv=None):
     s.add_argument("query")
     s.add_argument("-n", type=int, default=3)
     s.add_argument("--scope", default="")
+    s.add_argument("--own", action="store_true",
+                   help="also search the part of this conversation still in context")
     s.add_argument("--json", action="store_true")
     sub.add_parser("status")
     sub.add_parser("prune")
@@ -900,7 +960,7 @@ def main(argv=None):
     if args.cmd == "index":
         print(json.dumps(index_dir(args.provider, args.dir, args.scope), ensure_ascii=False))
     elif args.cmd == "search":
-        hits = search(args.query, args.n, args.scope)
+        hits = search(args.query, args.n, args.scope, own=args.own)
         if args.json:
             print(json.dumps(hits, ensure_ascii=False))
         else:

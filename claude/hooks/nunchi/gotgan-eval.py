@@ -133,7 +133,8 @@ def main(argv=None):
     for shape in ("words", "title"):
         part = [q for q in items if q[0] == shape]
         if part:
-            report[shape] = measure(part, gotgan.search)
+            # own=True: the numbers must not depend on which session runs this
+            report[shape] = measure(part, lambda q, n: gotgan.search(q, n, own=True))
     if args.json:
         print(json.dumps(report))
         return 0
