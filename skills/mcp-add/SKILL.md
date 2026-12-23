@@ -1,6 +1,6 @@
 ---
 name: mcp-add
-description: Use when adding web search, fetch/scrape, docs, or other MCP tool servers to this node. Registers at user scope (node-global), reading any API key from the node's resolved env file so the secret never appears in a command, transcript, or commit. Idempotent; pre-allows the tools in settings.json.
+description: Use when adding web search, fetch/scrape, docs, or other MCP tool servers to this node. Registers at user scope (node-global), reading any API key from the node's resolved env file so the secret never appears in a command, transcript, or commit. Idempotent; pre-allows tools in settings.local.json.
 ---
 
 # mcp-add — register an MCP tool server (secret-safe)
@@ -33,7 +33,20 @@ Adds an MCP server so its tools (`mcp__<name>__*`) are available every session. 
    unset KEY
    ```
 
-3. **Pre-allow the tool** so it never prompts — add `mcp__<name>__*` to `permissions.allow` in `~/.claude/settings.json` (Read then Edit; keep existing entries).
+3. **Pre-allow the tool** so it never prompts — add `mcp__<name>__*` to `permissions.allow` in `~/.claude/settings.local.json` (Read then Edit; keep existing entries).
+
+   - **Not `~/.claude/settings.json`.** When an update applies, `setup.sh` renders
+     that file's `permissions` from the repository, and a line added by hand is
+     gone without a warning. Two `deny` lines were lost this way about three hours
+     after they were added, and nobody noticed for a day and a half (#3131).
+     `setup.sh` never rewrites an existing `settings.local.json`.
+   - A `permissions.deny` line the owner asked for on this node (for example, a
+     server's write tool) goes in the same file, as `mcp__<name>__<tool>`. The
+     repository ships no deny rules.
+   - Claude Code reads this file only in a session that starts in the home folder
+     itself, as chat-room sessions do. A session started anywhere else, even in a
+     folder below home, does not get these lines. A server that every node uses
+     belongs in `claude/settings.base.json`, through a PR.
 
 4. **Protect the secret store**
    ```bash
@@ -43,8 +56,11 @@ Adds an MCP server so its tools (`mcp__<name>__*`) are available every session. 
 5. **Verify**
    ```bash
    claude mcp list      # expect: <name> ... ✔ Connected
+   jq .permissions "$HOME/.claude/settings.local.json"   # expect: the lines from step 3
    ```
    New MCP tools become available as `Agent`/tool calls **from the next session** (a server added mid-session shows Connected in health but its tools load next session).
+
+   A denied tool is absent from the tool list of a session started in the home folder. If it is still listed there, the line is missing or in the wrong file.
 
 ## Standard Seoyoon set
 The canonical node set (searxng / firecrawl / context7) is registered idempotently by

@@ -345,13 +345,13 @@
     {
       "audience": "claude",
       "classification": "claude-only",
-      "description": "Use when adding web search, fetch/scrape, docs, or other MCP tool servers to this node. Registers at user scope (node-global), reading any API key from the node's resolved env file so the secret never appears in a command, transcript, or commit. Idempotent; pre-allows the tools in settings.json.",
+      "description": "Use when adding web search, fetch/scrape, docs, or other MCP tool servers to this node. Registers at user scope (node-global), reading any API key from the node's resolved env file so the secret never appears in a command, transcript, or commit. Idempotent; pre-allows tools in settings.local.json.",
       "files": 1,
       "managed": false,
       "name": "mcp-add",
       "source": "skills/mcp-add",
       "status": "active",
-      "tree_sha256": "5f22c32069b0709d5baad9b28f90c6b4951868d5952c17b55ccfdafa7303d8e7"
+      "tree_sha256": "b35105aacc66f851039f4434c353fd5f6bd99cfba2ae634ee1f1fb5eaf9ba1a6"
     },
     {
       "audience": "shared",
