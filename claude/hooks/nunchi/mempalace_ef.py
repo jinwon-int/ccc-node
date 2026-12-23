@@ -16,7 +16,7 @@ directory MemPalace itself resolves) or the environment (environment wins):
     ccc_ef_sweep_url  / CCC_MEMPALACE_EF_SWEEP_URL  embedding server for `sweep`/`mine` only
     ccc_ef_refresh_timeout / CCC_MEMPALACE_EF_REFRESH_TIMEOUT
                                                     seconds mempalace-refresh.sh may run
-                                                    (1..14400, replaces its 3300 s bound)
+                                                    (1..28800, replaces its 3300 s bound)
 
 The sweep URL lets a node whose own CPU server answers searches but cannot embed a day of
 transcripts in time hand the bulk work to a faster server with the same model. Transcripts
@@ -53,7 +53,7 @@ REFRESH_TIMEOUT = (
     "ccc_ef_refresh_timeout",
     "CCC_MEMPALACE_EF_REFRESH_TIMEOUT",
 )
-REFRESH_TIMEOUT_MAX = 14400
+REFRESH_TIMEOUT_MAX = 28800
 BULK_COMMANDS = {"sweep", "mine"}
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 PROBE_TEXT = "ccc-node embedding probe: 같은 모델이면 두 서버의 벡터가 같다."

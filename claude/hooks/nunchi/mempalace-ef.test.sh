@@ -229,7 +229,7 @@ echo '{"ccc_ef_batch": 8}' > "$CFG/config.json"; run_ef --refresh-timeout
 ok "no refresh bound configured: prints nothing" '[ "$rc" = 0 ] && [ -z "$out" ]'
 echo '{"ccc_ef_refresh_timeout": 10800}' > "$CFG/config.json"; run_ef --refresh-timeout
 ok "a configured refresh bound is printed" '[ "$rc" = 0 ] && [ "$out" = 10800 ]'
-for bad in 0 14401 '"x"'; do
+for bad in 0 28801 '"x"'; do
   echo "{\"ccc_ef_refresh_timeout\": $bad}" > "$CFG/config.json"; run_ef --check-enabled
   ok "refresh bound $bad is refused" '[ "$rc" = 2 ]'
 done
@@ -323,6 +323,8 @@ bound() { # runs a sweep refresh with the cron's explicit 3300 and prints the bo
 setup bound
 echo '{"ccc_ef_batch": 16, "ccc_ef_refresh_timeout": 10800}' > "$H/cfg/config.json"
 ok "the configured bound replaces the cron line's 3300 s" '[ "$(bound)" = 10800 ]'
+echo '{"ccc_ef_batch": 16, "ccc_ef_refresh_timeout": 28800}' > "$H/cfg/config.json"
+ok "the longest accepted bound (8 h) reaches the timeout command" '[ "$(bound)" = 28800 ]'
 echo '{"ccc_ef_batch": 16}' > "$H/cfg/config.json"
 ok "without it the 3300 s bound stays" '[ "$(bound)" = 3300 ]'
 
