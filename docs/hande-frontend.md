@@ -80,6 +80,7 @@ prompt-level guard; tool use in the turn is still governed by the node's normal 
   "rooms": ["agent"],
   "family_rooms": [],
   "family_users": [],
+  "notice_only_rooms": {},
   "socket_path": "/run/ccc-hande/responder.sock",
   "socket_mode": "0660",
   "socket_group": "native-relay-bot",
@@ -102,6 +103,22 @@ prompt-level guard; tool use in the turn is still governed by the node's normal 
 }
 ```
 
+- `notice_only_rooms` (#3334; unset = none) names rooms that other people read and that must
+  only ever receive certain alerts: `{"<room>": ["<event>", …]}`. A push-spool record whose
+  `room` is listed is posted as written when its `event` is listed for that room and its
+  `expires` (ISO 8601 with an offset, required) has not passed. Everything else is archived
+  unposted.
+  - Such a room must not be in `rooms`. So a turn from it is refused (`room-not-allowed`), and
+    the startup banner, status lines, self-jobs and `send_to_user` cannot reach it.
+  - Posted at most once: the record leaves the spool before the send. With no bot connected it
+    goes back and is retried until it expires. The bot's `notice_ack` / `notice_nack` decides
+    the outcome; without an answer in 15 s the post is not repeated.
+  - The owner's room gets one line per outcome (posted, expired, refused with the reason, or
+    unknown), without the text. The owner-context gate does not hold these records.
+  - Needs `notice_frames: true`, and the bot's room mode must be `feed` (family-messenger
+    #1171; `alert` adds a header). Adding or removing a room takes a bridge restart. While the
+    room is not configured, a record that names it goes to the default route like any other
+    unknown room, i.e. not to that room.
 - `send_to_user_tool` (#2942; unset = same as `interim_frames`, an explicit `true`/`false`
   wins) gives the model one tool, `send_to_user(message)`
   (`mcp__bridge__send_to_user`, `core/send_to_user.py`), for content the owner must receive

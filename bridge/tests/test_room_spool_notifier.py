@@ -692,3 +692,99 @@ def test_record_room_shape() -> None:
     assert _record_room({"room": " nclex-news "}) == "nclex-news"
     for bad in (None, 3, "", "  ", "a b", "x" * 256):
         assert _record_room({"room": bad}) is None
+
+
+# --- notice-only rooms (#3334) ----------------------------------------------
+
+
+def _only_transport(answers: list[str]):
+    """Owner room ``owner`` plus ``shared``, which takes only the ``Leave`` event."""
+    t, enqueued = _transport({"owner": "direct"})
+    posted: list[tuple[str, str, str]] = []
+
+    async def post_notice_only(room: str, event: str, text: str) -> str:
+        posted.append((room, event, text))
+        return answers.pop(0)
+
+    t.notice_only_rooms = {"shared": frozenset({"Leave"})}  # type: ignore[attr-defined]
+    t.post_notice_only = post_notice_only  # type: ignore[attr-defined]
+    return t, enqueued, posted
+
+
+def _iso(offset_s: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + offset_s))
+
+
+def _leave(**over) -> dict:
+    return {"event": "Leave", "room": "shared", "text": "본문", "dedup": "Leave:1", "expires": _iso(300), **over}
+
+
+async def _drain_only(tmp_path: Path, data: dict, answers: list[str], **settings):
+    t, enqueued, posted = _only_transport(answers)
+    notifier = MatrixSpoolNotifier(_settings(tmp_path, **settings), t)
+    sent = tmp_path / "spool" / "sent"
+    sent.mkdir(parents=True, exist_ok=True)
+    path = _record(tmp_path, "a.json", data)
+    await notifier._drain("owner", sent)
+    return notifier, path, enqueued, posted
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("relay", [None, "http://127.0.0.1:1"])
+async def test_notice_only_posts_the_listed_event_and_tells_the_owner(tmp_path: Path, relay) -> None:
+    _, path, enqueued, posted = await _drain_only(
+        tmp_path, _leave(), ["posted"], push_fleet_relay_url=relay
+    )
+    assert posted == [("shared", "Leave", "본문")]
+    assert [room for room, _ in enqueued] == ["owner"]
+    assert "올렸습니다" in enqueued[0][1] and "본문" not in enqueued[0][1]
+    assert not path.exists() and (tmp_path / "spool" / "sent" / "a.json").exists()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("over", "says"),
+    [
+        ({"event": "SelfUpdate"}, "event-not-allowed"),
+        ({"event": None}, "event-not-allowed"),
+        ({"expires": None}, "no-expiry"),
+        ({"expires": "2099-01-01T00:00:00"}, "no-expiry"),  # no offset: not a point in time
+        ({"expires": "soon"}, "no-expiry"),
+        ({"expires": "2020-01-01T00:00:00+09:00"}, "시간이 지나"),
+    ],
+)
+async def test_notice_only_refuses_and_never_reroutes_the_text(tmp_path: Path, over, says) -> None:
+    _, path, enqueued, posted = await _drain_only(tmp_path, _leave(**over), [])
+    assert posted == [] and not path.exists()
+    assert len(enqueued) == 1 and enqueued[0][0] == "owner"
+    assert says in enqueued[0][1] and "본문" not in enqueued[0][1]
+
+
+@pytest.mark.anyio
+async def test_notice_only_offline_waits_and_unknown_is_not_repeated(tmp_path: Path) -> None:
+    notifier, path, enqueued, posted = await _drain_only(tmp_path, _leave(), ["offline", "unknown"])
+    sent = tmp_path / "spool" / "sent"
+    assert path.exists() and enqueued == []  # no bot: back in the spool, nothing claimed
+    await notifier._drain("owner", sent)
+    assert not path.exists() and "확인하지 못했습니다" in enqueued[0][1]
+    _record(tmp_path, "b.json", _leave())  # the same alert again
+    await notifier._drain("owner", sent)
+    assert len(posted) == 2 and len(enqueued) == 1
+
+
+@pytest.mark.anyio
+async def test_notice_only_leaves_the_spool_before_the_send(tmp_path: Path) -> None:
+    t, _, _ = _only_transport([])
+    path = tmp_path / "spool" / "a.json"
+    seen: list[bool] = []
+
+    async def post_notice_only(room: str, event: str, text: str) -> str:
+        seen.append(path.exists())
+        return "refused:rate"
+
+    t.post_notice_only = post_notice_only  # type: ignore[attr-defined]
+    notifier = MatrixSpoolNotifier(_settings(tmp_path), t)
+    (tmp_path / "spool" / "sent").mkdir(parents=True)
+    _record(tmp_path, "a.json", _leave())
+    await notifier._drain("owner", tmp_path / "spool" / "sent")
+    assert seen == [False] and not path.exists()
