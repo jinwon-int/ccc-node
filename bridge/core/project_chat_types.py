@@ -87,8 +87,9 @@ class _PendingRequest:
     # through the ledger so no status indicator can outlive its task record.
     task_id: Optional[str] = None
     # Usage-meter mode this request's spend is recorded under (#388/#364):
-    # "interactive" for user turns (never budget-blocked), "autonomous" for
-    # bridge-initiated turns such as the dead-session wakeup.
+    # "interactive" for user turns (never budget-blocked), "autonomous" for the
+    # dead-session wakeup (asks the budget first), "autonomous_continuation" for
+    # a continuation turn (never budget-blocked, #3319).
     usage_mode: str = "interactive"
     last_typing_at: float = 0.0
     started_at: float = 0.0

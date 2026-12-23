@@ -2,11 +2,14 @@
 
 Records body-free spend counters (tokens and request counts — never prompts,
 responses, or credentials) per KST day × provider × mode, where mode is
-``interactive`` (a user-visible Telegram turn) or ``autonomous`` (background
-spend such as distill extraction). A configurable per-provider daily token
-budget adds a warn threshold (early alarm) and an enforce threshold that
-is evaluated against and blocks **autonomous** spend only — interactive user
-requests remain recorded but never consume that allowance or get blocked.
+``interactive`` (an ordinary conversation turn), ``autonomous`` or
+``autonomous_recovery`` (background spend such as distill extraction), or
+``autonomous_continuation`` (a continuation turn the bridge started). A
+configurable per-provider daily token budget adds a warn threshold (early
+alarm) and an enforce threshold that is evaluated against and blocks
+**autonomous** and recovery spend only: that work asks the meter before it
+starts. Interactive and continuation turns never ask, so they remain recorded
+but never consume that allowance or get blocked.
 
 The meter itself must never take down the conversation path: persistence
 failures degrade to in-memory counting with a logged warning, and alert-sink
@@ -41,7 +44,23 @@ logger = logging.getLogger(__name__)
 MODE_INTERACTIVE = "interactive"
 MODE_AUTONOMOUS = "autonomous"
 MODE_RECOVERY = "autonomous_recovery"
-_MODES = (MODE_INTERACTIVE, MODE_AUTONOMOUS, MODE_RECOVERY)
+# A conversation turn the bridge starts by itself: the next continuation bundle
+# and, on Telegram, the resume after an external wait (the room frontends meter
+# that resume as interactive). It carries the whole context, so one turn can
+# record tens of millions of tokens, and it never asks the cap (#3319).
+MODE_CONTINUATION = "autonomous_continuation"
+_MODES = (MODE_INTERACTIVE, MODE_AUTONOMOUS, MODE_RECOVERY, MODE_CONTINUATION)
+# The daily autonomous cap counts exactly the spend that asks it first.
+# Counting spend it cannot stop would only block the work that does ask.
+_CAPPED_MODES = (MODE_AUTONOMOUS, MODE_RECOVERY)
+# Continuation counters are stored beside ``days``, not in it. A bridge without
+# this mode treats an unknown mode in ``days`` as damage: it then neither saves
+# its own counters nor admits autonomous work, until someone repairs the file.
+# That bridge can be a second one on the same node that has not restarted yet,
+# or a rollback. It ignores this key and drops it on its next write.
+_CONTINUATION_DAYS_KEY = "continuation_days"
+# day -> provider -> mode -> counter key -> count
+_DayCounters = dict[str, dict[str, dict[str, dict[str, int]]]]
 
 # KST day buckets match the repo-wide reporting convention (fixed offset, no
 # DST, deterministic in tests).
@@ -153,6 +172,11 @@ def _rolling_label(seconds: int) -> str:
     return f"{seconds}s"
 
 
+def _mode_total(label: str, counters: Mapping[str, int]) -> str:
+    tokens = counters["input_tokens"] + counters["output_tokens"]
+    return f"{label} {tokens} tok/{counters['requests']} req"
+
+
 def _clamped_count(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         return 0
@@ -240,6 +264,7 @@ class UsageMeter:
         self._storage_safe = self._valid_financial_state(raw)
         self._admission_safe = self._admission_safe and self._storage_safe
         self._load_days(raw.get("days"))
+        self._load_days(raw.get(_CONTINUATION_DAYS_KEY), accepted=(MODE_CONTINUATION,))
         self._load_alerted(raw.get("alerted"))
         self._load_reservations(raw.get("reservations"))
         self._load_events(raw.get("events"))
@@ -274,7 +299,7 @@ class UsageMeter:
                 return False
             if not cls._is_day_key(record.get("day")) or not _PROVIDER_RE.fullmatch(str(record.get("provider", ""))):
                 return False
-            if record.get("mode", MODE_AUTONOMOUS) not in (MODE_AUTONOMOUS, MODE_RECOVERY):
+            if record.get("mode", MODE_AUTONOMOUS) not in _CAPPED_MODES:
                 return False
         return True
 
@@ -329,7 +354,7 @@ class UsageMeter:
                 **{key: _clamped_count(record.get(key)) for key in _COUNTER_KEYS},
             }
 
-    def _load_days(self, days: object) -> None:
+    def _load_days(self, days: object, *, accepted: tuple[str, ...] = _MODES) -> None:
         if not isinstance(days, Mapping):
             return
         for day, providers in days.items():
@@ -341,7 +366,7 @@ class UsageMeter:
                 if not isinstance(modes, Mapping):
                     continue
                 for mode, counters in modes.items():
-                    if mode not in _MODES or not isinstance(counters, Mapping):
+                    if mode not in accepted or not isinstance(counters, Mapping):
                         continue
                     bucket = self._bucket(day, provider, mode)
                     for key in _COUNTER_KEYS:
@@ -372,14 +397,28 @@ class UsageMeter:
                 if safe_kinds:
                     self._alerted.setdefault(day, {})[provider] = safe_kinds
 
+    def _stored_days(self) -> tuple[_DayCounters, _DayCounters]:
+        """Split the counters into ``days`` and the continuation map beside it."""
+
+        days: _DayCounters = {}
+        continuation: _DayCounters = {}
+        for day, providers in self._days.items():
+            for provider, modes in providers.items():
+                for mode, counters in modes.items():
+                    target = continuation if mode == MODE_CONTINUATION else days
+                    target.setdefault(day, {}).setdefault(provider, {})[mode] = counters
+        return days, continuation
+
     def _save(self) -> None:
         if not self._storage_safe or not self._admission_safe:
             logger.warning("Usage meter state or lock is unsafe; preserving disk state and pending telemetry")
             return
+        days, continuation_days = self._stored_days()
         payload = json.dumps(
             {
                 "version": 1,
-                "days": self._days,
+                "days": days,
+                _CONTINUATION_DAYS_KEY: continuation_days,
                 "alerted": self._alerted,
                 "reservations": self._reservations,
                 "events": self._events,
@@ -543,8 +582,7 @@ class UsageMeter:
     def _autonomous_used_tokens(self, provider: str, day: str) -> int:
         """Input+output tokens charged to one provider's autonomous allowance."""
 
-        return sum(self._mode_used_tokens(provider, day, mode)
-                   for mode in (MODE_AUTONOMOUS, MODE_RECOVERY))
+        return sum(self._mode_used_tokens(provider, day, mode) for mode in _CAPPED_MODES)
 
     def _mode_used_tokens(self, provider: str, day: str, mode: str) -> int:
         counters = self._days.get(day, {}).get(provider, {}).get(mode, {})
@@ -648,11 +686,7 @@ class UsageMeter:
         for key, value in added.items():
             bucket[key] = min(bucket[key] + value, _MAX_COUNT)
         self._note_pending_delta(day, provider, mode, added, 1)
-        alerts = (
-            self._collect_alerts(provider, day)
-            if mode in (MODE_AUTONOMOUS, MODE_RECOVERY)
-            else ()
-        )
+        alerts = self._collect_alerts(provider, day) if mode in _CAPPED_MODES else ()
         self._prune(day)
         return alerts
 
@@ -930,14 +964,14 @@ class UsageMeter:
             decision = self.check_autonomous_spend(provider)
             autonomous = {key: totals[MODE_AUTONOMOUS][key] + totals[MODE_RECOVERY][key]
                           for key in _COUNTER_KEYS}
-            lines.append(
-                f"{provider} · today {self.used_tokens(provider, today_key)} tok · "
-                f"{days}d interactive "
-                f"{totals[MODE_INTERACTIVE]['input_tokens'] + totals[MODE_INTERACTIVE]['output_tokens']}"
-                f" tok/{totals[MODE_INTERACTIVE]['requests']} req · autonomous "
-                f"{autonomous['input_tokens'] + autonomous['output_tokens']}"
-                f" tok/{autonomous['requests']} req"
-            )
+            parts = [
+                f"{provider} · today {self.used_tokens(provider, today_key)} tok",
+                f"{days}d {_mode_total('interactive', totals[MODE_INTERACTIVE])}",
+                _mode_total("autonomous", autonomous),
+            ]
+            if any(totals[MODE_CONTINUATION].values()):
+                parts.append(_mode_total("continuation", totals[MODE_CONTINUATION]))
+            lines.append(" · ".join(parts))
             if rolling_seconds > 0:
                 rolling = self.rolling_usage(window_seconds=rolling_seconds).get(
                     provider
@@ -962,6 +996,7 @@ class UsageMeter:
 __all__ = [
     "DEFAULT_ROLLING_WINDOW_SECONDS",
     "MODE_AUTONOMOUS",
+    "MODE_CONTINUATION",
     "MODE_INTERACTIVE",
     "BudgetDecision",
     "UsageAlert",

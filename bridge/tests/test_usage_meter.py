@@ -13,7 +13,9 @@ from concurrent.futures import ThreadPoolExecutor
 from telegram_bot.core.usage import UsageSnapshot
 from telegram_bot.core.usage_meter import (
     MODE_AUTONOMOUS,
+    MODE_CONTINUATION,
     MODE_INTERACTIVE,
+    MODE_RECOVERY,
     UsageMeter,
 )
 
@@ -346,6 +348,150 @@ class BudgetTests(UsageMeterTestCase):
         reloaded = self.make_meter(budgets={"codex": 1000})
         self.assertEqual(reloaded.record("codex", MODE_AUTONOMOUS, requests=1), ())
         self.assertEqual(len(self.alerts), 2)
+
+
+class ContinuationSpendTests(UsageMeterTestCase):
+    """Turns the bridge starts are recorded, but never block extraction (#3319)."""
+
+    def test_continuation_spend_does_not_consume_the_autonomous_allowance(self) -> None:
+        meter = self.make_meter(budgets={"claude": 2_000_000})
+        self.assertEqual(
+            meter.record("claude", MODE_CONTINUATION, input_tokens=100_000_000, requests=1), ()
+        )
+
+        decision = meter.check_autonomous_spend("claude")
+        self.assertEqual((decision.state, decision.used_tokens), ("ok", 0))
+        self.assertTrue(
+            meter.reserve_autonomous_spend("claude", input_tokens=500_000, requests=1).allowed
+        )
+        self.assertEqual(self.alerts, [])
+
+    def test_the_cap_still_stops_the_spend_that_asks_it(self) -> None:
+        meter = self.make_meter(budgets={"claude": 2_000_000})
+        meter.record("claude", MODE_CONTINUATION, input_tokens=100_000_000, requests=1)
+        meter.record("claude", MODE_AUTONOMOUS, input_tokens=1_600_000, requests=4)
+
+        blocked = meter.reserve_autonomous_spend("claude", input_tokens=500_000, requests=1)
+        self.assertFalse(blocked.allowed)
+        self.assertEqual(blocked.decision.used_tokens, 1_600_000)
+        self.assertEqual(len(self.alerts), 1)
+        self.assertIn("autonomous used 1600000 of 2000000", self.alerts[0])
+
+    def test_continuation_spend_stays_in_the_totals_and_the_report(self) -> None:
+        meter = self.make_meter(budgets={"claude": 2_000_000})
+        meter.record("claude", MODE_INTERACTIVE, input_tokens=50, requests=1)
+        meter.record("claude", MODE_AUTONOMOUS, input_tokens=30, requests=1)
+        self.assertNotIn("continuation", meter.render_report(days=7))
+
+        meter.record(
+            "claude", MODE_CONTINUATION, input_tokens=90_000_000, output_tokens=20, requests=2
+        )
+        self.assertEqual(meter.used_tokens("claude"), 90_000_100)
+        self.assertEqual(
+            meter.period_usage(days=7)["claude"], {"requests": 4, "tokens": 90_000_100}
+        )
+        self.assertEqual(
+            meter.rolling_usage()["claude"], {"requests": 4, "tokens": 90_000_100}
+        )
+        report = meter.render_report(days=7)
+        self.assertIn(
+            "claude · today 90000100 tok · 7d interactive 50 tok/1 req"
+            " · autonomous 30 tok/1 req · continuation 90000020 tok/2 req\n",
+            report,
+        )
+        self.assertIn("autonomous budget 30/2000000 tok (0%, ok;", report)
+
+    def test_days_keep_only_the_modes_an_older_bridge_accepts(self) -> None:
+        # A bridge without this mode refuses the whole file over an unknown
+        # mode in ``days``. It may share the file until it restarts, and a
+        # rollback brings it back.
+        meter = self.make_meter()
+        for mode in (MODE_INTERACTIVE, MODE_AUTONOMOUS, MODE_RECOVERY, MODE_CONTINUATION):
+            meter.record("claude", mode, input_tokens=5, requests=1)
+        meter.record("codex", MODE_CONTINUATION, input_tokens=9, requests=1)
+
+        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(raw["version"], 1)
+        self.assertEqual(
+            {provider: set(modes) for provider, modes in raw["days"][FIXED_DAY].items()},
+            {"claude": {"interactive", "autonomous", "autonomous_recovery"}},
+        )
+        self.assertEqual(
+            raw["continuation_days"][FIXED_DAY],
+            {
+                "claude": {
+                    MODE_CONTINUATION: {"input_tokens": 5, "output_tokens": 0, "requests": 1}
+                },
+                "codex": {
+                    MODE_CONTINUATION: {"input_tokens": 9, "output_tokens": 0, "requests": 1}
+                },
+            },
+        )
+
+        reloaded = self.make_meter()
+        reloaded.record("claude", MODE_CONTINUATION, input_tokens=1, requests=1)
+        self.assertEqual(reloaded.used_tokens("claude"), 21)
+        self.assertEqual(reloaded.used_tokens("codex"), 9)
+
+    def test_a_file_an_older_bridge_rewrote_stays_usable(self) -> None:
+        # The older bridge drops the key it does not know: the continuation
+        # counters are lost, the budget is not.
+        self.make_meter().record("claude", MODE_AUTONOMOUS, input_tokens=700, requests=1)
+        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        del raw["continuation_days"]
+        self.path.write_text(json.dumps(raw), encoding="utf-8")
+
+        meter = self.make_meter(budgets={"claude": 1000})
+        meter.record("claude", MODE_CONTINUATION, input_tokens=5000, requests=1)
+        self.assertEqual(meter.check_autonomous_spend("claude").used_tokens, 700)
+        self.assertEqual(meter.used_tokens("claude"), 5700)
+
+    def test_the_continuation_map_cannot_change_the_budget_or_block_it(self) -> None:
+        def write(continuation_days: object) -> None:
+            counts = {"input_tokens": 900, "output_tokens": 0, "requests": 1}
+            self.path.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "days": {FIXED_DAY: {"claude": {MODE_AUTONOMOUS: counts}}},
+                        "continuation_days": continuation_days,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+        zero = {"input_tokens": 0, "output_tokens": 0, "requests": 0}
+        for damaged in (
+            {FIXED_DAY: {"claude": {MODE_AUTONOMOUS: zero}}},
+            {FIXED_DAY: {"claude": {MODE_CONTINUATION: "broken"}}},
+            "broken",
+        ):
+            with self.subTest(damaged=damaged):
+                write(damaged)
+                meter = self.make_meter(budgets={"claude": 1000})
+                decision = meter.check_autonomous_spend("claude")
+                self.assertEqual((decision.state, decision.used_tokens), ("warn", 900))
+                self.assertEqual(meter.used_tokens("claude"), 900)
+
+    def test_continuation_spend_survives_a_failed_save(self) -> None:
+        meter = self.make_meter()
+        save = meter._save
+        meter._save = lambda: None  # type: ignore[method-assign]
+        meter.record("claude", MODE_CONTINUATION, input_tokens=40, requests=1)
+        meter._save = save  # type: ignore[method-assign]
+        self.make_meter().record("claude", MODE_CONTINUATION, input_tokens=2, requests=1)
+
+        meter.record("claude", MODE_CONTINUATION, input_tokens=1, requests=1)
+        self.assertEqual(self.make_meter().used_tokens("claude"), 43)
+
+    def test_old_continuation_days_are_pruned(self) -> None:
+        meter = self.make_meter(retention_days=3)
+        meter.record("claude", MODE_CONTINUATION, input_tokens=40, requests=1)
+        self.now += 5 * 86400
+        meter.record("claude", MODE_CONTINUATION, input_tokens=2, requests=1)
+
+        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(list(raw["continuation_days"]), ["2026-07-21"])
 
 
 class ReportTests(UsageMeterTestCase):

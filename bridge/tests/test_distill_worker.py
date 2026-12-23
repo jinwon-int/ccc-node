@@ -27,7 +27,7 @@ from telegram_bot.memory.distill_types import (
     DistillTrigger,
     TranscriptMessage,
 )
-from telegram_bot.core.usage_meter import UsageMeter
+from telegram_bot.core.usage_meter import MODE_CONTINUATION, UsageMeter
 from telegram_bot.memory.distill_worker import CodexDistillExtractionWorker
 
 
@@ -844,6 +844,44 @@ async def test_repeated_autonomous_extraction_consumes_budget_and_blocks(
     assert (
         meter.reserve_autonomous_spend("codex", input_tokens=73854).allowed is False
     )
+
+
+@pytest.mark.anyio
+async def test_continuation_turns_do_not_defer_extraction(tmp_path: Path) -> None:
+    """One 100M-token continuation turn used to block extraction until midnight (#3319)."""
+
+    journal = DistillJournal(tmp_path / "journal")
+    journal.initialize()
+    meter = UsageMeter(
+        tmp_path / "usage-meter.json",
+        budgets={"codex": 150000},
+        clock=lambda: 1784170800.0,  # fixed instant, one KST day
+    )
+    meter.record("codex", MODE_CONTINUATION, input_tokens=100_000_000, requests=1)
+    backend = SuccessfulBackend()
+    worker = CodexDistillExtractionWorker(
+        journal,
+        backend,
+        owner_token="extract-worker",
+        usage_meter=meter,
+    )
+    jobs = [
+        snapshot_done_job(journal, thread_id=f"thread-continuation-{index}")
+        for index in range(3)
+    ]
+
+    results = [await worker.extract_once(job_id=job.job_id) for job in jobs]
+
+    # Extraction's own use is still capped: two reservations of 73854 tokens
+    # fit under 150000, the third defers unclaimed.
+    assert [result.status for result in results] == [
+        DistillJobStatus.EXTRACTION_DONE,
+        DistillJobStatus.EXTRACTION_DONE,
+        DistillJobStatus.SNAPSHOT_DONE,
+    ]
+    assert len(backend.calls) == 2
+    assert meter.check_autonomous_spend("codex").used_tokens == 2 * 73854
+    assert meter.used_tokens("codex") == 100_000_000 + 2 * 73854
 
 
 @pytest.mark.anyio

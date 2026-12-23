@@ -801,7 +801,8 @@ over that queue:
 - **Start** — only when the conversation has no fresh active-turn route (same
   fail-closed check as Telegram). The bundle is a durable **self-job**
   (`$self-continuation:<id>`) in the conversation's room, run as the person
-  whose turn registered it (#1955) and metered as `autonomous` usage.
+  whose turn registered it (#1955) and metered as `autonomous_continuation`
+  usage, which the daily autonomous token cap does not count (#3319).
 - **Loop guards** — unchanged: `CCC_CONTINUATION_DAILY_CAP` (default 20) parks
   the bundle in `cap-hold` with a notice; three consecutive failed bundle turns
   park the chain. The monitor waits for the self-job turn's real outcome (up to

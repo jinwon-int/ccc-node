@@ -113,7 +113,7 @@ from telegram_bot.core.session_scope import storage_key
 from telegram_bot.core.turn_notices import session_start_notice_text, session_start_reason
 from telegram_bot.core.turn_watchdog import DEFAULT_NOTIFY_MINUTES, TurnAgeWatchdog
 from telegram_bot.core.usage import UsageSnapshot, render_usage
-from telegram_bot.core.usage_meter import MODE_AUTONOMOUS, MODE_INTERACTIVE
+from telegram_bot.core.usage_meter import MODE_CONTINUATION, MODE_INTERACTIVE
 from telegram_bot.utils.health import health_reporter
 from telegram_bot.utils.provider_requirements import provider_environment_problem
 from telegram_bot.utils.secure_fs import _fsync_directory
@@ -1424,7 +1424,7 @@ class RoomFrontendBot(MemoryDistillMixin, DansoRecoveryFlowMixin, RoomWaitStatus
                 room_id=room_id,
                 sink=sink,
                 turn_marker=turn_marker,
-                usage_mode=MODE_AUTONOMOUS,
+                usage_mode=MODE_CONTINUATION,
                 responses=outcome,
             )
             ok = bool(outcome) and bool(getattr(outcome[-1], "success", False))

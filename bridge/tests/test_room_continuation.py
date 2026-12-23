@@ -34,7 +34,7 @@ from telegram_bot.core.continuation import (
 from telegram_bot.core.dead_session_recovery import MARKER_KEY
 from telegram_bot.core.frontend.room_bot import SELF_JOB_CONTINUATION
 from telegram_bot.core.project_chat_types import ChatResponse
-from telegram_bot.core.usage_meter import MODE_AUTONOMOUS, MODE_INTERACTIVE
+from telegram_bot.core.usage_meter import MODE_CONTINUATION, MODE_INTERACTIVE
 from room_frontend_fakes import (
     DM_ROOM,
     FakeProjectChat,
@@ -241,7 +241,7 @@ async def test_self_job_runs_the_bundle_as_an_autonomous_room_turn(
     assert result.text == "answer"
     (call,) = chat.calls
     assert call["user_message"] == "bundle prompt"
-    assert call["usage_mode"] == MODE_AUTONOMOUS
+    assert call["usage_mode"] == MODE_CONTINUATION
     # No runner waiting (e.g. after a restart): the self-job records the outcome.
     assert _state(bot, cid) == STATE_DONE
 
@@ -312,7 +312,7 @@ async def test_monitor_tick_runs_a_registered_bundle_to_done(
     (call,) = chat.calls
     assert call["user_message"].startswith(f"[external_event: continuation_queue id={cid}]")
     assert call["user_message"].endswith("continue the migration")
-    assert call["usage_mode"] == MODE_AUTONOMOUS
+    assert call["usage_mode"] == MODE_CONTINUATION
     await asyncio.gather(*transport.turns)
 
 
