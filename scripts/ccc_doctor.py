@@ -549,6 +549,22 @@ def _claude_scoped_nunchi_lane(cron: str, configured: str, runtime: str) -> bool
     return scoped and "claude" in {configured, runtime}
 
 
+def _gotgan_only_lane(cron: str, nunchi_home: Path) -> tuple[str, str, Path] | None:
+    """``(kind, source path, status file)`` when gotgan is the only verbatim store, else None.
+
+    The store is resolved like ``nunchi.py`` does: env, then the installer's file.
+    """
+    backend = os.environ.get("CCC_NUNCHI_VERBATIM_BACKEND", "").strip()
+    if not backend:
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            backend = (nunchi_home / "verbatim-backend").read_text(encoding="utf-8").strip()
+    if backend.lower() != "gotgan":
+        return None
+    line = re.search(r"gotgan-refresh\.sh\s+\w+\s+(.+?)\s*>>", cron)
+    status = os.environ.get("CCC_NUNCHI_GOTGAN_STATUS") or nunchi_home / "gotgan-refresh.status.json"
+    return "gotgan", line.group(1).strip("\"' ") if line else "(none)", Path(status)
+
+
 # --- worker Claude CLI version floor (a2a-nexus#2275) -------------------------
 # A worker model pin can require a newer Claude Code than the node runs; the API
 # then answers every task with a 400 ("Claude Code X does not support this
@@ -6638,6 +6654,14 @@ class Doctor:
                 if scoped:
                     status_file = scoped[0]
 
+        # gotgan as the only verbatim store (#3131): the installer drops the
+        # MemPalace refresh, so its last status only ages. The gotgan refresh
+        # takes its place here, status file and age gate included.
+        gotgan = None if claude_scoped else _gotgan_only_lane(cron, nunchi_home)
+        if gotgan:
+            no_sweep_lane = True
+            kind, path, status_file = gotgan
+
         collection = "not-wired" if status_file is None else "none"
         coll_state = ""
         sweep_finished: int | None = None
@@ -6663,7 +6687,7 @@ class Doctor:
             configured,
             nunchi_home,
             sweep_finished,
-            sweep_cron_present=m is not None and not no_sweep_lane,
+            sweep_cron_present=bool(gotgan) or (m is not None and not no_sweep_lane),
             scoped=scope_count > 0,
             ingest_status=scoped_ingest,
         )
@@ -6673,8 +6697,7 @@ class Doctor:
         # mempalace-refresh.sh refuses scoped non-Piri runs, so one present is
         # a hand edit or a stale install — flag it rather than ignore it.
         unexpected_refresh = no_sweep_lane and m is not None
-        if unexpected_refresh:
-            ticks += " refresh-cron-unexpected"
+        ticks += " refresh-cron-unexpected" if unexpected_refresh else ""
 
         status = (
             "configured={}; runtime={}; match={}; source={} {}; "

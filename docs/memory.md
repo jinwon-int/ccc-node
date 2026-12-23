@@ -446,7 +446,10 @@ silently checking a stale default file. On Termux, MemPalace remains optional:
 when no CLI and no managed refresh or legacy sweep is present, feed and bench
 readiness is evaluated without requiring a refresh. Linux nodes require the
 refresh contract by default; `CCC_NUNCHI_MEMPALACE_REQUIRED` remains the
-explicit policy override.
+explicit policy override. A node whose only verbatim store is gotgan
+(`--verbatim-backend gotgan`) has no MemPalace refresh on purpose: the probe and
+the doctor judge its `gotgan-refresh.sh` line and last run instead, and flag a
+leftover MemPalace line as `refresh-unexpected`.
 
 Termux nodes can opt into the verbatim layer through a dedicated Linux ARM64
 PRoot container instead of attempting unsupported native Android wheels:
