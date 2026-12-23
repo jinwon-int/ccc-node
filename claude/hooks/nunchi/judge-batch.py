@@ -47,7 +47,8 @@ Guard rails (issue #1204 contract):
   honestly unsure exactly where it was wrong. NUNCHI_JUDGE_MIN_CONFIDENCE
   turns that into a gate (`clear AND confidence >= 0.5` auto-applied 16 items
   with 0 wrong auto-applies on the same sample). Default 0.0 = gate off.
-- before an apply run mutates: DB backup to ~/.nunchi/backup/; per-item
+- before an apply run mutates: DB backup to ~/.nunchi/backup/ (the newest
+  NUNCHI_JUDGE_BACKUP_KEEP copies stay, default 14, #3318); per-item
   mutation-time recheck (still open + still flagged); append-only audit log
   ~/.nunchi/judge-audit.jsonl
 - report ~/.claude/state/nunchi-review-report.md + flag file when human items
@@ -118,6 +119,9 @@ REPORT = os.path.join(STATE, "nunchi-review-report.md")
 FLAG = os.path.join(STATE, "nunchi-judge-human.flag")
 LOCK = os.path.join(HOME_DIR, ".judge.lock")
 BACKUP_DIR = os.path.join(HOME_DIR, "backup")
+# Only names backup_db() itself writes; copies made before the random part
+# existed have none. Hand-made copies in the same directory never match.
+BACKUP_NAME_RE = re.compile(r"facts-prejudge-([0-9]{8}T[0-9]{6})(?:-[a-z0-9_]{8})?\.db")
 
 
 CAP = ccc_secure_fs.bounded_int_env(os.environ, "NUNCHI_JUDGE_CAP", 10, 1, 50, clamp=True)
@@ -125,6 +129,9 @@ MIN_AGE_HOURS = ccc_secure_fs.bounded_int_env(os.environ, "NUNCHI_JUDGE_MIN_AGE_
 JUDGE_TIMEOUT = ccc_secure_fs.bounded_int_env(os.environ, "NUNCHI_JUDGE_TIMEOUT_SEC", 120, 10, 600, clamp=True)
 MAX_SCOPES = ccc_secure_fs.bounded_int_env(os.environ, "CCC_NUNCHI_MAX_SCOPES_PER_RUN", 64, 1, 64, clamp=True)
 DAILY_CAP = ccc_secure_fs.bounded_int_env(os.environ, "NUNCHI_JUDGE_DAILY_CAP", 50, 1, 1000, clamp=True)
+# No clamp: 0 or a negative number is a mistake, not a request to keep one
+# copy, so it falls back to the default like text does (#3318).
+BACKUP_KEEP = ccc_secure_fs.bounded_int_env(os.environ, "NUNCHI_JUDGE_BACKUP_KEEP", 14, 1, 1000)
 QUEUE_STATE = {}
 QUEUE_FINGERPRINTS = {}
 QUEUE_COUNTS = {}
@@ -1280,7 +1287,41 @@ def backup_db():
     # can omit the very rows whose flags are about to be changed.
     with closing(sqlite3.connect(DB)) as source, closing(sqlite3.connect(dest)) as target:
         source.backup(target)
+    prune_backups(dest)
     return dest
+
+
+def prune_backups(current):
+    """Keep ``current`` and the newest older copies, BACKUP_KEEP in all (#3318).
+
+    Best effort on purpose: the copy the caller needs is already written, so a
+    failure is one body-free line and never stops the apply. Age is the UTC
+    stamp in the name, which `cp -p` or `touch` cannot change.
+    """
+    older = []
+    try:
+        with os.scandir(BACKUP_DIR) as entries:
+            for entry in entries:
+                match = BACKUP_NAME_RE.fullmatch(entry.name)
+                if (match and entry.name != os.path.basename(current)
+                        and entry.is_file(follow_symlinks=False)):
+                    mtime = entry.stat(follow_symlinks=False).st_mtime_ns
+                    older.append((match.group(1), mtime, entry.path))
+    except OSError as exc:
+        print(f"judge-batch: old backups not pruned ({type(exc).__name__})", file=sys.stderr)
+        return
+    older.sort(reverse=True)
+    failed = 0
+    for _stamp, _mtime, path in older[BACKUP_KEEP - 1:]:
+        try:
+            # The copy goes last: while a sidecar stays, so does its copy.
+            for suffix in ("-wal", "-shm", "-journal", ""):
+                Path(path + suffix).unlink(missing_ok=True)
+        except OSError:
+            failed += 1
+    if failed:
+        # stderr, because `merge-proposals --json` owns stdout.
+        print(f"judge-batch: {failed} old backup(s) could not be pruned", file=sys.stderr)
 
 
 def confidence_below_gate(decision):

@@ -1,6 +1,6 @@
 {
   "schema": "ccc.memory-artifact-inventory.v1",
-  "note": "#873 step-1 inventory. Machine-readable policy registration for every private/body-bearing artifact class the harness writes. Paths are RESOLVER CHAINS (first existing candidate wins), never globs — an apply slice must go through these same chains, never raw $HOME expansion. Fields: role (source|derived|outbox|audit|index|operational), owner, requests (lifecycle request -> action; 'external-handoff' means a node-local run must not touch it). related_dirs (optional, dir-kind entries): sibling directories owned by the same class — classified alongside the resolved dir, never flagged unknown. extra_paths (optional, file-kind entries): additional literal candidates owned by the SAME class (multi-file classes like the managed cron logs) — classified, estimated and targeted per path. resolve candidates may also carry kind=pattern: an ANCHORED regex over sibling file names under the candidate's base (join form: env is the base; absolute form: dirname is the base) — lets one class own dated artifacts (bench-YYYYMMDD.md) without inventing files; name matching only, never glob expansion. retention_policy (optional, #1468): marks an age-gated retention class (group a = legacy unscoped stores, group b = sensitive backups). Its resolve candidates are kind=pattern only; each matched file keeps a delete action only once max(mtime, ctime) is older than max_age_days (copies made with cp -p/rsync -a carry an old mtime, so ctime bounds the age) (retention_defaults.max_age_days, default 30; CCC_ERASURE_RETENTION_DAYS may only lengthen it), younger files plan as retain-until:<date>, key files (case-insensitive key tokens on [._-] boundaries: the planner's built-in list plus retention_defaults.key_file_patterns) plan as retain at any age, and a path a non-retention class resolves as live — matched by path, realpath and inode — is never a retention target. live_until_retired (optional): {marker, paths} — the listed paths stay claimed live regardless of env until the marker file exists (default absent). last_copy_guard (optional): {counterpart: <sibling live file name>|null} — while that live file is absent (null = not checkable), the newest copy per directory is retained past its retention. sqlite_sidecars (optional, true): the class also owns the existing <file>-wal/-shm/-journal siblings of every file it resolves; in a retention class a sidecar shares its DB's verdict, and a sidecar of any live-claimed file is claimed live too. Destruction still runs only through ccc-erasure-apply.py under a separate per-node approval. fallback_scope (optional, #1468 operator scratch): {roots: [{candidates: [kind=dir resolve candidates]}]} — the class owns every file DIRECTLY under a root (first existing candidate per root) that matches NO other entry; it is a fallback, never a pattern, so a file another class claims keeps that class. Subdirectories are never entered and orphan SQLite sidecars stay blockers. A fallback class has no resolve candidates (no primary path). scheduler_guard (optional, true): a file named by the current crontab (CCC_CRONTAB_CMD seam), the agent-cron task store or a systemd unit file is retained at any age; an unreadable source keeps every file of the class.",
+  "note": "#873 step-1 inventory. Machine-readable policy registration for every private/body-bearing artifact class the harness writes. Paths are RESOLVER CHAINS (first existing candidate wins), never globs — an apply slice must go through these same chains, never raw $HOME expansion. Fields: role (source|derived|outbox|audit|index|operational), owner, requests (lifecycle request -> action; 'external-handoff' means a node-local run must not touch it). related_dirs (optional, dir-kind entries): sibling directories owned by the same class — classified alongside the resolved dir, never flagged unknown. extra_paths (optional, file-kind entries): additional literal candidates owned by the SAME class (multi-file classes like the managed cron logs) — classified, estimated and targeted per path. resolve candidates may also carry kind=pattern: an ANCHORED regex over sibling file names under the candidate's base (join form: env is the base, a leading subdirectory in path is allowed; absolute form: dirname is the base) — lets one class own dated artifacts (bench-YYYYMMDD.md) without inventing files; name matching only, never glob expansion. retention_policy (optional, #1468): marks an age-gated retention class (group a = legacy unscoped stores, group b = sensitive backups). Its resolve candidates are kind=pattern only; each matched file keeps a delete action only once max(mtime, ctime) is older than max_age_days (copies made with cp -p/rsync -a carry an old mtime, so ctime bounds the age) (retention_defaults.max_age_days, default 30; CCC_ERASURE_RETENTION_DAYS may only lengthen it), younger files plan as retain-until:<date>, key files (case-insensitive key tokens on [._-] boundaries: the planner's built-in list plus retention_defaults.key_file_patterns) plan as retain at any age, and a path a non-retention class resolves as live — matched by path, realpath and inode — is never a retention target. live_until_retired (optional): {marker, paths} — the listed paths stay claimed live regardless of env until the marker file exists (default absent). last_copy_guard (optional): {counterpart: <live file, relative to the copy's directory>|null} — while that live file is absent (null = not checkable), the newest copy per directory is retained past its retention. sqlite_sidecars (optional, true): the class also owns the existing <file>-wal/-shm/-journal siblings of every file it resolves; in a retention class a sidecar shares its DB's verdict, and a sidecar of any live-claimed file is claimed live too. Destruction still runs only through ccc-erasure-apply.py under a separate per-node approval. fallback_scope (optional, #1468 operator scratch): {roots: [{candidates: [kind=dir resolve candidates]}]} — the class owns every file DIRECTLY under a root (first existing candidate per root) that matches NO other entry; it is a fallback, never a pattern, so a file another class claims keeps that class. Subdirectories are never entered and orphan SQLite sidecars stay blockers. A fallback class has no resolve candidates (no primary path). scheduler_guard (optional, true): a file named by the current crontab (CCC_CRONTAB_CMD seam), the agent-cron task store or a systemd unit file is retained at any age; an unreadable source keeps every file of the class.",
   "retention_defaults": {
     "max_age_days": 30,
     "age_source": "max(mtime,ctime)",
@@ -2740,6 +2740,45 @@
       }
     },
     {
+      "id": "nunchi.facts_db_backup_dir",
+      "path_class": "node-local memory backup",
+      "contains": [
+        "distilled-fact",
+        "because-reason",
+        "source_refs"
+      ],
+      "role": "operational",
+      "owner": "node",
+      "resolve": {
+        "candidates": [
+          {
+            "env": "NUNCHI_HOME",
+            "join": true,
+            "kind": "pattern",
+            "path": "backup/facts[.-][A-Za-z0-9._+-]+(?<!\\.sha256)"
+          },
+          {
+            "kind": "pattern",
+            "path": "~/.nunchi/backup/facts[.-][A-Za-z0-9._+-]+(?<!\\.sha256)"
+          }
+        ]
+      },
+      "retention_policy": {
+        "group": "b-sensitive-backup"
+      },
+      "retention": "group b (#1468, #3318): copies of the nunchi facts DB under ~/.nunchi/backup. facts-prejudge-* are written by judge-batch.py before an apply (also merge-proposals --apply), which keeps the newest NUNCHI_JUDGE_BACKUP_KEEP (default 14) itself; the other names are hand-made before cleanups. 30 days from max(mtime,ctime), then eligible for destruction at the apply boundary; the live DB is one level up",
+      "requests": {
+        "prune-expired": "delete",
+        "node-decommission": "delete"
+      },
+      "derived_copies": [],
+      "verification": "mtime age, body-free",
+      "last_copy_guard": {
+        "counterpart": "../facts.db"
+      },
+      "sqlite_sidecars": true
+    },
+    {
       "id": "nunchi.operator_memory_copies",
       "path_class": "node-local operational scratch",
       "contains": [
@@ -2780,6 +2819,16 @@
           {
             "kind": "pattern",
             "path": "~/.nunchi/\\.judge-baseline-[A-Za-z0-9._+-]+\\.txt"
+          },
+          {
+            "env": "NUNCHI_HOME",
+            "join": true,
+            "kind": "pattern",
+            "path": "backup/([a-z0-9]+-audit-[A-Za-z0-9._+-]+\\.json|facts[.-][A-Za-z0-9._+-]+\\.sha256)"
+          },
+          {
+            "kind": "pattern",
+            "path": "~/.nunchi/backup/([a-z0-9]+-audit-[A-Za-z0-9._+-]+\\.json|facts[.-][A-Za-z0-9._+-]+\\.sha256)"
           }
         ]
       },
@@ -2787,7 +2836,7 @@
       "retention_policy": {
         "group": "b-sensitive-backup"
       },
-      "retention": "group b (#1468, 2026-11-27): one-off exports of memory content left in ~/.nunchi by past cleanups (retired-<issue>-*.json, review-report-legacy-*.md, .judge-baseline-*.txt); no producer in the harness; 30 days, then eligible at the apply boundary; scheduler-referenced files are kept",
+      "retention": "group b (#1468, 2026-11-27): one-off exports of memory content left in ~/.nunchi by past cleanups (retired-<issue>-*.json, review-report-legacy-*.md, .judge-baseline-*.txt; in backup/ *-audit-*.json and a copy's .sha256, #3318); no producer in the harness; 30 days, then eligible at the apply boundary; scheduler-referenced files are kept",
       "requests": {
         "prune-expired": "delete",
         "node-decommission": "delete"

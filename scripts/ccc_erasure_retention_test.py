@@ -851,6 +851,64 @@ class RetentionTests(unittest.TestCase):
             self.assertNotIn(str(path), report, path.name)
             self.assertNotEqual(actions.get(str(path)), "delete", path.name)
 
+    # --- #3318: copies of the facts DB under ~/.nunchi/backup ----------------
+    BACKUP_DIR_COPIES = (
+        "facts-prejudge-20260820T010203.db",              # judge-batch, older form
+        "facts-prejudge-20260820T010203-ab_c1234.db",     # judge-batch
+        # Hand-made names seen fleet-wide on 2026-12-23.
+        "facts.pre-reattribute-20260901T010203.db", "facts.pre-cleanup-20260901T010203.db",
+        "facts.pre-unknown5-20260901T010203.db", "facts.db.bak-review20-20260901T010203",
+        "facts.db.pre-review-2809-20260901T010203", "facts-preclose-20260901T010203-nodate.db",
+        "facts-pre-g5-backfill-20260901.db", "facts-pre-jev-annotate-20260901T010203Z.db")
+
+    def test_backup_dir_copies_are_in_both_plans_and_block_nothing(self):
+        nunchi = self.home / ".nunchi"
+        self.seed(nunchi / "facts.db", 0)
+        self.scratch_fixture()                     # scheduler guard sources
+        backup = nunchi / "backup"
+        old = {self.seed(backup / name, 31): "nunchi.facts_db_backup_dir"
+               for name in self.BACKUP_DIR_COPIES}
+        for name in ("facts.pre-cleanup-20260901T010203.db.sha256",
+                     "unknown5-audit-20260901T010203.json"):
+            old[self.seed(backup / name, 31)] = "nunchi.operator_memory_copies"
+        young = self.seed(backup / "facts-prejudge-20261220T010203-abcd1234.db", 5)
+        old_wal = self.seed(backup / (self.BACKUP_DIR_COPIES[0] + "-wal"), 1)
+        young_wal = self.seed(backup / (young.name + "-wal"), HORIZON_DAYS)
+        other = self.seed(backup / "notes.txt", 31)
+        report = self.report()
+        for request in ("prune-expired", "node-decommission"):
+            actions = self.plan_actions(request)
+            for path, artifact in old.items():
+                with self.subTest(request=request, name=path.name):
+                    self.assertEqual(report[str(path)]["artifact"], artifact)
+                    self.assertEqual(report[str(path)]["group"], "b-sensitive-backup")
+                    self.assertEqual(actions[str(path)], "delete")
+            self.assertEqual(actions[str(old_wal)], "delete")          # with its DB
+            for path in (young, young_wal):
+                self.assertEqual(actions[str(path)], f"retain-until:{report[str(young)]['eligible_at']}")
+        unknown = [u["path"] for u in planner._run_scan(self.inventory)["unknown"]]
+        self.assertEqual(unknown, [str(other)])    # the directory is swept now
+
+    def test_backup_dir_keeps_the_newest_copy_while_the_live_db_is_missing(self):
+        backup = self.home / ".nunchi/backup"
+        older = self.seed(backup / "facts-prejudge-20260820T010203.db", 60)
+        newest = self.seed(backup / "facts.pre-cleanup-20260901T010203.db", 50)
+        checksum = self.seed(backup / (newest.name + ".sha256"), 49)   # not a copy
+        actions = self.plan_actions()
+        self.assertEqual(actions[str(older)], "delete")
+        self.assertEqual(actions[str(newest)], "retain (last copy; live missing)")
+        self.assertEqual(actions[str(checksum)], "delete")
+        self.seed(self.home / ".nunchi/facts.db", 0)       # one level up from backup/
+        self.assertEqual(self.plan_actions()[str(newest)], "delete")
+
+    def test_backup_dir_follows_nunchi_home(self):
+        home = self.root / "custom"
+        self.seed(home / "facts.db", 0)
+        old = self.seed(home / "backup/facts-prejudge-20260820T010203.db", 31)
+        self.assertNotIn(str(old), self.plan_actions())
+        with patch.dict(os.environ, {"NUNCHI_HOME": str(home)}):
+            self.assertEqual(self.plan_actions()[str(old)], "delete")
+
     def test_scratch_sidecars_follow_their_db_orphans_block(self):
         state = self.scratch_fixture()
         db = self.seed(state / "probe.db", 10)

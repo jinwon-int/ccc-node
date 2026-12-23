@@ -1,9 +1,10 @@
 """Queue fairness, context invalidation, and cross-channel daily call limits."""
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -90,6 +91,98 @@ def test_backup_retains_committed_wal_rows(judge, conn, monkeypatch, tmp_path):
         assert restored.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         restored.close()
+
+
+def old_copy(judge, name):
+    path = Path(judge.BACKUP_DIR) / name
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.write_text("old copy")
+    return path
+
+
+def test_fifteen_hourly_applies_leave_the_newest_fourteen(judge, conn, monkeypatch):
+    hours = iter(range(15))
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 1, tzinfo=tz) + timedelta(hours=next(hours))
+
+    monkeypatch.setattr(judge, "datetime", Clock)
+    made = [judge.backup_db() for _ in range(15)]
+    assert sorted(map(str, Path(judge.BACKUP_DIR).iterdir())) == sorted(made[1:])
+
+
+def test_pruning_reads_age_from_the_name_and_spares_everything_else(judge, conn, tmp_path):
+    copies = []
+    for day in range(1, 21):                    # both name forms, oldest first
+        random_part = "" if day % 2 else "-ab_c1234"
+        copies.append(old_copy(judge, f"facts-prejudge-202601{day:02}T000000{random_part}.db"))
+        stamp = 2_000_000_000 - day             # mtimes run the other way
+        os.utime(copies[-1], (stamp, stamp))
+    pruned_wal = old_copy(judge, copies[0].name + "-wal")
+    kept_wal = old_copy(judge, copies[-1].name + "-wal")
+    others = [old_copy(judge, name) for name in (
+        "facts-pre-g5-backfill-20250101.db", "facts.pre-reattribute-20250101T000000.db",
+        "facts-prejudge-manual.db", "facts-prejudge-20250101T000000.db.sha256",
+        "facts-prejudge-20250101T000000-ab_c1234.db.bak")]
+    target = tmp_path / "target.db"
+    target.write_text("not a backup")
+    link = Path(judge.BACKUP_DIR) / "facts-prejudge-20250101T000000-linklink.db"
+    link.symlink_to(target)
+    folder = Path(judge.BACKUP_DIR) / "facts-prejudge-20250101T000000-folderxx.db"
+    folder.mkdir()
+
+    made = Path(judge.backup_db())
+
+    left = set(Path(judge.BACKUP_DIR).iterdir())
+    assert left == {made, kept_wal, link, folder, *others, *copies[-13:]}
+    assert not pruned_wal.exists() and target.read_text() == "not a backup"
+
+
+@pytest.mark.parametrize("value, keep", [
+    ("1", 1), ("30", 30), ("0", 14), ("-3", 14), ("all", 14), ("", 14), ("1001", 14)])
+def test_backup_keep_never_means_zero(monkeypatch, request, value, keep):
+    monkeypatch.setenv("NUNCHI_JUDGE_BACKUP_KEEP", value)
+    judge = request.getfixturevalue("judge")
+    request.getfixturevalue("conn")
+    for day in range(1, 32):
+        old_copy(judge, f"facts-prejudge-202601{day:02}T000000.db")
+    made = Path(judge.backup_db())
+    assert made.exists() and len(list(Path(judge.BACKUP_DIR).iterdir())) == keep
+
+
+@pytest.mark.parametrize("broken, left, line", [
+    ("one file", 15, "judge-batch: 1 old backup(s) could not be pruned\n"),
+    ("every file", 21, "judge-batch: 7 old backup(s) could not be pruned\n"),
+    ("listing", 21, "judge-batch: old backups not pruned (PermissionError)\n")])
+def test_failed_pruning_is_one_line_and_the_apply_still_finishes(
+        judge, conn, monkeypatch, capsys, broken, left, line):
+    copies = [old_copy(judge, f"facts-prejudge-202601{day:02}T000000.db") for day in range(1, 21)]
+    unlink = Path.unlink
+
+    def refuse(path, *args, **kwargs):
+        if broken == "every file" or path == copies[0]:
+            raise PermissionError(13, "denied", str(path))
+        return unlink(path, *args, **kwargs)
+
+    def refuse_listing(path):
+        raise PermissionError(13, "denied", str(path))
+
+    if broken == "listing":
+        monkeypatch.setattr(judge.os, "scandir", refuse_listing)
+    else:
+        monkeypatch.setattr(judge.Path, "unlink", refuse)
+    monkeypatch.setattr(judge, "APPLY", True)
+    judge.fetch_queue(conn)
+    decision = {"id": 1, "verdict": "clear", "class": "judge"}
+    _clears, applied, backup, _held = judge.apply_decisions(conn, [decision])
+    monkeypatch.undo()
+
+    assert applied == 1 and Path(backup).exists()
+    assert conn.execute("SELECT review FROM peer_facts WHERE id=1").fetchone()[0] == 0
+    assert len(list(Path(backup).parent.iterdir())) == left
+    assert capsys.readouterr() == ("", line)
 
 
 def test_shared_budget_concurrency_midnight_and_history(judge, tmp_path):

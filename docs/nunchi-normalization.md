@@ -23,6 +23,10 @@ items precede due rechecks. Changes to a fact, reason, source rank, evidence,
 or the set/content of its live conflict peers immediately invalidate the hold.
 A mutation-time recheck under SQLite's write lock prevents applying a verdict
 against evidence changed during the model call. SQLite backups include WAL data.
+An apply (this run, or `merge-proposals --apply`) first copies the DB to
+`$NUNCHI_HOME/backup/facts-prejudge-<UTC>-<random>.db`, then keeps the newest
+`NUNCHI_JUDGE_BACKUP_KEEP` of those copies (default 14, 1 to 1000; any other
+value means 14). Other files there, and symlinks, are never pruned (#3318).
 Missing reasons and near-duplicate proposals remain owner work outside the cap.
 Dry runs spend bounded model calls but do not advance persistent dispositions.
 

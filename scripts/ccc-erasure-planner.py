@@ -176,7 +176,9 @@ def _pattern_specs(entry: dict) -> list[tuple[str, re.Pattern[str]]]:
     without inventing files: the regex is matched against sibling FILE NAMES
     under the candidate's base directory — name matching only, no glob
     expansion, no filesystem writes. join form: env is the base, path is the
-    regex; absolute form: dirname is the base, basename the regex.
+    regex; absolute form: dirname is the base, basename the regex. A join path
+    may start with a subdirectory ("backup/<regex>", #3318): a file name never
+    holds a slash, so everything before the last one is the directory.
     """
     specs = []
     for cand in (entry.get("resolve") or {}).get("candidates", []):
@@ -187,8 +189,8 @@ def _pattern_specs(entry: dict) -> list[tuple[str, re.Pattern[str]]]:
         if cand.get("join"):
             if not base_env:
                 continue
-            base = _expand(base_env)
-            regex_src = cand["path"]
+            subdir, regex_src = os.path.split(cand["path"])
+            base = os.path.join(_expand(base_env), subdir)
         else:
             path = _expand(cand["path"])
             base = os.path.dirname(path) or "/"
@@ -526,8 +528,10 @@ def retention_verdict(inventory: dict, entry: dict, path: str,
 
 def _live_counterpart_missing(entry: dict, path: str) -> bool:
     """last_copy_guard (#1468 review m2): does this backup family's live
-    file exist next to it? counterpart null = not checkable → treated as
-    missing (the newest copy is always kept)."""
+    file exist? counterpart is a path relative to the copy's directory: next
+    to it, or "../facts.db" for copies kept in a subdirectory (#3318).
+    counterpart null = not checkable → treated as missing (the newest copy is
+    always kept)."""
     guard = entry.get("last_copy_guard")
     if not isinstance(guard, dict):
         return False
