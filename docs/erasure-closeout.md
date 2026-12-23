@@ -67,6 +67,7 @@ Group b name families (anchored regexes over file names; `+` is allowed so
 | `bot.sessions_backups` | bot data dir | `sessions.json.bak-*` |
 | `state.crontab_backups` | bot data dir, `~/.claude/state`, `~/.nunchi` | `crontab.bak-*`, `crontab.bak.*`; state dir also `crontab-backup-<digit>….txt` |
 | `state.memory_facts_backups` | `~/.claude/state` | `memory-facts.jsonl.bak-*` (last-copy counterpart `memory-facts.jsonl`) |
+| `nunchi.facts_db_backup_dir` | `~/.nunchi/backup` | `facts-*`, `facts.*` (last-copy counterpart `../facts.db`). `facts-prejudge-*` also has its own count limit, see `docs/nunchi-normalization.md` (#3318) |
 | `bot.credential_key_backups` | bot data dir | `memory-audience.key.{bak,pre}-*` — explicit `retain` |
 | `state.cert_backups` | `~/.claude/state` | `cert.pem.bak-*` — explicit `retain`; `pem` is a key token anyway |
 
@@ -127,9 +128,9 @@ Not group b, on purpose:
   files back.
 - Last copy: while a backup family's live counterpart is absent (`.env` for
   `.env.bak-*`/`.env.pre-*`, `sessions.json` and `memory-facts.jsonl` for
-  their backups; crontab has no
-  checkable file, so it always counts as absent), the newest copy per
-  directory is planned as `retain (last copy; live missing)` even past
+  their backups, `~/.nunchi/facts.db` for the copies in `~/.nunchi/backup`;
+  crontab has no checkable file, so it always counts as absent), the newest
+  copy per directory is planned as `retain (last copy; live missing)` even past
   retention. Only regular, non-symlink files can be that kept copy (a
   symlink is not a copy), and "newest" is ranked by `(mtime, ctime, path)`:
   ctime bounds the eligibility age but never decides recency between copies,
@@ -142,8 +143,8 @@ Not group b, on purpose:
 
 - SQLite sidecars: a class flagged `sqlite_sidecars` (`nunchi.peer_facts`,
   `legacy.nunchi_unscoped_db`, `nunchi.gotgan_store`,
-  `nunchi.jev_review_ledger`) also owns the existing `-wal`/`-shm`/`-journal`
-  siblings of its files. A sidecar of any live-claimed file is claimed live
+  `nunchi.jev_review_ledger`, `nunchi.facts_db_backup_dir`) also owns the
+  existing `-wal`/`-shm`/`-journal` siblings of its files. A sidecar of any live-claimed file is claimed live
   as well. In a retention class a sidecar takes its DB's verdict, so a WAL is
   never deleted before its DB and never left behind after it. An orphan
   sidecar with no DB stays a blocker.

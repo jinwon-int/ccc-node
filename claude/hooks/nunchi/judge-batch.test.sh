@@ -1205,6 +1205,48 @@ out="$(mp --apply 2>&1)"; rc=$?
 ok "#2910 refuses to run while judge-batch holds the lock" '[ "$rc" != 0 ] && grep -q "holds the lock" <<<"$out"'
 wait "$lockpid"
 
+# ---- 20. #3318 only the newest pre-apply copies stay -----------------------
+# The rules (order, names, bad values, failures) are unit-tested in
+# bridge/tests/test_nunchi_judge_state.py; this is the real command, per caller.
+reset_db
+rm -rf "$NUNCHI_HOME/backup"
+seed_copies() { # seed_copies <backup-dir> — 14 old copies, 2026-01-10 .. 23
+  local day
+  mkdir -m 700 "$1"
+  for day in $(seq 10 23); do echo old >"$1/facts-prejudge-202601${day}T000000.db"; done
+}
+copies_in() { find "$1" -type f -name 'facts-prejudge-*.db' | wc -l; }
+seed_copies "$NUNCHI_HOME/backup"
+echo manual >"$NUNCHI_HOME/backup/facts.pre-reattribute-20250101T000000.db"
+echo target >"$TMP/link-target.db"
+ln -s "$TMP/link-target.db" "$NUNCHI_HOME/backup/facts-prejudge-20250101T000000-linklink.db"
+seed peer-a "야간 점검은 두 시에 돈다" "$OLD" 1 1 keep1 >/dev/null
+run_batch >/dev/null
+ok "#3318 a dry-run prunes nothing" '[ "$(copies_in "$NUNCHI_HOME/backup")" = 14 ]'
+run_batch NUNCHI_JUDGE_APPLY=1 >/dev/null
+ok "#3318 the 15th apply leaves 14 copies, its own included" \
+  '[ "$(copies_in "$NUNCHI_HOME/backup")" = 14 ] && [ ! -e "$NUNCHI_HOME/backup/facts-prejudge-20260110T000000.db" ] && [ -e "$NUNCHI_HOME/backup/facts-prejudge-20260111T000000.db" ]'
+# shellcheck disable=SC2034  # read via eval inside ok()
+made="$(sed -n 's/^- applied clears: .* backup `\(.*\)`$/\1/p' "$CCC_STATE_DIR/nunchi-review-report.md")"
+ok "#3318 the copy named in the report is still there" '[ -s "$made" ]'
+ok "#3318 a hand-made copy and a symlink are not touched" \
+  '[ -s "$NUNCHI_HOME/backup/facts.pre-reattribute-20250101T000000.db" ] && [ -L "$NUNCHI_HOME/backup/facts-prejudge-20250101T000000-linklink.db" ] && [ -s "$TMP/link-target.db" ]'
+seed peer-a "스풀은 매시 정각에 비운다" "$OLD" 1 0 keep2 >/dev/null
+seed peer-a "스풀은 매시 정각에 비운다" "$OLD" 1 1 keep3 >/dev/null
+# shellcheck disable=SC2034  # out is read via eval inside ok()
+out="$(NUNCHI_JUDGE_BACKUP_KEEP=1 mp --apply --json)"
+ok "#3318 merge-proposals --apply prunes too, and its JSON stays clean" \
+  '[ "$(copies_in "$NUNCHI_HOME/backup")" = 1 ] && [ -s "$(python3 -c "import json,sys; print(json.loads(sys.argv[1])[\"backup\"])" "$out")" ]'
+# Each audience scope counts its own copies: an apply in one never prunes another.
+seed_copies "$SCOPE_ROOT/shared/nunchi/backup"
+seed_copies "$SCOPE_ROOT/$GOOD_PRIV/nunchi/backup"
+NUNCHI_DB="$SCOPE_ROOT/shared/nunchi/facts.db" \
+  seed peer-a "야간 점검은 두 시에 돈다" "$OLD" 1 1 keep4 >/dev/null
+run_batch NUNCHI_JUDGE_APPLY=1 NUNCHI_JUDGE_BACKUP_KEEP=3 CCC_NUNCHI_AUDIENCE_SCOPED=1 \
+  CCC_NUNCHI_AUDIENCE_ROOT="$SCOPE_ROOT" >/dev/null
+ok "#3318 audience scopes are counted apart" \
+  '[ "$(copies_in "$SCOPE_ROOT/shared/nunchi/backup")" = 3 ] && [ "$(copies_in "$SCOPE_ROOT/$GOOD_PRIV/nunchi/backup")" = 14 ]'
+
 
 printf 'PASS=%d FAIL=%d\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

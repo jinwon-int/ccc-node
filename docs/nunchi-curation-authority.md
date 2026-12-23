@@ -136,7 +136,8 @@ to be run by hand.
   `merged-away:#id` / `merged:#id` markers, no text changes and nothing is deleted. Clearing
   `valid_to` undoes one fold.
 - **`--apply`** takes the judge lock (so an hourly run cannot triage the same rows), backs the
-  store up with SQLite's backup API, and folds every pair in one transaction. Each pair is
+  store up with SQLite's backup API (the newest 14 copies stay, `docs/nunchi-normalization.md`),
+  and folds every pair in one transaction. Each pair is
   re-checked as it is written; a pair whose rows are no longer both open is skipped and counted.
   One body-free row (`class: g3-duplicate-merge`, ids and counts) goes to `judge-audit.jsonl`.
 - **Review flags are not written.** A flagged duplicate leaves the queue by closing. A flagged
