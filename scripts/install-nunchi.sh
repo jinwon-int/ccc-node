@@ -222,8 +222,6 @@ if [ -n "$GOTGAN_VECTOR_URL_PIN" ]; then
   # Transcripts are private: only a server on this machine (gotgan_vectors.py checks again).
   [[ "$GOTGAN_VECTOR_URL_PIN" =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?$ ]] \
     || { echo "invalid gotgan vector url (http:// address of this machine only)" >&2; exit 2; }
-  [ "$VERBATIM_BACKEND" != mempalace ] \
-    || { echo "--gotgan-vector-url needs --verbatim-backend gotgan|both" >&2; exit 2; }
 fi
 
 # A bridge may run as a non-root service user even when the operator connects
@@ -924,6 +922,9 @@ case "$ACTION" in
   apply)
     [ -f "$HOOKS/nunchi.py" ] || { echo "hooks missing at $HOOKS — run setup.sh first" >&2; exit 2; }
     guard_optin_drops apply  # #2759 — before the first write of any kind
+    # After the guard: --keep-optins may have brought the backend back.
+    [ -z "$GOTGAN_VECTOR_URL_PIN" ] || [ "$VERBATIM_BACKEND" != mempalace ] \
+      || { echo "--gotgan-vector-url needs --verbatim-backend gotgan|both" >&2; exit 2; }
     mkdir -p "$NUNCHI_DIR"; chmod 700 "$NUNCHI_DIR"  # owner-only: logs/state stay private (#865)
     resolved_provider="$(detect_provider)"
     if [ "$AUDIENCE_SCOPED" = 1 ]; then
