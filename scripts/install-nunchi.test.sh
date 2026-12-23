@@ -968,6 +968,40 @@ rc=0; run_install --apply --codex --gotgan-run-bytes 32M >/dev/null 2>&1 || rc=$
 ok "--gotgan-run-bytes rejects a non-integer" '[ "$rc" = 2 ]'
 rc=0; run_install --apply --codex --gotgan-python python3 >/dev/null 2>&1 || rc=$?
 ok "--gotgan-python rejects a relative path" '[ "$rc" = 2 ]'
+# --- #3339: the gotgan refresh on its own, for a node that keeps nunchi off
+danso_state="$TMP/danso-state"; mkdir -p "$danso_state/glm-journals"
+printf '%s\n' '{"type":"message","timestamp":"2026-12-20T00:00:00Z","message":{"role":"user","content":"단소 대화 한 줄"}}' > "$danso_state/glm-journals/s1.jsonl"
+# shellcheck disable=SC2034  # read via eval inside ok()
+cron_before="$(cat "$cron_store")"
+rc=0
+run_install --apply --danso --gotgan-only --danso-state-dir "$TMP/absent" --allow-drop-optins >/dev/null 2>&1 || rc=$?
+ok "--gotgan-only without a transcript dir changes nothing" '[ "$rc" = 2 ] && [ "$(cat "$cron_store")" = "$cron_before" ] && [ "$(cat "$state/nunchi.mode")" = on ]'
+for extra in "--judge" "--conflict-sweep" "--verbatim-backend both" "--audience-scoped $TMP/aud-only"; do
+  rc=0
+  # shellcheck disable=SC2086  # word splitting is the point
+  run_install --apply --danso --gotgan-only --danso-state-dir "$danso_state" --allow-drop-optins $extra >/dev/null 2>&1 || rc=$?
+  ok "--gotgan-only refuses $extra, crontab untouched" '[ "$rc" = 2 ] && [ "$(cat "$cron_store")" = "$cron_before" ]'
+done
+out="$(run_install --apply --danso --gotgan-only --danso-state-dir "$danso_state" --allow-drop-optins 2>&1)"; rc=$?
+ok "--gotgan-only leaves one managed line, nunchi off, no hook" \
+  '[ "$rc" = 0 ] && [ "$(grep -c "nunchi:#816" "$cron_store")" = 1 ] && grep "gotgan-refresh.sh danso $danso_state " "$cron_store" | qgrep "CCC_NUNCHI_GOTGAN_ONLY=1 " && [ "$(cat "$state/nunchi.mode")" = off ] && [ "$(cat "$backend_file")" = gotgan ] && ! grep -q "nunchi/sessionstart.sh" "$claude_dir/settings.local.json" && grep -q "gotgan_only=1" <<<"$out"'
+ok "its install record carries the state dir" \
+  'jq -e --arg d "$danso_state" ".argv==[\"--apply\",\"--danso\",\"--verbatim-backend\",\"gotgan\",\"--gotgan-only\",\"--danso-state-dir\",\$d]" "$nrec" >/dev/null'
+only_line="$(grep "gotgan-refresh.sh" "$cron_store")"
+mapfile -t rec_argv < <(jq -r '.argv[]' "$nrec")
+env -u CCC_DANSO_STATE_DIR "${common_env[@]}" bash "$ROOT/scripts/install-nunchi.sh" "${rec_argv[@]}" >/dev/null 2>&1
+ok "a self-update replay writes the same line" '[ "$(grep "gotgan-refresh.sh" "$cron_store")" = "$only_line" ] && [ "$(cat "$state/nunchi.mode")" = off ]'
+rm -f "$nunchi_home/gotgan-refresh.status.json"
+bash -c "$(sed -E 's/^([^ ]+ ){5}//; s/ # nunchi:#816.*//' <<<"$only_line")"
+ok "the cron line runs although nunchi is off" \
+  'jq -e ".provider==\"danso\" and .state==\"ok\" and .chunks_added==1" "$nunchi_home/gotgan-refresh.status.json" >/dev/null'
+rc=0; run_install --apply --danso >/dev/null 2>&1 || rc=$?
+ok "a plain re-apply that would switch nunchi on is refused" '[ "$rc" = 5 ] && [ "$(cat "$state/nunchi.mode")" = off ]'
+out="$(run_install --apply --danso --verbatim-backend gotgan --danso-state-dir "$danso_state" --audience-scoped "$TMP/aud-danso" --allow-drop-optins 2>&1)"; rc=$?
+ok "the full danso lane gets gotgan too, rooms included" \
+  '[ "$rc" = 0 ] && grep -q "danso-feed.sh" "$cron_store" && grep -q "gotgan-refresh.sh danso $danso_state" "$cron_store" && ! grep -q "CCC_NUNCHI_GOTGAN_ONLY" "$cron_store" && ! grep -q "mempalace-refresh.sh" "$cron_store"'
+run_install --remove >/dev/null 2>&1
+run_install --apply --codex --verbatim-backend both --allow-drop-optins >/dev/null 2>&1
 # --- #3326: the vector server is opt-in, on this machine only, and survives a replay
 vector_file="$nunchi_home/gotgan-vector-url"; vector_url=http://127.0.0.1:18450
 ok "no vector server unless asked for" '[ ! -e "$vector_file" ] && run_install | qgrep "gotgan_vectors=off"'

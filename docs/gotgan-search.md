@@ -19,6 +19,32 @@ Tokens are Hangul character bigrams, identifiers (`ccc-node#2331`), and the
 parts of identifiers (`ccc`, `node`, `2331`). They go into one index, so a
 Korean word and a PR number in the same question add up in one score.
 
+## Danso conversations (#3339)
+
+`gotgan.py index danso <state-dir>` reads the journal folders below the state
+folder and nothing else in it: `journals`, `chatgpt-journals`, `glm-journals`,
+and with audience-scoped memory `<that>-audience/<scope>/`. Tool output, hidden
+reasoning, task state and compaction summaries are not stored.
+
+The scope of a journal (`shared` or `private-<id>`) is stored with each message.
+A search or `show` started by a Danso session answers from its own scope:
+
+| Caller | Sees |
+|---|---|
+| a private room | its own talk, and talk stored without a scope |
+| the shared scope | shared talk |
+| a Danso session without scopes, or any other caller | everything |
+
+Danso gives its tools only `PATH` and `HOME`, so gotgan finds the caller by
+walking up its parent processes to `danso ... --session <journal>`. The same
+path tells which conversation is asking, so the part of it that is still in
+context is left out, as for Claude and Codex. A command that has left the
+process tree of its session (a systemd unit, for example) counts as "any other
+caller".
+
+This keeps rooms apart in the answers. It is not an access control: a tool that
+runs on the host can open the store and the journals directly.
+
 ## How a search ranks
 
 1. Look up the rarest tokens of the question, at most 12, and only while they

@@ -968,6 +968,22 @@ ok "claude lane without ingest.status.json is a 경고 (ingest-status-missing)" 
 nc="$(run_nc claude "$claude_cron" "$ok_json" "$nbin/mempalace" "" "$stale_ingest")"
 ok "stale ingest tick on the claude lane is a 경고 (ingest-tick-stale)" \
   'jq -e ".klass == \"경고\" and (.status | contains(\"ingest-tick-stale\"))" <<<"$nc" >/dev/null'
+# #3339: gotgan on its own while nunchi is off — one line, judged by its last run.
+alone_cron='27 * * * * CCC_STATE_DIR=/h/s CCC_NUNCHI_GOTGAN_ONLY=1 NUNCHI_HOME=/h bash /h/.claude/hooks/nunchi/gotgan-refresh.sh danso /var/lib/d >> /log 2>&1 # nunchi:#816'
+alone() {  # <runtime provider> <state> <finished_at, "" = no status file>
+  rm -f "$TMP/gotgan-refresh.status.json"
+  [ -z "$3" ] || printf '{"schema":"ccc.nunchi.gotgan-refresh.v1","provider":"danso","state":"%s","exit_code":0,"started_at":1,"finished_at":%s}\n' "$2" "$3" > "$TMP/gotgan-refresh.status.json"
+  run_nc "$1" "$alone_cron" "$ok_json" "" "" ""; rm -f "$TMP/gotgan-refresh.status.json"; }
+nc="$(alone danso ok "$(date +%s)")"
+ok "gotgan alone with a fresh run is 정상" 'jq -e ".klass == \"정상\" and (.status | contains(\"source=danso /var/lib/d\"))" <<<"$nc" >/dev/null'
+nc="$(alone danso ok 1000)"
+ok "gotgan alone with an old run is a 경고" 'jq -e ".klass == \"경고\" and (.status | contains(\"STALE\"))" <<<"$nc" >/dev/null'
+nc="$(alone danso error "$(date +%s)")"
+ok "gotgan alone with a failed run is a 경고" 'jq -e ".klass == \"경고\" and (.status | contains(\"last run error\"))" <<<"$nc" >/dev/null'
+nc="$(alone danso ok "")"
+ok "gotgan alone that never ran is a 경고" 'jq -e ".klass == \"경고\" and (.status | contains(\"no run recorded\"))" <<<"$nc" >/dev/null'
+nc="$(alone claude ok "$(date +%s)")"
+ok "gotgan alone for a provider the bridge no longer runs is a 경고" 'jq -e ".klass == \"경고\" and (.status | contains(\"DRIFT\"))" <<<"$nc" >/dev/null'
 # #3131: gotgan as the only verbatim store — its refresh is judged in place of
 # the MemPalace sweep the installer removed.
 gotgan_cron='*/10 * * * * bash /h/.claude/hooks/nunchi/ingest-cron.sh >> /log 2>&1 # nunchi:#816

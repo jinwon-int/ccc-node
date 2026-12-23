@@ -1,0 +1,1 @@
+- gotgan reads and searches Danso conversations. A search from one Danso room does not show another room's text, and leaves out what that session still has in context. `install-nunchi.sh --gotgan-only` installs the hourly refresh on a node that keeps nunchi off, and `ccc-doctor` checks it (#3339).
