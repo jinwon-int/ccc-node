@@ -363,7 +363,7 @@ Codex `event_msg` JSONL. The wrapper uses the exact executable and state paths
 selected by the installer, prevents overlap with `flock`, and bounds refreshes
 to 55 minutes. Invalid, zero, or larger timeout settings default to 3300
 seconds so GNU `timeout` cannot be disabled. A node with a local embedding
-server can set its own bound, up to 4 hours (`ccc_ef_refresh_timeout`, below).
+server can set its own bound, up to 8 hours (`ccc_ef_refresh_timeout`, below).
 
 On Claude (and Danso) lanes the wrapper runs `sweep` through
 `hooks/nunchi/mempalace_ef.py`, which corrects it in the running process
@@ -499,7 +499,7 @@ in through its MemPalace `config.json` (the directory MemPalace resolves, e.g.
 | `ccc_ef_batch` | `CCC_MEMPALACE_EF_BATCH` | inputs per embedding request |
 | `ccc_ef_max_chars` | `CCC_MEMPALACE_EF_MAX_CHARS` | embed only the first N characters; the stored drawer text is never cut |
 | `ccc_ef_sweep_url` | `CCC_MEMPALACE_EF_SWEEP_URL` | a second embedding server used by `sweep` and `mine` only (loopback URL) |
-| `ccc_ef_refresh_timeout` | `CCC_MEMPALACE_EF_REFRESH_TIMEOUT` | seconds one `mempalace-refresh.sh` run may take, 1-14400; replaces the 3300 s bound |
+| `ccc_ef_refresh_timeout` | `CCC_MEMPALACE_EF_REFRESH_TIMEOUT` | seconds one `mempalace-refresh.sh` run may take, 1-28800; replaces the 3300 s bound |
 
 When any of them is set, `mempalace-refresh.sh` runs `sweep`, `mine` and
 `repair-status` as `<interpreter from the mempalace shebang> -I mempalace_ef.py
@@ -525,7 +525,10 @@ unreachable server or any other doubt keeps the palace server and says so in the
 sweep log. If the sweep server dies during a run, the remaining files fail, the
 run is recorded as `error`, and the next run continues from each session's cursor.
 Raise `ccc_ef_refresh_timeout` as well when several nodes share one sweep server
-or when the sweep must be able to finish on the palace server.
+or when the sweep must be able to finish on the palace server. Mind the clock: a
+running refresh counts as healthy for 26 hours, so a run that is still going at
+the daily doctor sweep hides how it ends. With the 02:17 start and a 09:00 sweep
+that is any run longer than about 6.5 hours.
 
 ### Recall hint for the verbatim layer (#3131)
 

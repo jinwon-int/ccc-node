@@ -275,7 +275,7 @@ if [ -f "$ef_py" ]; then
     if [ "$ef_rc" = 0 ]; then
       mp_cmd=("${ef_cmd[@]}")
       # The managed cron line always passes 3300, so the per-node bound lives in
-      # the MemPalace config with the other knobs (validated there: 1..14400).
+      # the MemPalace config with the other knobs (validated there: 1..28800).
       ef_timeout="$("${ef_cmd[@]}" --refresh-timeout </dev/null 2>/dev/null || true)"
       case "$ef_timeout" in ''|*[!0-9]*) ;; *) timeout_sec="$ef_timeout" ;; esac
     elif [ "$ef_rc" != 1 ]; then
