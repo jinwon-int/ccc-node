@@ -1,13 +1,13 @@
 ---
 name: nclex-a2a-content-pipeline
-description: Drive a jinwon-int/nclex content PR through the full narrow-gate A2A pipeline — terminology lane dispatch, result-preservation rerun on verdict fail, coverage review projection, CI recovery (stale base.sha), content 2-lane dispatch with keyring-trusted worker routing, signed receipt posting, and a2a/receipts verification. Includes the sanctioned task watcher (watch-task.sh, #1389) for polling broker tasks with the correct terminal vocabulary. Use when authoring or shepherding an NCLEX 출제 PR (new_case/rewrite/remediation), when a terminology or content lane must be dispatched, when a lane returns review_verdict_failed, when polling an A2A lane task, or when receipts must be projected to the PR. 확립 2026-08-13 RRP-003(#249)·PA-006(#251) 2회 완주.
+description: Drive a jinwon-int/nclex content PR through the full narrow-gate A2A pipeline — terminology lane dispatch, result-preservation rerun on verdict fail, coverage review projection, CI recovery (stale base.sha), content 3-lane dispatch with keyring-trusted worker routing, signed receipt posting, and a2a/receipts verification. Includes the sanctioned task watcher (watch-task.sh, #1389) for polling broker tasks with the correct terminal vocabulary. Use when authoring or shepherding an NCLEX 출제 PR (new_case/rewrite/remediation), when a terminology or content lane must be dispatched, when a lane returns review_verdict_failed, when polling an A2A lane task, or when receipts must be projected to the PR. 확립 2026-08-13 RRP-003(#249)·PA-006(#251) 2회 완주.
 ---
 
 # nclex A2A content pipeline (좁은 문 규율)
 
 콘텐츠 PR은 **A2A exact-head PASS 전 머지 금지**. 전체 흐름:
 출제 PR → ① terminology 레인 → 검토 기록 커밋 → ② CI green(자동 요청서) →
-③ content 2-lane → ④ receipt 게시 → `a2a/receipts` green → 비작성자 승인·머지.
+③ content 3레인 → ④ receipt 게시 → `a2a/receipts` green → 비작성자 승인·머지.
 
 머지·A2A 디스패치·크로스계정 승인은 **각각 사용자 승인**을 받는다. 서로 다른 PR의
 라운드가 함께 준비됐을 때만, 디스패치 승인을 대상 목록 하나로 묶을 수 있다(§4-2).
@@ -105,10 +105,12 @@ description: Drive a jinwon-int/nclex content PR through the full narrow-gate A2
 - `gh run rerun`은 **옛 이벤트를 재생**한다(수정된 PR 본문·base 미반영) —
   본문 수정 후에는 빈 커밋 푸시 또는 update-branch로 새 이벤트를 만든다.
 
-## 4. content 2-lane
+## 4. content 3레인
 
 1. CI green이면 gate가 **자동 요청서**(A2A-EVALUATION-REQUEST 코멘트) 게시 —
-   head FROZEN 선언·diffHash·intentHash·레인 목록(standard 2 / high 3). 이 값이 정본.
+   head FROZEN 선언·diffHash·intentHash·레인 목록. 이 값이 정본.
+   레인은 `RISK_CLASS`가 standard든 high든 **셋 다** 받는다(`content_clinical` ·
+   `evidence_adversarial` · `high_risk_safety`, 서로 다른 리뷰어 3명 — nclex#692, 2026-10-21).
 2. packet: 스키마 `nclex.content-pr-review.v1` — contract(요청서 값+reviewerNodeId)
    + intentContract(요청서 intentHash) + currentTargets(전체 케이스 객체) +
    structuredEvidence + evidenceExcerpts(원문 인용) + machineGate +
