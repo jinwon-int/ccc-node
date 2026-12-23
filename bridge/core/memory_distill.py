@@ -129,10 +129,11 @@ class MemoryDistillMixin:
         }
         if discriminator is not None:
             enqueue_kwargs["discriminator"] = discriminator
-        return await asyncio.to_thread(
+        job: DistillJob | None = await asyncio.to_thread(
             journal.enqueue_once,
             **enqueue_kwargs,
         )
+        return job
 
     def _distill_checkpoint_gates(self) -> tuple[int, int, int]:
         generic = (

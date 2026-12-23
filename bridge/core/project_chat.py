@@ -1113,7 +1113,8 @@ class ProjectChatHandler(
             runtime = self._require_runtime()
             get_usage = getattr(runtime, "get_usage", None)
             if get_usage is not None:
-                return await asyncio.wait_for(get_usage(session_id), timeout=7.0)
+                usage: UsageSnapshot = await asyncio.wait_for(get_usage(session_id), timeout=7.0)
+                return usage
             provider = str(getattr(self._config, "agent_provider", "claude"))
             if provider == "piri":
                 # PiriRuntime exposes no usage endpoint and Piri reports no
