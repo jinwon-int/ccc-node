@@ -968,6 +968,28 @@ ok "claude lane without ingest.status.json is a 경고 (ingest-status-missing)" 
 nc="$(run_nc claude "$claude_cron" "$ok_json" "$nbin/mempalace" "" "$stale_ingest")"
 ok "stale ingest tick on the claude lane is a 경고 (ingest-tick-stale)" \
   'jq -e ".klass == \"경고\" and (.status | contains(\"ingest-tick-stale\"))" <<<"$nc" >/dev/null'
+# #3131: gotgan as the only verbatim store — its refresh is judged in place of
+# the MemPalace sweep the installer removed.
+gotgan_cron='*/10 * * * * bash /h/.claude/hooks/nunchi/ingest-cron.sh >> /log 2>&1 # nunchi:#816
+47 2 * * * bash /h/.claude/hooks/nunchi/gotgan-refresh.sh claude /h/.claude/projects >> /log 2>&1 # nunchi:#816'
+printf 'gotgan\n' > "$TMP/verbatim-backend"
+go_doc() { printf '{"schema":"ccc.nunchi.gotgan-refresh.v1","provider":"claude","state":"%s","exit_code":0,"started_at":1,"finished_at":%s}\n' "$1" "$2" > "$TMP/gotgan-refresh.status.json"; }
+go_doc ok "$nc_now"
+nc="$(run_nc claude "$gotgan_cron" "$stale_json" "$nbin/mempalace" "" "$fresh_ingest")"
+ok "gotgan-only lane is 정상 and ignores the ageing MemPalace status" \
+  'jq -e ".klass == \"정상\" and (.status | contains(\"source=gotgan /h/.claude/projects\"))" <<<"$nc" >/dev/null'
+nc="$(run_nc claude "$claude_cron" "$ok_json" "$nbin/mempalace" "" "$fresh_ingest")"
+ok "gotgan-only lane with a leftover MemPalace refresh is a 경고" \
+  'jq -e ".klass == \"경고\" and (.status | contains(\"refresh-cron-unexpected\"))" <<<"$nc" >/dev/null'
+go_doc ok "$((nc_now - 1200000))"
+nc="$(run_nc claude "$gotgan_cron" "$ok_json" "$nbin/mempalace" "" "$fresh_ingest")"
+ok "gotgan-only lane with an old gotgan run is a 경고 (sweep-tick-stale)" \
+  'jq -e ".klass == \"경고\" and (.status | contains(\"sweep-tick-stale\"))" <<<"$nc" >/dev/null'
+rm -f "$TMP/gotgan-refresh.status.json"
+nc="$(run_nc claude "$gotgan_cron" "$ok_json" "$nbin/mempalace" "" "$fresh_ingest")"
+ok "gotgan-only lane that never ran is a 경고 (sweep-status-missing)" \
+  'jq -e ".klass == \"경고\" and (.status | contains(\"sweep-status-missing\"))" <<<"$nc" >/dev/null'
+rm -f "$TMP/verbatim-backend"
 # #1698: a fresh tick is not proof of a working lane. After a provider switch
 # the OLD feed keeps running, exits 0 and ticks on schedule against an input
 # that never fills again — gongmyoung sat 6 days and soonwook 43 days at

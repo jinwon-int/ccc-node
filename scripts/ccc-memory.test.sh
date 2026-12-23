@@ -820,6 +820,40 @@ ok "a non-scoped Claude lane still requires its refresh cron when the CLI is ins
   and .nunchi.cron.refresh_contract == "required"
 '\'' >/dev/null <<<"$out"'
 
+# #3131: gotgan as the only verbatim store. The installer drops the MemPalace
+# refresh, so the probe judges the gotgan refresh instead of asking for it.
+go_feed='*/10 * * * * bash /tmp/ingest-cron.sh # nunchi:#816'
+go_bench='7 11 * * 1 bash /tmp/bench.sh # nunchi:#816'
+go_line='47 2 * * * bash /tmp/gotgan-refresh.sh claude /tmp/projects # nunchi:#816'
+go_status="$TMP/gotgan-refresh.status.json"
+go_record() { printf '{"schema":"ccc.nunchi.gotgan-refresh.v1","provider":"claude","state":"%s","exit_code":%s,"started_at":1,"finished_at":%s}\n' "$1" "$2" "$3" > "$go_status"; }
+run_go_probe() { CCC_NUNCHI_VERBATIM_BACKEND="${2:-gotgan}" CCC_NUNCHI_GOTGAN_STATUS="$go_status" run_cs_probe "$1"; }
+go_record ok 0 195
+out="$(run_go_probe "$go_feed"$'\n'"$go_line"$'\n'"$go_bench")"; rc=$?
+ok "a gotgan-only node without a MemPalace refresh is healthy" '[ "$rc" = 0 ] && jq -e '\''
+  .nunchi.status == "ok" and .nunchi.reasons == [] and .nunchi.cron.refresh_contract == "absent-by-design"
+  and .mempalace.status == "optional" and .mempalace.reasons == [] and .mempalace.required == false
+'\'' >/dev/null <<<"$out"'
+out="$(run_go_probe "$go_feed"$'\n'"$go_line"$'\n'"$go_bench" both)"; rc=$?
+ok "a node on both stores still needs its MemPalace refresh" \
+  '[ "$rc" = 0 ] && jq -e '\'' (.nunchi.reasons | index("refresh-count")) != null and .mempalace.required == true '\'' >/dev/null <<<"$out"'
+out="$(run_go_probe "$go_feed"$'\n'"$go_line"$'\n17 2 * * * bash /tmp/mempalace-refresh.sh claude /tmp/projects # nunchi:#816\n'"$go_bench")"; rc=$?
+ok "a leftover MemPalace refresh on a gotgan-only node is unexpected" \
+  '[ "$rc" = 0 ] && jq -e '\'' (.nunchi.reasons | index("refresh-unexpected")) != null and .mempalace.reasons == ["refresh-unexpected"] '\'' >/dev/null <<<"$out"'
+for go_case in count missing invalid error stale; do
+  go_cron="$go_feed"$'\n'"$go_line"$'\n'"$go_bench"; go_record ok 0 195
+  case "$go_case" in
+    count) go_cron="$go_feed"$'\n'"$go_bench" ;;
+    missing) rm -f "$go_status" ;;
+    invalid) echo '[]' > "$go_status" ;;
+    error) go_record error 1 195 ;;
+    stale) go_record ok 0 100 ;;
+  esac
+  out="$(run_go_probe "$go_cron")"; rc=$?
+  ok "a gotgan-only node reports a $go_case gotgan refresh" \
+    '[ "$rc" = 0 ] && jq -e --arg r "gotgan-refresh-$go_case" '\'' .nunchi.status == "degraded" and .nunchi.reasons == [$r] '\'' >/dev/null <<<"$out"'
+done
+
 python3 - "$probe_palace/chroma.sqlite3" <<'PY'
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1]); db.execute("DELETE FROM embeddings"); db.commit(); db.close()

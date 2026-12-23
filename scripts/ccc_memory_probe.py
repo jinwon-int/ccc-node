@@ -1062,6 +1062,54 @@ def refresh_absent_by_design(feed_kind: str, audience_scoped: bool) -> bool:
     return audience_scoped and feed_kind == "claude"
 
 
+def gotgan_only_store(nunchi_home: Path) -> bool:
+    """True when gotgan is the node's only verbatim store (#3131).
+
+    Same order as ``nunchi.py`` ``verbatim_backend()``: env, then the file
+    ``install-nunchi.sh --verbatim-backend`` writes. On such a node the
+    installer removes the MemPalace refresh on purpose.
+    """
+    backend = (os.environ.get("CCC_NUNCHI_VERBATIM_BACKEND") or "").strip().lower()
+    if not backend:
+        try:
+            backend = (nunchi_home / "verbatim-backend").read_text(encoding="utf-8").strip().lower()
+        except (OSError, UnicodeDecodeError):
+            return False
+    return backend == "gotgan"
+
+
+def gotgan_refresh_reasons(cron: str, nunchi_home: Path, ttl: int, now: int) -> list[str]:
+    """Judge the gotgan refresh on a gotgan-only node: one cron line, one fresh ok run."""
+    reasons: list[str] = []
+    lines = sum(
+        is_bash_script(command_invocation(command), "gotgan-refresh.sh")
+        for command in cron_commands(cron, managed_only=True)
+    )
+    if lines != 1:
+        reasons.append("gotgan-refresh-count")
+    path = Path(
+        os.environ.get("CCC_NUNCHI_GOTGAN_STATUS") or nunchi_home / "gotgan-refresh.status.json"
+    )
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [*reasons, "gotgan-refresh-missing"]
+    except (OSError, ValueError):
+        return [*reasons, "gotgan-refresh-invalid"]
+    finished = doc.get("finished_at") if isinstance(doc, dict) else None
+    if (
+        type(finished) is not int
+        or doc.get("schema") != "ccc.nunchi.gotgan-refresh.v1"
+        or finished > now + 300
+    ):
+        reasons.append("gotgan-refresh-invalid")
+    elif doc.get("state") != "ok" or doc.get("exit_code") != 0:
+        reasons.append("gotgan-refresh-error")
+    elif now - finished > ttl:
+        reasons.append("gotgan-refresh-stale")
+    return reasons
+
+
 def probe_nunchi(
     state: Path,
     claude: Path,
@@ -1076,6 +1124,7 @@ def probe_nunchi(
     mempalace_cli_installed: bool,
     configuration_conflicts: list[str],
     audience_scoped: bool = False,
+    gotgan_reasons: list[str] | None = None,
 ) -> tuple[dict[str, object], str, str, int, int, dict[str, str]]:
     mode_file = state / "nunchi.mode"
     try:
@@ -1111,7 +1160,10 @@ def probe_nunchi(
         or managed_refresh_count != 0
         or legacy_sweep_count != 0
     )
-    refresh_absent = refresh_absent_by_design(feed_kind, audience_scoped)
+    # gotgan_reasons is None unless gotgan is the node's only verbatim store.
+    refresh_absent = gotgan_reasons is not None or refresh_absent_by_design(
+        feed_kind, audience_scoped
+    )
     refresh_contract = (
         "absent-by-design"
         if refresh_absent
@@ -1148,6 +1200,7 @@ def probe_nunchi(
             ingest=ingest,
             refresh_absent_by_design=refresh_absent,
         )
+        nunchi_reasons += gotgan_reasons or []
         nunchi_status = "ok" if not nunchi_reasons else "degraded"
     else:
         nunchi_reasons = []
@@ -1386,6 +1439,8 @@ def main() -> int:
     )
     required = is_mempalace_required(home)
     mp_cli = resolve_mempalace_cli(home, managed_environment)
+    # Audience-scoped lanes keep their own per-scope contract below.
+    gotgan_only = not audience_scoped and gotgan_only_store(nunchi_home)
     (
         nunchi,
         mode,
@@ -1406,6 +1461,9 @@ def main() -> int:
         mempalace_cli_installed=mp_cli.is_file(),
         configuration_conflicts=configuration_conflicts,
         audience_scoped=audience_scoped,
+        gotgan_reasons=(
+            gotgan_refresh_reasons(cron, nunchi_home, refresh_ttl, now) if gotgan_only else None
+        ),
     )
     nunchi["audience_scoped"] = audience_probe
     mempalace_environment = {**managed_environment, **refresh_environment}
@@ -1420,6 +1478,20 @@ def main() -> int:
         refresh_ttl,
         now,
     )
+    if gotgan_only and mode == "on":
+        # The kept palace only ages here: report it, judge only a leftover
+        # MemPalace cron line. The live store is judged under nunchi.
+        leftovers = [
+            reason
+            for reason, count in (
+                ("refresh-unexpected", managed_refresh_count),
+                ("legacy-sweep", legacy_sweep_count),
+            )
+            if count != 0
+        ]
+        mempalace.update(
+            {"status": "degraded" if leftovers else "optional", "reasons": leftovers, "required": False}
+        )
     if audience_scoped and mode == "on":
         scoped_reasons: list[str] = []
         if audience_probe["root_status"] != "ok":
