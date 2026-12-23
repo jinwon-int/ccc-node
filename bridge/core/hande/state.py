@@ -83,6 +83,9 @@ DEFAULT_BOT_INTERIM_MAX = 40
 MAX_BOT_INTERIM_MAX = 1000
 
 
+NOTICE_EVENT_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
 class HandeConfigError(RuntimeError):
     """The hande frontend cannot start because its configuration is unusable."""
 
@@ -152,6 +155,38 @@ def _validate_rooms(config: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     if any(room not in rooms for room in family_rooms):
         raise HandeConfigError("hande config 'family_rooms' must be a subset of 'rooms'")
     return rooms, family_rooms
+
+
+def _validate_notice_only_rooms(
+    config: Mapping[str, Any], rooms: list[str]
+) -> dict[str, list[str]]:
+    """Rooms that only ever receive the listed spool events: ``{room: [event, …]}``.
+
+    Kept apart from ``rooms`` on purpose: a room listed there takes turns and any
+    notice, so a room in both would lose exactly what this setting is for.
+    """
+
+    raw = config.get("notice_only_rooms")
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise HandeConfigError("hande config 'notice_only_rooms' must be an object of room: [event]")
+    out: dict[str, list[str]] = {}
+    for room, events in raw.items():
+        if not isinstance(room, str) or not ROOM_PATTERN.fullmatch(room):
+            raise HandeConfigError("hande config 'notice_only_rooms' names an invalid room")
+        if room in rooms:
+            raise HandeConfigError("hande config 'notice_only_rooms' must not repeat a room of 'rooms'")
+        if (
+            not isinstance(events, list)
+            or not events
+            or any(not isinstance(e, str) or not NOTICE_EVENT_PATTERN.fullmatch(e) for e in events)
+        ):
+            raise HandeConfigError(
+                "hande config 'notice_only_rooms' needs a non-empty list of event names per room"
+            )
+        out[room] = list(events)
+    return out
 
 
 def _validate_socket(config: Mapping[str, Any]) -> tuple[str | None, int, str | None]:
@@ -356,6 +391,7 @@ def validate_config(config: Mapping[str, Any]) -> dict[str, Any]:
         "rooms": rooms,
         "family_rooms": family_rooms,
         "family_users": family_users,
+        "notice_only_rooms": _validate_notice_only_rooms(config, rooms),
         "socket_path": socket_path,
         "socket_mode": socket_mode,
         "socket_group": group,

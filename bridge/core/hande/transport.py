@@ -130,6 +130,8 @@ NOTICE_DROP_LOG = 32
 # anyway) and aged out so a notice is never posted long after the fact.
 PENDING_NOTICE_MAX = 16
 PENDING_NOTICE_TTL_S = 600.0
+# #3334: how long a notice-only post waits for the bot's ``notice_ack``/``_nack``.
+NOTICE_ACK_TIMEOUT_S = 15.0
 PROTOCOL = "fleet-worker/1"
 
 # Self-jobs (#2561). The prefix is MatrixBot's ``SELF_JOB_PREFIX``: the runner
@@ -725,6 +727,15 @@ class HandeTransport:
         # there marked ``"via": "moderator"`` is admitted from a non-owner sender
         # and runs opinion-only (no tools; ``core/hande/opinion.py``). Empty = off.
         self.moderated_rooms = frozenset(self.c.get("moderated_rooms") or ())
+        # #3334: rooms that only receive the listed spool events. Not in ``rooms``, so
+        # a turn from there is refused and no other notice can name one.
+        self.notice_only_rooms: dict[str, frozenset[str]] = {
+            room: frozenset(events)
+            for room, events in (self.c.get("notice_only_rooms") or {}).items()
+        }
+        # notice id -> future of the bot's answer: ``None`` = posted, a string = refused.
+        self._notice_waits: dict[str, asyncio.Future[str | None]] = {}
+        self.notice_ack_timeout_s = NOTICE_ACK_TIMEOUT_S
         self.account = str(self.c["account"])
         self.approval_timeout_s = int(self.c.get("approval_timeout_s") or 120)
         self.tool_timeout_s = int(self.c.get("tool_timeout_s") or 90)
@@ -1038,6 +1049,55 @@ class HandeTransport:
         else:
             self._hold_notice(room_id, text)
         return key or f"notice-{time.time_ns()}"
+
+    async def post_notice_only(self, room_id: str, event: str, text: str) -> str:
+        """Post one allowed event to a ``notice_only_rooms`` room and wait for the bot's answer (#3334).
+
+        Returns ``"posted"``, ``"refused:<reason>"``, ``"unknown"`` (sent, no answer in
+        time: it may be in the room, so the caller must not send it again) or
+        ``"offline"`` (nothing was sent). Never held for a later bot: the caller owns
+        the record's expiry.
+        """
+
+        if event not in self.notice_only_rooms.get(room_id, frozenset()):
+            raise ValueError("room-or-event-not-allowed")
+        if not self.notice_frames:
+            return "refused:notice-frames-off"
+        client = self._client
+        if client is None or client.closed:
+            return "offline"
+        notice_id = f"only-{secrets.token_hex(8)}"
+        future: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
+        self._notice_waits[notice_id] = future
+        try:
+            frame = {
+                "type": "notice",
+                "room": room_id,
+                "text": _bounded_text(text, 8192),
+                "id": notice_id,
+            }
+            if not await client.send(frame):
+                return "offline"
+            reason = await asyncio.wait_for(future, self.notice_ack_timeout_s)
+        except asyncio.TimeoutError:
+            return "unknown"
+        finally:
+            self._notice_waits.pop(notice_id, None)
+        return "posted" if reason is None else f"refused:{reason}"
+
+    def _on_notice_answer(self, frame: Mapping[str, Any], acked: bool) -> None:
+        """Settle one :meth:`post_notice_only` wait; a late or unknown answer changes nothing."""
+
+        future = self._notice_waits.get(str(frame.get("id") or ""))
+        if future is None or future.done():
+            return
+        if acked:
+            future.set_result(None)
+            return
+        reason = frame.get("reason")
+        if not isinstance(reason, str) or not outbound.NACK_REASON_PATTERN.fullmatch(reason):
+            reason = "error"
+        future.set_result(reason)
 
     async def _send_notice(self, client: _Client, room_id: str, text: str) -> bool:
         """One ``notice`` frame; a failed send is held for the next bot (#2563)."""
@@ -1450,6 +1510,9 @@ class HandeTransport:
             return await self._on_tool_result(client, frame)
         if kind in ("attachment_ack", "attachment_nack"):
             self._on_attachment_answer(frame, kind == "attachment_ack")
+            return True
+        if kind in ("notice_ack", "notice_nack"):
+            self._on_notice_answer(frame, kind == "notice_ack")
             return True
         await client.send(
             {"type": "rejected", "turn_id": turn_id or "", "reason": "unknown-command"}

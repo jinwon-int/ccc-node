@@ -11,9 +11,12 @@ working. The logger has this module's name since #3138 PR 6.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import json
 import logging
+import os
 from pathlib import Path
+import re
 import time
 from typing import Any, Optional
 
@@ -57,6 +60,31 @@ def _record_room(data: dict) -> Optional[str]:
     if not room or len(room) > 255 or any(ch.isspace() for ch in room):
         return None
     return room
+
+
+def _record_expiry(data: dict) -> Optional[float]:
+    """The record's ``expires`` (ISO 8601 with an offset) as epoch seconds, else None."""
+    raw = data.get("expires")
+    if not isinstance(raw, str):
+        return None
+    try:
+        when = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when.timestamp() if when.tzinfo is not None else None
+
+
+def _notice_only_line(room: str, event: str, outcome: str) -> str:
+    # The names come from a local record, not from this process: keep them short and inert.
+    name = re.sub(r"[^A-Za-z0-9_-]", "?", event)[:64] or "?"
+    what = f"`{room}` 방 알림({name})"
+    if outcome == "posted":
+        return f"✅ {what}을 올렸습니다."
+    if outcome == "expired":
+        return f"⌛ {what}은 시간이 지나 올리지 않았습니다."
+    if outcome == "unknown":
+        return f"❔ {what}이 올라갔는지 확인하지 못했습니다. 두 번 올라가지 않도록 다시 보내지 않습니다."
+    return f"⚠️ {what}을 올리지 않았습니다. 이유: {outcome.partition(':')[2]}"
 
 
 class MatrixSpoolNotifier:
@@ -264,7 +292,11 @@ class MatrixSpoolNotifier:
             if ready is not None and p.name not in ready:
                 return  # not mirrored yet; keep file, preserve order
             direct = self._is_direct(data)
-            if (direct and direct_deferred) or self._held_for_owner(p, data):
+            if (
+                await self._took_notice_only(p, data, text, sent_dir)
+                or (direct and direct_deferred)
+                or self._held_for_owner(p, data)
+            ):
                 # keep file: an earlier direct record is still waiting, or the
                 # owner's context holds this one; records behind it still drain
                 continue
@@ -296,6 +328,77 @@ class MatrixSpoolNotifier:
                 self._recent[key] = now
                 self._sent_times.append(now)
             self._archive(p, sent_dir)  # "sent" or "archive" (poison)
+
+    # -- notice-only rooms (#3334) ---------------------------------------------
+
+    def _notice_only_events(self, data: dict) -> Optional[frozenset[str]]:
+        """The allowed events when the record names a notice-only room, else None."""
+        only = getattr(self._transport, "notice_only_rooms", None)
+        return only.get(_record_room(data)) if isinstance(only, dict) else None
+
+    async def _took_notice_only(self, p: Path, data: dict, text: str, sent_dir: Path) -> bool:
+        """Handle a record for a notice-only room; False for every other record.
+
+        Asked before the owner-context gate: the text is not for the owner, and its
+        own ``expires`` decides how late is too late.
+        """
+        if self._notice_only_events(data) is None:
+            return False
+        await self._deliver_notice_only(p, data, text, sent_dir)
+        return True
+
+    async def _deliver_notice_only(self, p: Path, data: dict, text: str, sent_dir: Path) -> None:
+        """Post one record to its notice-only room, at most once.
+
+        Other people read that room, so every doubt ends in "not posted": an event
+        that is not listed, a missing or past ``expires``. The record leaves the spool
+        before the send, so a restart while waiting for the bot cannot post it twice;
+        only a send that never left (no bot) puts it back, until it expires. The
+        owner's room gets one line about each outcome, never the text.
+        """
+        room, event = _record_room(data) or "", str(data.get("event") or "")
+        key = f"notice-only:{room}:{data.get('dedup') or text}"
+        now = time.time()
+        expires = _record_expiry(data)
+        if event not in (self._notice_only_events(data) or ()):
+            outcome = "refused:event-not-allowed"
+        elif expires is None:
+            outcome = "refused:no-expiry"
+        elif now >= expires:
+            outcome = "expired"
+        elif key in self._recent and now - self._recent[key] < _DEDUP_WINDOW_SECONDS:
+            self._archive(p, sent_dir)
+            return
+        else:
+            self._archive(p, sent_dir)
+            if p.exists():
+                logger.warning("notice-only record could not be archived; not posting it")
+                return
+            try:
+                outcome = await self._transport.post_notice_only(room, event, text)
+            except Exception:
+                logger.warning("notice-only post failed", exc_info=True)
+                outcome = "unknown"
+            if outcome == "offline":
+                try:
+                    os.replace(sent_dir / p.name, p)
+                    return
+                except OSError:
+                    outcome = "refused:offline"
+            self._recent[key] = now
+        if p.exists():
+            self._archive(p, sent_dir)
+        line = _notice_only_line(room, event, outcome)
+        logger.info("notice-only record: %s", line)
+        self._tell_owner(line)
+
+    def _tell_owner(self, line: str) -> None:
+        try:
+            room = self._owner_room()
+            if room is not None:
+                self._transport.enqueue_notice(room, line)
+        except Exception:
+            logger.warning("notice-only outcome not reported to the owner room", exc_info=True)
 
     async def _deliver_room(self, room: str, data: dict, raw: bool = False) -> str:
         """Owner-room delivery as the agent (pre-#2182 behaviour).

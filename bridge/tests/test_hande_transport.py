@@ -18,6 +18,7 @@ import pytest
 
 from telegram_bot.contracts.transport import TurnResult
 from telegram_bot.core.hande import transport as hande_transport
+from telegram_bot.core.hande.state import HandeConfigError, validate_config
 from telegram_bot.core.hande.transport import (
     MAX_IN_FRAME_BYTES,
     SCREEN_DELEGATION_RULES,
@@ -2201,3 +2202,52 @@ def test_question_ledger_is_off_without_a_path(tmp_path: Path) -> None:
     assert transport.question_ledger is None
     transport._ledger("on_agent_text", "agent", "t-1", _LEDGER_CARD)  # no-op, no error
     assert transport._ledger_errors == 0
+
+
+# --- notice-only rooms (#3334) ----------------------------------------------
+
+
+def test_config_validates_notice_only_rooms() -> None:
+    base = _config(rooms=["agent"], family_rooms=[])
+    assert validate_config(base)["notice_only_rooms"] == {}
+    assert validate_config({**base, "notice_only_rooms": {"shared": ["Leave"]}})[
+        "notice_only_rooms"
+    ] == {"shared": ["Leave"]}
+    for bad in (["shared"], {"agent": ["Leave"]}, {"shared": []}, {"shared": "Leave"}, {"a b": ["Leave"]}, {"shared": ["a b"]}):
+        with pytest.raises(HandeConfigError):
+            validate_config({**base, "notice_only_rooms": bad})
+
+
+async def test_notice_only_room_posts_listed_events_and_takes_nothing_else(tmp_path: Path) -> None:
+    served = await _serve(tmp_path, notice_frames=True, notice_only_rooms={"shared": ["Leave"]})
+    transport = served.transport
+    try:
+        assert "shared" not in transport.policy.rooms
+        with pytest.raises(ValueError):
+            transport.enqueue_notice("shared", "banner")
+        with pytest.raises(ValueError):
+            await transport.post_notice_only("shared", "Other", "x")
+        assert await transport.post_notice_only("shared", "Leave", "x") == "offline"
+        bot = await FakeBot.connect(served.path)
+        await _connected(served)
+
+        async def post(answer: dict[str, Any] | None) -> str:
+            task = asyncio.create_task(transport.post_notice_only("shared", "Leave", "글"))
+            frame = await bot.recv_kind("notice")
+            assert (frame["room"], frame["text"]) == ("shared", "글")
+            await bot.send({"type": "notice_ack", "id": "someone-else", "seq": 1})
+            if answer is not None:
+                await bot.send({**answer, "id": frame["id"]})
+            return await task
+
+        assert await post({"type": "notice_ack", "seq": 5}) == "posted"
+        assert await post({"type": "notice_nack", "reason": "rate"}) == "refused:rate"
+        assert await post({"type": "notice_nack", "reason": "Bad Reason!"}) == "refused:error"
+        transport.notice_ack_timeout_s = 0.05
+        assert await post(None) == "unknown"
+        assert transport._notice_waits == {}
+        await bot.send(bot.turn("t-1", "hello", room="shared"))
+        rejected = await bot.recv_kind("rejected")
+        assert rejected["reason"] == "room-not-allowed" and served.runner.jobs == []
+    finally:
+        await _stop(served)
