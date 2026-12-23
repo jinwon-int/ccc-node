@@ -11,6 +11,8 @@
 # default 64 MiB); a backlog drains over successive hourly runs rather than
 # in one RSS spike (Termux ceiling 2.0 GB). The status file records the
 # per-run counters so ccc-doctor / status can see a lane that never drains.
+# On a node with an embedding server the run then embeds new messages until 60%
+# of the time limit is used (gotgan_vectors.py, #3326).
 set -euo pipefail
 umask 077
 
@@ -61,9 +63,12 @@ try:
     d = json.loads(index_json) if index_json else {}
 except ValueError:
     d = {}
-for k in ("files_changed", "chunks_added", "bytes_read", "run_bytes", "files_pending"):
+for k in ("files_changed", "chunks_added", "bytes_read", "run_bytes", "files_pending",
+          "vectors_added", "vectors_pending"):
     if isinstance(d.get(k), int):
         rec[k] = d[k]
+if d.get("vectors_state") in ("ok", "no-answer", "bad-setting"):
+    rec["vectors_state"] = d["vectors_state"]
 print(json.dumps(rec, ensure_ascii=False))
 PY
   chmod 600 "$tmp"

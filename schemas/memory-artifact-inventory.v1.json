@@ -1283,7 +1283,8 @@
       "derived_copies": [
         "chunks_tri fts",
         "chunks_bi fts",
-        "vecs"
+        "vecs",
+        "vectors, signs"
       ],
       "verification": "re-index diff",
       "extra_paths": [
@@ -1809,6 +1810,14 @@
         },
         {
           "path": "~/.nunchi/verbatim-backend"
+        },
+        {
+          "env": "NUNCHI_HOME",
+          "join": true,
+          "path": "gotgan-vector-url"
+        },
+        {
+          "path": "~/.nunchi/gotgan-vector-url"
         }
       ]
     },

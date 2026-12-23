@@ -225,7 +225,7 @@ ok "retention fixtures (python)" 'python3 "$ROOT/scripts/ccc_erasure_retention_t
 # component; SQLite -wal/-shm siblings follow their DB; lookalikes and
 # operator one-offs keep blocking.
 for n in gotgan.db gotgan.db-wal gotgan.db-shm jev-review.db ingest.status.json \
-         journal-receipts.jsonl .journal-feed.lock gotgan-refresh.cron.log verbatim-backend \
+         journal-receipts.jsonl .journal-feed.lock gotgan-refresh.cron.log verbatim-backend gotgan-vector-url \
          facts.db-wal; do printf 'x' > "$NUNCHI_HOME/$n"; done
 for n in prescreen-last.json self-update.pending-activation.json repo-commands.manifest \
          skill-listing-policy.json distill.log.1.gz; do printf 'x' > "$CCC_STATE_DIR/$n"; done
@@ -237,7 +237,7 @@ out="$(run scan --json)"
 # shellcheck disable=SC2034  # scan_unknowns is read via eval inside ok()
 scan_unknowns="$(python3 -c 'import json,sys; print("\n".join(u["path"] for u in json.load(sys.stdin)["unknown"]))' <<<"$out")"
 ok "c-batch-2: nunchi stores, status, receipts, locks, logs classified" \
-  '! grep -qE "/(gotgan\.db(-wal|-shm)?|jev-review\.db|ingest\.status\.json|journal-receipts\.jsonl|\.journal-feed\.lock|gotgan-refresh\.cron\.log|verbatim-backend)$" <<<"$scan_unknowns"'
+  '! grep -qE "/(gotgan\.db(-wal|-shm)?|jev-review\.db|ingest\.status\.json|journal-receipts\.jsonl|\.journal-feed\.lock|gotgan-refresh\.cron\.log|verbatim-backend|gotgan-vector-url)$" <<<"$scan_unknowns"'
 ok "c-batch-2: live facts.db WAL follows its DB" '! grep -qF "facts.db-wal" <<<"$scan_unknowns"'
 ok "c-batch-2: state-dir harness files classified" \
   '! grep -qE "/(prescreen-last\.json|self-update\.pending-activation\.json|repo-commands\.manifest|skill-listing-policy\.json|distill\.log\.1\.gz)$" <<<"$scan_unknowns"'
