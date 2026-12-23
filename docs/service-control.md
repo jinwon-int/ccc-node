@@ -22,10 +22,16 @@ subset.
 ## Policy (behavioral — self-enforced from CLAUDE.md)
 
 - **Fleet-service lifecycle is autonomous**: `start`/`restart`/`reload`/`stop`/
-  `kill` of units whose name carries
-  `a2a`/`hermes`/`openclaw`/`broker`/`gateway`/`worker` or is
+  `kill` of units whose name carries `a2a`/`hermes`/`openclaw`/`worker` or is
   `ccc-telegram-bridge` — locally or toward a peer node
   (`ssh <node> systemctl restart <unit>`, `systemctl -H <node> …`).
+- **Broker and Gateway lifecycle is fresh-approval**, and this overrides every
+  autonomous bullet in this section: `start`/`restart`/`reload`/`stop`/`kill` of
+  any unit or container whose name carries `broker` or `gateway`, by every route
+  — local, peer, managed node, Compose reconciliation, or a host reboot that
+  takes one down. A broker or Gateway serves other nodes, so its restart is
+  never one node's own decision. A name that carries both kinds of token (for
+  example `hermes-gateway`) is fresh-approval.
 - **Managed-node operations are autonomous for operator-designated hosts**: a
   statement whose only remote reach (via `ssh`/`scp`/`rsync`/`sftp`/
   `systemctl -H`) is to an operator-managed host may deploy secrets/keys, clean
@@ -41,10 +47,11 @@ subset.
   `service`/`pm2`/`docker`/`podman` lifecycle of a LOCAL unit/container the
   operator designated as self-managed. System services you did not designate
   (`sshd`/`ufw`/`nginx`/…) stay fresh-approval. Direct local detached
-  reconciliation (`docker compose up -d [services...]`) is autonomous, but new
-  runbook needs go through the reviewed `ccc-broker-reconcile` wrapper, not
-  ad-hoc grammar. This does not replace the standing fresh approval requirement
-  for cross-broker mutations.
+  reconciliation (`docker compose up -d [services...]`) of those apps is
+  autonomous; broker reconciliation is not (see above), and new runbook needs go
+  through the reviewed `ccc-broker-reconcile` wrapper, not ad-hoc grammar. This
+  does not replace the standing fresh approval requirement for cross-broker
+  mutations.
 - Everything else is fresh-approval: `systemctl`/`service`/`pm2` lifecycle of
   non-fleet units on unmanaged hosts, config-changing verbs on the local node,
   `pm2 delete`, and other docker/podman/kubectl lifecycle.
@@ -57,10 +64,10 @@ subset.
   pre-approved service lifecycle uses the installed `ccc-service-control`
   wrapper (`restart`/`start`/`stop`/`status`, #2892 B1) and exact `.service`
   names with their allowed verbs in `/etc/ccc-node/service-control.allow`.
-- Broker Compose reconciliation uses the installed `ccc-broker-reconcile`
-  wrapper (root-owned, so the agent cannot alter the wrapper or its operator
-  config) instead of raw `docker compose up -d`. New runbook needs are reviewed
-  inside the wrapper.
+- Broker Compose reconciliation, once approved, uses the installed
+  `ccc-broker-reconcile` wrapper (root-owned, so the agent cannot alter the
+  wrapper or its operator config) instead of raw `docker compose up -d`.
+  New runbook needs are reviewed inside the wrapper.
 
 ## Operator installation (not performed by setup.sh)
 
