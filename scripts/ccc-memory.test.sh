@@ -840,6 +840,10 @@ ok "a node on both stores still needs its MemPalace refresh" \
 out="$(run_go_probe "$go_feed"$'\n'"$go_line"$'\n17 2 * * * bash /tmp/mempalace-refresh.sh claude /tmp/projects # nunchi:#816\n'"$go_bench")"; rc=$?
 ok "a leftover MemPalace refresh on a gotgan-only node is unexpected" \
   '[ "$rc" = 0 ] && jq -e '\'' (.nunchi.reasons | index("refresh-unexpected")) != null and .mempalace.reasons == ["refresh-unexpected"] '\'' >/dev/null <<<"$out"'
+go_record ok 0 195; sed -i 's/"exit_code":0/"exit_code":0,"vectors_state":"no-answer"/' "$go_status"
+out="$(run_go_probe "$go_feed"$'\n'"$go_line"$'\n'"$go_bench")"; rc=$?
+ok "a gotgan-only node reports an embedding server that does not answer (#3326)" \
+  '[ "$rc" = 0 ] && jq -e '\'' .nunchi.reasons == ["gotgan-vectors-error"] '\'' >/dev/null <<<"$out"'
 for go_case in count missing invalid error stale; do
   go_cron="$go_feed"$'\n'"$go_line"$'\n'"$go_bench"; go_record ok 0 195
   case "$go_case" in

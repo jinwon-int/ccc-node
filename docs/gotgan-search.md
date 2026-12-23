@@ -36,7 +36,8 @@ Korean word and a PR number in the same question add up in one score.
    let 「답변」 answer a question about 「합성답변」.
 4. Fold near-copies, and give one conversation at most two places.
 
-Standard library only. There is no model to load and no server to reach.
+Standard library only. Unless a node opts in to the [vector score](#vector-score-3326-optional),
+there is no model to load and no server to reach.
 
 `nunchi.py dialectic` gets six excerpts of up to 500 characters, about as much
 text as MemPalace passes on. The prompt asks the question again after the
@@ -218,12 +219,86 @@ Tried on 2026-12-23 on five nodes (#3328), test half, six words unless noted:
 | Weight by speaker, another weight for the conversation, credit for other hits in the conversation | no steady gain; the last one never helped |
 
 Jina vectors are the one idea that did help, and only for spoken questions; the
-weight that helps those most hurts typed keywords.
-They need an embedding server on the node (up to 6 GB of memory) and about
-0.1 s per question, so they are not part of schema 2. If they are added later:
-a first pass over the sign bits and an exact second pass over 300 candidates
-took 12.6 ms for 193,535 vectors, against 472 ms for the full scan, and kept
-95.8% of the exact top ten.
+weight that helps those most hurts typed keywords. They became an option for
+nodes that run an embedding server, see the next section.
+
+## Vector score (#3326, optional)
+
+Off by default. On a node with an embedding server a search gets one more
+signal: how close a message is to the question in meaning. It finds a message
+that shares no word with the question, which the word index cannot.
+
+- `gotgan.py index` embeds every stored message, newest first, after the words
+  are safe. It stops at 60% of the refresh time limit and goes on in the next
+  run. Tool output is not stored, so it is not embedded either.
+- A search embeds the question, takes the 1,000 messages with the most equal
+  sign bits, compares those exactly, and keeps the best 100. Their cosines are
+  scaled to 0..1 and count with weight 0.75. The rule that drops messages without a
+  whole word of the question does not apply to them. All filters do.
+- A search therefore nearly always returns something, also for a question about
+  a thing that was never discussed. Whoever reads the excerpts has to say so;
+  the `dialectic` prompt already does.
+- The server must be on the same machine. Any other address is refused, by the
+  installer and again when the setting is read.
+- No answer within 2 seconds: the search uses words only. That also happens
+  while the server is busy with an index run. The refresh status shows
+  `vectors_state: no-answer` when an index run could not use the server.
+- Each run embeds one fixed sentence and compares it with the stored one. When
+  the model has changed, all vectors are dropped and made again.
+- A trigger deletes a vector together with its message. Switching the option off
+  keeps the vectors in the file, unused. To take them out:
+  `sqlite3 gotgan.db 'DROP TRIGGER vectors_go; DROP TABLE vectors; DROP TABLE signs'`.
+
+### Switching it on
+
+Run a llama.cpp server with a retrieval model, then name it to the installer:
+
+```bash
+llama-server -m v5-small-retrieval-Q8_0.gguf --embedding --pooling last \
+  -c 4096 -b 4096 -ub 4096 -np 1 -t 4 --host 127.0.0.1 --port 18450 --no-webui
+install-nunchi.sh --apply --keep-optins --gotgan-vector-url http://127.0.0.1:18450
+```
+
+The texts are sent with the prefixes `Document: ` and `Query: ` of the Jina
+retrieval models. Jina v5 weights are licensed CC BY-NC 4.0: non-commercial use
+only. With these settings the server took 1.2 GB of memory at its peak and
+started in 1.4 s. Four threads of the pilot node embed about 440 characters a
+second: its 7,128 messages (4.0 million characters) take about 2.5 hours of
+computing, spread over some ten hourly runs, and a usual day about seven minutes.
+The store grows by about 1.6 KB per message.
+
+### Measured (2026-12-23)
+
+One node, 7,128 messages, on a copy of its store, the finished code with the
+option on against the same code with it off. The two kinds of spoken question were
+written by a model: one in its own words, one that also avoids the words of the
+message. For them the message itself has to be found; for the others its
+conversation. The weight was chosen on one half of the conversations, the table
+shows the other half, scored once.
+
+| Questions | | first | top 5 | top 10 | MRR | top 10, 95% interval of the change |
+|---|---|---|---|---|---|---|
+| 391 spoken | words only | 0.488 | 0.701 | 0.719 | 0.585 | |
+| | **with vectors** | 0.629 | 0.826 | 0.857 | **0.720** | +0.104 to +0.173 |
+| 391 spoken, other words | words only | 0.125 | 0.286 | 0.343 | 0.196 | |
+| | **with vectors** | 0.202 | 0.373 | 0.425 | **0.278** | +0.058 to +0.111 |
+| 343 of six words | words only | 0.729 | 0.866 | 0.921 | 0.789 | |
+| | with vectors | 0.723 | 0.872 | 0.924 | 0.785 | 0.000 to +0.009 |
+| 132 titles | words only | 0.735 | 0.924 | 0.970 | 0.809 | |
+| | with vectors | 0.712 | 0.947 | 0.955 | 0.799 | -0.039 to 0.000 |
+
+- The limits set beforehand were at least +0.05 in the top 10 for spoken questions
+  and at most 0.01 less MRR for typed ones. Titles lost 0.00999, so that limit was
+  met with nothing to spare. The 95% interval of that change is -0.046 to +0.029.
+- On the tuning half weight 0.75 was the highest that kept typed questions within
+  0.005 of words only. At 1.0 six words fell from 0.819 to 0.813, at 1.5 to 0.791;
+  spoken questions gained little more (0.670, 0.673, 0.683).
+- A search takes 169 ms (median, 95% under 300 ms) instead of 9 ms. Most of it is
+  the server embedding the question; comparing takes 37 ms.
+- The sign-bit pass kept 99.8% of the exact 100 closest messages.
+- One node and questions written by a model: not proof for every node, nor that
+  `dialectic` answers more of the weekly bench. Run that before and after
+  switching a node on.
 
 ## The caller's own conversation (#3327)
 

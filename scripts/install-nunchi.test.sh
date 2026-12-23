@@ -29,7 +29,7 @@ cron_store="$TMP/crontab"
 piri_sessions="$home/.piri/agent/sessions"
 mkdir -p "$hooks/nunchi" "$state" "$codex_home/sessions" "$piri_sessions" \
   "$home/.claude/projects" "$home/.local/bin" "$nunchi_home" "$fake_bin"
-cp "$ROOT"/claude/hooks/nunchi/{codex-loader.py,nunchi.py,judge-batch.py,wiki-promote.py,judge-verdict.schema.json,codex-feed.sh,session-tail.py,feed-receipt.py,journal-feed.py,piri-feed.sh,danso-feed.sh,ingest-cron.sh,bridge-journal.py,feed-common.sh,bench.sh,bench-qset.tsv,sessionstart.sh,mempalace-refresh.sh,gotgan.py,session_redact.py,gotgan-refresh.sh} "$hooks/nunchi/"
+cp "$ROOT"/claude/hooks/nunchi/{codex-loader.py,nunchi.py,judge-batch.py,wiki-promote.py,judge-verdict.schema.json,codex-feed.sh,session-tail.py,feed-receipt.py,journal-feed.py,piri-feed.sh,danso-feed.sh,ingest-cron.sh,bridge-journal.py,feed-common.sh,bench.sh,bench-qset.tsv,sessionstart.sh,mempalace-refresh.sh,gotgan.py,gotgan_vectors.py,session_redact.py,gotgan-refresh.sh} "$hooks/nunchi/"
 cp "$ROOT/claude/hooks/scan-injection.sh" "$hooks/scan-injection.sh"
 # session-tail.py and the feed prompts use the shared trajectory renderer that
 # setup.sh's hook-tree walk deploys under hooks/lib/ (#2388).
@@ -968,6 +968,26 @@ rc=0; run_install --apply --codex --gotgan-run-bytes 32M >/dev/null 2>&1 || rc=$
 ok "--gotgan-run-bytes rejects a non-integer" '[ "$rc" = 2 ]'
 rc=0; run_install --apply --codex --gotgan-python python3 >/dev/null 2>&1 || rc=$?
 ok "--gotgan-python rejects a relative path" '[ "$rc" = 2 ]'
+# --- #3326: the vector server is opt-in, on this machine only, and survives a replay
+vector_file="$nunchi_home/gotgan-vector-url"; vector_url=http://127.0.0.1:18450
+ok "no vector server unless asked for" '[ ! -e "$vector_file" ] && run_install | qgrep "gotgan_vectors=off"'
+run_install --apply --codex --verbatim-backend both --gotgan-vector-url "$vector_url" >/dev/null 2>&1; rc=$?
+ok "--gotgan-vector-url writes an owner-only setting and the install record" \
+  '[ "$rc" = 0 ] && [ "$(cat "$vector_file")" = "$vector_url" ] && [ "$(stat -c %a "$vector_file")" = 600 ] && jq -e ".argv==[\"--apply\",\"--codex\",\"--verbatim-backend\",\"both\",\"--gotgan-vector-url\",\"$vector_url\"]" "$nrec" >/dev/null && run_install | qgrep "gotgan_vectors=$vector_url"'
+out="$(run_install --apply --codex --verbatim-backend both 2>&1)"; rc=$?
+ok "omitting a recorded --gotgan-vector-url is refused" \
+  '[ "$rc" = 5 ] && grep -qx "    --gotgan-vector-url $vector_url " <<<"$out" && [ -e "$vector_file" ]'
+rm -f "$vector_file"; mapfile -t rec_argv < <(jq -r '.argv[]' "$nrec")
+run_install "${rec_argv[@]}" >/dev/null 2>&1
+ok "replaying the record brings the setting back" '[ "$(cat "$vector_file")" = "$vector_url" ]'
+for bad in http://192.0.2.1:18450 https://127.0.0.1:18450 http://127.0.0.1.example.com:1 http://user@127.0.0.1:1 "http://127.0.0.1:1/ x"; do
+  rc=0; run_install --apply --codex --verbatim-backend both --gotgan-vector-url "$bad" >/dev/null 2>&1 || rc=$?
+  ok "--gotgan-vector-url refuses $bad" '[ "$rc" = 2 ] && [ "$(cat "$vector_file")" = "$vector_url" ]'
+done
+rc=0; run_install --apply --codex --gotgan-vector-url "$vector_url" >/dev/null 2>&1 || rc=$?
+ok "--gotgan-vector-url needs the gotgan backend" '[ "$rc" = 2 ]'
+run_install --apply --codex --verbatim-backend both --allow-drop-optins >/dev/null 2>&1
+ok "an acknowledged drop removes the setting" '[ ! -e "$vector_file" ]'
 run_install --apply --codex --verbatim-backend both >/dev/null 2>&1
 run_install --remove >/dev/null 2>&1
 ok "--remove clears the backend file with the lanes" '[ ! -e "$backend_file" ] && ! grep -q "nunchi:#816" "$cron_store"'
