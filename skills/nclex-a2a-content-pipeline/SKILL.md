@@ -113,6 +113,13 @@ description: Drive a jinwon-int/nclex content PR through the full narrow-gate A2
    + intentContract(요청서 intentHash) + currentTargets(전체 케이스 객체) +
    structuredEvidence + evidenceExcerpts(원문 인용) + machineGate +
    terminologyReview(서명 태스크 참조) + exactHeadTextIntegrity(파일 sha256).
+   **문항별 `KO-EXPLANATION-V1` 기록을 쓸 자리를 packet에 정확히 적는다.** 검사기는 서명된 검토
+   note(`result.validations[kind=review].note`)만 읽는다. 워커는 답에 `review.note`가 있으면 그 글을,
+   없으면 `summary`를 그 note로 쓴다(a2a-nexus #2419). 모델이 직접 쓴 `validations`는 쓰지 않는다.
+   그래서 `reviewRules`와 `strictJsonInstruction`에 이렇게 적는다: 「`summary`와 `review.note`에 같은
+   전문(첫 문단 + 문항별 기록 줄)을 넣는다. 그대로 넣지 못하면 `review` 객체를 아예 뺀다.」
+   「`summary`가 서명된다」고 적힌 옛 packet으로는 판정이 PASS여도 영수증이 거절될 수 있다. 예전
+   생성 스크립트를 복사했다면 이 문구부터 확인한다.
 3. 라우팅: reviewer가 T2면 manifest를 브로커 호스트로 scp → 브로커 호스트에서
    CLI 실행, T1이면 로컬 실행. 레인별 reviewer는 서로 다르고 저자 제척·keyring 등록 필수.
 4. 핸들러 크래시(`handler_exit_nonzero`)는 판정이 아니다 — 동일 packet 재시도 1회,
@@ -231,6 +238,15 @@ terminology와 content 라운드 모두 같다. 체크아웃은 a2a-nexus `b1ce0
 1. 각 PASS 태스크의 전체 JSON에서 receipt 구성:
    `{task_id, head_sha, signed_head_prefix(=head 전체), lane, reviewer_node,
    author_node, result(<브로커 result 원본, provenance 포함>)}`.
+   게시하기 전에 서명된 note의 기록 줄 수를 센다. `content_clinical`과 `evidence_adversarial`은 문항
+   수와 같아야 한다. `high_risk_safety`에는 이 기록이 필요 없다(nclex `tools/ko_explanation.js`의
+   `REVIEW_LANES`).
+   ```bash
+   jq -r '.[] | [(.id|split(":")|last), .status, ([.result.validations[]? | select(.kind=="review") | .note
+     | split("\n")[] | select(startswith("KO-EXPLANATION-V1 "))] | length)] | @tsv' <w>/<r>-out/*.tasks.json
+   ```
+   모자라면 게시하지 않는다. 서명된 결과는 고칠 수 없다. packet 문구를 고쳐 같은 head에서 **그 레인만**
+   다시 받는다. 재발송도 디스패치라서 승인 규칙은 같다. 다시 받은 판정이 BLOCK이면 그 판정을 따른다.
 2. PR 코멘트에 ```json 펜스로 게시 → `a2a-receipts` 워크플로가 keyring 검증 후
    commit status `a2a/receipts`를 exact-head에 투영. 확인:
    `gh api repos/<r>/commits/<head>/status`.
