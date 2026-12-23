@@ -2,7 +2,8 @@
 
 A fleet node must be able to pick up ccc-node updates and restart its own
 services. Direct service control (`restart`/`start`/`reload`/`stop`/`kill`) of
-broker/Gateway/worker units is autonomous behavioral policy on a fleet node.
+worker units is autonomous behavioral policy on a fleet node; broker/Gateway
+units need fresh approval ([`service-control.md`](service-control.md)).
 This script is still the **pre-approved, audited way to do it as one
 atomic step** — pull → `setup.sh` → restart the operator-allowlisted set with
 fail-closed preconditions and rollback — which an agent may invoke as a whole
@@ -229,9 +230,11 @@ restoring that snapshot does not assert they match or restore a bridge venv.
   This file is operator-owned — the agent
   must not edit it — so only the operator decides which units the procedure may
   ever restart.
-- Direct `systemctl restart|start|reload|stop|kill <broker|gateway|worker|…>` is
+- Direct `systemctl restart|start|reload|stop|kill` of worker units is
   autonomous behavioral policy — a node manages its own service lifecycle
-  so it can update and recover unattended. This bundled procedure remains the
+  so it can update and recover unattended. Broker/Gateway units need fresh
+  approval; listing one in the operator-owned allowlist above is the operator's
+  approval for this procedure only. This bundled procedure remains the
   audited way to do "update **and** restart the allowlisted set" atomically.
 
 ## Operator setup (once per node)
