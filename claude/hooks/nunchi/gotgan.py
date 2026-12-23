@@ -16,17 +16,21 @@ Index layout (one file, default ``$NUNCHI_HOME/gotgan.db``), schema 2:
   dirty        conversations whose ``stok`` row waits for a rebuild
   files        per-transcript byte offset for append-only incremental indexing
 
-Search scores a message by three signals, each scaled to 0..1: BM25 of the
-message, BM25 of its conversation, and the share of the question's words
-(weighted by rarity) the message really contains. Near-copies are folded and
+Search scores a message by four signals, each scaled to 0..1: BM25 of the
+message, BM25 of its conversation, the share of the question's words (weighted
+by rarity) the message really contains, and the share it holds close together.
+Near-copies are folded and
 one conversation holds at most ``PER_SESSION`` places. Output lines mirror the
 excerpt lines nunchi.py already feeds to dialectic, so the caller is
-backend-agnostic. How these were chosen, and what was tried and dropped
+backend-agnostic. The part of the caller's own conversation that is still in
+its context is left out (``--own`` brings it back). How these were chosen, and what was tried and dropped
 (vectors included): ``docs/gotgan-search.md``.
 
 Usage:
   gotgan.py index <claude|codex|piri> <transcript-dir> [--scope S]
-  gotgan.py search <query> [-n N] [--scope S] [--json]
+  gotgan.py search <query> [-n N] [--since T] [--until T] [--role user|agent]
+                   [--scope S] [--own] [--json]
+  gotgan.py show <number> [-B N] [-A N] [--json]   # the messages around a hit
   gotgan.py status
   gotgan.py prune            # drop already-indexed harness/self-prompt rows
 
@@ -42,6 +46,7 @@ import argparse
 import hashlib
 import json
 import math
+import mmap
 import os
 import re
 import sqlite3
@@ -49,7 +54,7 @@ import stat
 import sys
 import time
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -71,9 +76,17 @@ QUERY_LEAST = 3          # ... but always this many, however common they are
 CANDIDATES = 100         # messages scored per search
 CONVERSATIONS = 60       # conversations that can lend their score to a message
 WORD_SHARE = 1.5         # weight of the share of question words a message holds
+NEAR = 120               # characters within which question words count as said together
+NEAR_SHARE = 1.0         # weight of the share of question words said together
 PER_SESSION = 2          # places one conversation may hold in the result
-RECENCY_SHARE = 0.02     # the same tie-breaker on the schema 2 scale (0..3)
+RECENCY_SHARE = 0.02     # the same tie-breaker on the schema 2 scale (0..4)
 PROVIDERS = ("claude", "codex", "piri")
+# The caller's own conversation: the id its shell carries, and the transcript
+# record that says "everything before this left the context" (#3327). Inside a
+# JSON string the quotes are escaped, so quoted text never looks like one.
+_OWN_ENV = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
+_OWN_ID = re.compile(r"[0-9A-Za-z-]{8,64}")
+_COMPACTED = (b'"subtype":"compact_boundary"', b'"type":"compacted"')
 
 _HANGUL_RUN = re.compile(r"[가-힣]+")
 _TOKEN = re.compile(r"[A-Za-z0-9_.\-/#]+|[가-힣]+")
@@ -670,18 +683,96 @@ def _excerpt(body, ts):
     return ("…" if start else "") + piece + ("…" if start + EXCERPT < len(body) else "")
 
 
-def search(query, n=3, scope="", path=None, width=EXCERPT):
+def _last_compaction(path):
+    """Time of the last context compaction in a transcript, "" when it has none."""
+    try:
+        with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as text:
+            at = max(text.rfind(mark) for mark in _COMPACTED)
+            if at < 0:
+                return ""
+            end = text.find(b"\n", at)
+            line = text[text.rfind(b"\n", 0, at) + 1:end if end >= 0 else len(text)]
+        return str(json.loads(line).get("timestamp") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def _own_talk(c):
+    """``(session, since)`` of the caller's own conversation, or None.
+
+    What was said after ``since`` is still in the caller's context, so finding
+    it again only takes places away from older conversations (#3327). What a
+    compaction took out of the context stays searchable.
+    """
+    own = next((os.environ[k] for k in _OWN_ENV if os.environ.get(k)), "")
+    if not _OWN_ID.fullmatch(own):
+        return None
+    # a Codex conversation is stored under its file name, which ends in the id
+    row = c.execute("SELECT session FROM convs WHERE session=? OR session LIKE ?",
+                    (own, f"%-{own}")).fetchone()
+    if row is None:
+        return None
+    paths = [p for (p,) in c.execute("SELECT DISTINCT path FROM chunks WHERE session=?", row)]
+    main = next((p for p in paths if Path(p).stem == row[0]), "")
+    return row[0], _last_compaction(main)
+
+
+_AGO = re.compile(r"(\d{1,4})([hdw])")
+_DAYS = {"today": 0, "오늘": 0, "yesterday": 1, "어제": 1}
+
+
+def when(text, end=False):
+    """``2026-12-20`` · ``today`` · ``yesterday`` · ``12h`` · ``2d`` · ``1w`` as a UTC time.
+
+    A day is a day of this machine's clock; with ``end`` it is its last moment.
+    Raises ValueError for anything else.
+    """
+    text = text.strip().lower()
+    now = datetime.now().astimezone()
+    ago = _AGO.fullmatch(text)
+    if ago:
+        unit = {"h": "hours", "d": "days", "w": "weeks"}[ago.group(2)]
+        moment = now - timedelta(**{unit: int(ago.group(1))})
+    else:
+        day = (now - timedelta(days=_DAYS[text])).date() if text in _DAYS else \
+            datetime.strptime(text, "%Y-%m-%d").date()
+        moment = datetime(day.year, day.month, day.day)
+        moment = (moment + timedelta(days=1) if end else moment).astimezone()
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _limits(scope="", own=None, since=None, until=None, role=None):
+    """SQL that keeps a message out of the ranking, and its parameters."""
+    asked = [(col, val) for col, val in (("scope=?", scope), ("ts>=?", since), ("ts<?", until),
+                                         ("role=?", (role or "").upper())) if val]
+    sql, args = "", [val for _col, val in asked]
+    if asked:
+        sql = f" AND rowid IN (SELECT id FROM chunks WHERE {' AND '.join(col for col, _v in asked)})"
+    if own:
+        sql += " AND rowid NOT IN (SELECT id FROM chunks WHERE session=? AND COALESCE(ts, '9') > ?)"
+        args += own
+    return sql, args
+
+
+def search(query, n=3, scope="", path=None, width=EXCERPT, own=False, **asked):
+    """The ``n`` best messages. ``own`` also searches what the caller still has in context.
+
+    ``asked`` narrows the search before anything is ranked: ``since`` and
+    ``until`` (UTC times, see ``when``) and ``role`` (user or agent).
+    """
     if not os.path.exists(path or db_path()):
         return []
     c = connect_ro(path)
     try:
-        return _search(c, query, n, scope, width)
+        return _search(c, query, n, scope, width, own, **asked)
     finally:
         c.close()
 
 
-def _search(c, query, n, scope, width):
+def _search(c, query, n, scope, width, own=False, **asked):
     if not _has(c, "tok"):
+        if any(asked.values()):
+            raise SystemExit("gotgan: 옛 형식 저장소는 거르기를 지원하지 않습니다. 다음 갱신 때 새 형식으로 바뀝니다.")
         return _search_v1(c, query, n, scope)
     total = c.execute("SELECT MAX(id) FROM chunks").fetchone()[0]
     if not total:
@@ -694,13 +785,14 @@ def _search(c, query, n, scope, width):
         elif _HEX.fullmatch(tok):               # may still start a longer commit id
             seen[tok] = 1
     picked = _picked(seen)
-    scores = _message_scores(c, picked, scope)
+    mine = None if own else _own_talk(c)
+    scores = _message_scores(c, picked, _limits(scope, mine, **asked))
     if not scores:
         return []
     rows = {r[0]: r for r in c.execute(
         f"SELECT id, provider, session, ts, role, body FROM chunks WHERE id IN "
         f"({','.join('?' * len(scores))})", tuple(scores))}
-    talk = _conversation_scores(c, picked)
+    talk = _conversation_scores(c, picked, mine[0] if mine and not mine[1] else None)
     words = _word_weights(query, seen, total)
     whole = sum(weight for _forms, weight in words) or 1.0
     for rid, r in list(rows.items()):
@@ -709,7 +801,9 @@ def _search(c, query, n, scope, width):
         if not share:                    # shares syllables with the question, not a word
             del rows[rid]
             continue
+        near, _at, held = _together(_marks(body, words), NEAR)
         scores[rid] += (talk.get(r[2] or "", 0.0) + WORD_SHARE * share
+                        + (NEAR_SHARE * near / whole if held > 1 else 0.0)
                         + RECENCY_SHARE * _recency(r[3]) / RECENCY_WEIGHT)
     out, held, copies = [], {}, set()
     for rid in sorted(rows, key=lambda k: -scores[k]):
@@ -762,19 +856,21 @@ def _scaled(rows):
     return {key: score / best for key, score in rows} if best > 0 else {k: 0.0 for k, _ in rows}
 
 
-def _message_scores(c, picked, scope):
+def _message_scores(c, picked, limits):
     if not picked:
         return {}
-    where = " AND rowid IN (SELECT id FROM chunks WHERE scope=?)" if scope else ""
+    where, args = limits
     return _scaled(c.execute(
         f"SELECT rowid, -rank FROM tok WHERE tok MATCH ?{where} ORDER BY rank LIMIT ?",
-        (_match(picked), *((scope,) if scope else ()), CANDIDATES)).fetchall())
+        (_match(picked), *args, CANDIDATES)).fetchall())
 
 
-def _conversation_scores(c, picked):
+def _conversation_scores(c, picked, hidden=None):
+    # the best conversation sets the scale, so a hidden one must not be ranked
     ranked = _scaled(c.execute(
-        "SELECT rowid, -rank FROM stok WHERE stok MATCH ? ORDER BY rank LIMIT ?",
-        (_match(picked), CONVERSATIONS)).fetchall())
+        "SELECT rowid, -rank FROM stok WHERE stok MATCH ?"
+        " AND rowid NOT IN (SELECT id FROM convs WHERE session=?) ORDER BY rank LIMIT ?",
+        (_match(picked), hidden, CONVERSATIONS)).fetchall())
     names = dict(c.execute(
         f"SELECT id, session FROM convs WHERE id IN ({','.join('?' * len(ranked))})", tuple(ranked)))
     return {names[cid]: score for cid, score in ranked.items() if cid in names}
@@ -804,30 +900,39 @@ def _word_weights(query, seen, total):
     return list(out.items())
 
 
+def _marks(low, words, most=40):
+    """``[(position, word, weight)]`` of the question's words in a lower-cased message."""
+    marks = []
+    for forms, weight in words:
+        word = forms[-1]
+        at, found = low.find(word), 0
+        while at >= 0 and found < most:
+            marks.append((at, word, weight))
+            at, found = low.find(word, at + len(word)), found + 1
+    return sorted(marks)
+
+
+def _together(marks, span):
+    """``(weight, start, words)`` of the ``span`` characters that hold the most weight."""
+    best = (0.0, 0, 0)
+    for i, (at, _word, _weight) in enumerate(marks):
+        held = {}
+        for pos, word, weight in marks[i:]:
+            if pos + len(word) > at + span:
+                break
+            held[word] = weight
+        value = sum(held.values())
+        if value > best[0]:
+            best = (value, at, len(held))
+    return best
+
+
 def _best_excerpt(body, words, width):
     """The ``width`` characters of ``body`` that hold the most weight of ``words``."""
     if len(body) <= width:
         return body.replace("\n", " ")
-    low = body.lower()
-    marks = []
-    for forms, weight in words:
-        word = forms[-1]
-        at = low.find(word)
-        while at >= 0 and len(marks) < 400:
-            marks.append((at, word, weight))
-            at = low.find(word, at + len(word))
-    marks.sort()
-    best, start = 0.0, 0
-    for i, (at, _w, _x) in enumerate(marks):
-        held = {}
-        for pos, word, weight in marks[i:]:
-            if pos + len(word) > at + width * 3 // 4:
-                break
-            held[word] = weight
-        value = sum(held.values())
-        if value > best:
-            best, start = value, max(0, at - width // 4)
-    start = min(start, len(body) - width)
+    _value, at, _held = _together(_marks(body.lower(), words), width * 3 // 4)
+    start = min(max(0, at - width // 4), len(body) - width)
     piece = body[start:start + width].replace("\n", " ")
     return ("…" if start else "") + piece + ("…" if start + width < len(body) else "")
 
@@ -852,9 +957,40 @@ def _search_v1(c, query, n, scope):
             for rid in sorted(scores, key=lambda k: -scores[k])[:n]]
 
 
-def format_lines(hits):
-    return [f"[{h['provider']} {str(h['ts'] or '')[:10]}] {h['role']}: {h['excerpt']}"
-            for h in hits]
+def show(rid, before=2, after=4, path=None):
+    """The message ``rid`` with its neighbours in the same transcript, in order."""
+    if not os.path.exists(path or db_path()):
+        return []
+    c = connect_ro(path)
+    try:
+        at = c.execute("SELECT path, seq FROM chunks WHERE id=?", (rid,)).fetchone()
+        if at is None:
+            return []
+        cols = "SELECT id, provider, session, ts, role, body FROM chunks WHERE path=?"
+        rows = c.execute(f"{cols} AND seq<? ORDER BY seq DESC LIMIT ?", (*at, max(before, 0))).fetchall()[::-1]
+        rows += c.execute(f"{cols} AND seq>=? ORDER BY seq LIMIT ?", (*at, max(after, 0) + 1)).fetchall()
+    finally:
+        c.close()
+    return [{"id": r[0], "provider": r[1], "session": r[2], "ts": r[3], "role": r[4],
+             "text": session_redact.mask_personal(session_redact.redact(r[5]))} for r in rows]
+
+
+def _local(ts, form="%Y-%m-%d"):
+    """A stored UTC time on this machine's clock, the clock ``--since`` is read with."""
+    try:
+        return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone().strftime(form)
+    except ValueError:
+        return str(ts or "")[:10]
+
+
+def format_lines(hits, numbers=False):
+    return [(f"#{h['id']} " if numbers else "")
+            + f"[{h['provider']} {_local(h['ts'])}] {h['role']}: {h['excerpt']}" for h in hits]
+
+
+def format_talk(rows, rid):
+    return [f"{'▶' if r['id'] == rid else ' '} #{r['id']} [{r['provider']} {_local(r['ts'], '%Y-%m-%d %H:%M')}]"
+            f" {r['role']}: {r['text']}" for r in rows]
 
 
 def status(path=None):
@@ -882,7 +1018,17 @@ def _status(c, p):
     }
 
 
-def main(argv=None):
+def _time(end):
+    def read(text):
+        try:
+            return when(text, end)
+        except (ValueError, OverflowError):
+            raise argparse.ArgumentTypeError(
+                f"{text!r}: 2026-12-20, today, yesterday, 12h, 2d, 1w") from None
+    return read
+
+
+def _parser():
     ap = argparse.ArgumentParser(prog="gotgan")
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("index")
@@ -893,18 +1039,36 @@ def main(argv=None):
     s.add_argument("query")
     s.add_argument("-n", type=int, default=3)
     s.add_argument("--scope", default="")
+    s.add_argument("--since", type=_time(False), help="2026-12-20, today, yesterday, 12h, 2d, 1w")
+    s.add_argument("--until", type=_time(True), help="the same; a day counts to its end")
+    s.add_argument("--role", choices=("user", "agent"))
+    s.add_argument("--own", action="store_true",
+                   help="also search the part of this conversation still in context")
     s.add_argument("--json", action="store_true")
+    w = sub.add_parser("show")
+    w.add_argument("number", type=lambda text: int(text.lstrip("#")))
+    w.add_argument("-B", "--before", type=int, default=2)
+    w.add_argument("-A", "--after", type=int, default=4)
+    w.add_argument("--json", action="store_true")
     sub.add_parser("status")
     sub.add_parser("prune")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None):
+    args = _parser().parse_args(argv)
     if args.cmd == "index":
         print(json.dumps(index_dir(args.provider, args.dir, args.scope), ensure_ascii=False))
     elif args.cmd == "search":
-        hits = search(args.query, args.n, args.scope)
-        if args.json:
-            print(json.dumps(hits, ensure_ascii=False))
-        else:
-            print("\n".join(format_lines(hits)))
+        hits = search(args.query, args.n, args.scope, own=args.own,
+                      since=args.since, until=args.until, role=args.role)
+        print(json.dumps(hits, ensure_ascii=False) if args.json else "\n".join(format_lines(hits, True)))
+        if hits and not args.json:
+            print(f"앞뒤 대화 보기: gotgan.py show {hits[0]['id']}", file=sys.stderr)
+    elif args.cmd == "show":
+        rows = show(args.number, args.before, args.after)
+        print(json.dumps(rows, ensure_ascii=False) if args.json else "\n".join(format_talk(rows, args.number)))
+        return 0 if rows else 1
     elif args.cmd == "prune":
         print(json.dumps(prune(), ensure_ascii=False))
     else:

@@ -29,7 +29,9 @@ Korean word and a PR number in the same question add up in one score.
    - BM25 of its conversation, scaled to 0..1,
    - 1.5 x the share of the question's words the message holds, weighted by
      rarity. A Hangul word also counts without its particle; a commit id counts
-     in its longer and shorter forms.
+     in its longer and shorter forms,
+   - 1.0 x the share of those words found within 120 characters of each other,
+     when at least two are (#3328).
 3. Drop messages that hold no whole word of the question. Bigrams alone would
    let 「답변」 answer a question about 「합성답변」.
 4. Fold near-copies, and give one conversation at most two places.
@@ -40,6 +42,24 @@ Standard library only. There is no model to load and no server to reach.
 text as MemPalace passes on. The prompt asks the question again after the
 excerpts. Without that, an excerpt ending in an old question was answered
 instead of the real one in 9 of 12 runs; with it, in 0 of 12.
+
+## Narrowing a search, and reading on (#3328)
+
+```bash
+G=~/.claude/hooks/nunchi/gotgan.py
+python3 $G search "<words>" -n 5 --since 1w --role user
+python3 $G search "<words>" --since 2026-12-01 --until 2026-12-07
+python3 $G show 5071              # two messages before, four after
+python3 $G show 5071 -B 10 -A 20
+```
+
+- `--since` and `--until` take a date, `today`, `yesterday`, or a time ago
+  (`12h`, `2d`, `1w`). A date is a day of the machine's clock, and `--until`
+  counts it to its end. Results show the same local date.
+- The filters apply before anything is ranked. A schema 1 store refuses them.
+- Every result starts with its number. `show` prints that message and its
+  neighbours from the same transcript, personal numbers masked. A transcript
+  that was rewritten and read again gets new numbers.
 
 ## What is kept out
 
@@ -114,6 +134,23 @@ That is 115 times faster than the schema 1 mode with comparable answers. The
 time barely depends on the size: 11 ms for 105,485 rows, 13 ms for 256,744.
 A command-line call adds about 0.1 s to start Python.
 
+### Words said together (2026-12-23, #3328)
+
+Five nodes, test half only, at most three facts per conversation, the finished
+code against the same code without the bonus:
+
+| Questions | | first | top 5 | top 10 | MRR |
+|---|---|---|---|---|---|
+| 1,048 of six words | without | 0.532 | 0.642 | 0.667 | 0.578 |
+| | **with** | 0.547 | 0.646 | 0.678 | **0.592** |
+| 632 titles | without | 0.296 | 0.393 | 0.426 | 0.334 |
+| | **with** | 0.299 | 0.399 | 0.430 | **0.340** |
+
+No node got worse on either kind, and a search takes at most 3 ms longer
+(median). In the comparison that chose it (750 and 535 test questions) the gain
+for six words was +0.014, 95% interval +0.006 to +0.023; for titles +0.006,
+-0.004 to +0.015, which may be chance.
+
 ## Whole answers (2026-12-22)
 
 The tests above ask whether the right conversation is found. This one asks
@@ -169,6 +206,17 @@ for things that do not exist; every run below refused all five.
 | Static vectors (model2vec potion, the schema 1 default) | 0.591 → 0.593, for a model load on every call |
 | Jina v5 vectors as a fourth signal, node B | weight 1.5: spoken questions 0.237 → 0.266, six words 0.557 → 0.496. Weight 0.5: 0.237 → 0.259 and 0.557 → 0.554 |
 
+Tried on 2026-12-23 on five nodes (#3328), test half, six words unless noted:
+
+| Idea | MRR, 0.660 without |
+|---|---|
+| Excerpts of 1,000 characters instead of 500 | 24 whole answers: 7 better, 7 worse, 10 the same |
+| Weaker length normalisation of the message score (b 0.3; Lnu) | 0.658; 0.659 |
+| Score the candidates on every token of the question | 0.660 |
+| Compare words with the spaces taken out | 0.659 |
+| 300 candidates instead of 100 | 0.659 |
+| Weight by speaker, another weight for the conversation, credit for other hits in the conversation | no steady gain; the last one never helped |
+
 Jina vectors are the one idea that did help, and only for spoken questions; the
 weight that helps those most hurts typed keywords.
 They need an embedding server on the node (up to 6 GB of memory) and about
@@ -177,14 +225,25 @@ a first pass over the sign bits and an exact second pass over 300 candidates
 took 12.6 ms for 193,535 vectors, against 472 ms for the full scan, and kept
 95.8% of the exact top ten.
 
+## The caller's own conversation (#3327)
+
+The refresh runs every hour, so the conversation that asks is in the store too.
+On a copy of one store it took places in the top five of 4 of 8 questions. A
+search therefore leaves out what the caller still has in its context: the
+messages of its own conversation after the last compaction, subagents included.
+What a compaction dropped stays searchable. The conversation is known from
+`CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`; without one, nothing is left out.
+`gotgan.py search --own` searches everything. `gotgan-eval.py` always does, so
+its numbers do not depend on who runs it.
+
 ## Upgrade and way back
 
-The next `gotgan.py index` run (the daily refresh) upgrades a schema 1 store in
+The next `gotgan.py index` run (the hourly refresh) upgrades a schema 1 store in
 one transaction: 1 to 25 seconds for 2,700 to 25,700 messages, phones
 included, and the file is about half as large afterwards. A run that is cut short
 leaves the old store, and searches keep reading it with the old ranking.
 Messages schema 1 had cut are read again in full while their transcript still
-exists: 77 to 232 MB on six stores, so two to four daily runs of 64 MiB. Each
+exists: 77 to 232 MB on six stores, so two to four runs of 64 MiB. Each
 transcript is read again whole or not at all. Until its turn comes its old rows
 stay searchable, and they stay for good if the transcript expires first.
 Replayed on copies of six stores until nothing was pending: no conversation was

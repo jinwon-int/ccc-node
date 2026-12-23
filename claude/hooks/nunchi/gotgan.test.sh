@@ -72,7 +72,7 @@ ok "2-syllable Korean term hits via bigram phrase" 'grep -q "배정제도" <<<"$
 ok "longer Korean term with particle hits" 'grep -q "우선신청" <<<"$(s "우선신청은 어떻게")"'
 ok "identifier hits" 'grep -q "#2331" <<<"$(s "#2331")"'
 ok "mixed ascii+korean hits" 'grep -q "chromadb" <<<"$(s "chromadb 핀")"'
-ok "provider label on excerpt line" 'grep -q "^\[codex 2026-10-13\] AGENT:" <<<"$(s 강제경매)"'
+ok "provider label on excerpt line" 'grep -qE "^#[0-9]+ \[codex 2026-10-13\] AGENT:" <<<"$(s 강제경매)"'
 ok "non-adjacent bigrams do not match" '[ -z "$(s "배개")" ]'
 ok "two-letter identifier hits (v1 dropped it)" 'grep -q "#2331" <<<"$(s PR)"'
 ok "a word that only shares syllables does not match" '[ -z "$(s 제도권)" ] && [ -z "$(s 배정표)" ]'
@@ -231,6 +231,80 @@ print(c.execute("SELECT COUNT(*) FROM stok WHERE stok MATCH ?", ("\"자전\"",))
 PY
 )" = "0 0" ]'
 
+# ---- 6f''. the caller's own conversation (#3327) -------------------------------------
+# What is still in the caller's context is left out; what a compaction dropped is not.
+OWN="0f0e0d0c-1111-2222-3333-444455556666"
+THREAD="0a0b0c0d-7777-8888-9999-000011112222"
+python3 - "$TMP/claude/v2" "$TMP/codex" "$OWN" "$THREAD" <<'PY'
+import json, os, sys
+root, codex, own, thread = sys.argv[1:5]
+def say(text, minute, kind="user", session=own):
+    return {"type": kind, "sessionId": session, "timestamp": f"2026-10-20T01:{minute:02d}:00.000Z",
+            "message": {"content": text}}
+def w(path, rows):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in rows))
+w(f"{root}/{own}.jsonl", [
+    say("은하수표식 압축 전 이야기", 1),
+    {"type": "system", "subtype": "compact_boundary", "sessionId": own, "timestamp": "2026-10-20T01:05:00.000Z"},
+    say("은하수표식 압축 뒤 이야기", 6),
+    say('인용문 "subtype":"compact_boundary" 은하수표식', 7, "assistant")])
+w(f"{root}/{own}/subagents/agent-a.jsonl", [say("은하수표식 하위 작업 지시", 8)])
+w(f"{root}/older.jsonl", [say("은하수표식 지난 대화", 0, session="older")])
+w(f"{root}/fresh.jsonl", [say("은하수표식 압축 없는 대화", 9, session="fresh-session-id")])
+w(f"{codex}/rollout-2026-10-20T01-00-00-{thread}.jsonl", [
+    {"type": "response_item", "timestamp": "2026-10-20T01:01:00Z", "payload": {"type": "message", "role": "user",
+     "content": [{"type": "input_text", "text": "해왕성표식 압축 전"}]}},
+    {"type": "compacted", "timestamp": "2026-10-20T01:02:00Z", "payload": {"message": ""}},
+    {"type": "response_item", "timestamp": "2026-10-20T01:03:00Z", "payload": {"type": "message", "role": "user",
+     "content": [{"type": "input_text", "text": "해왕성표식 압축 뒤"}]}}])
+PY
+python3 "$GG" index claude "$TMP/claude" >/dev/null; python3 "$GG" index codex "$TMP/codex" >/dev/null
+unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID
+own() { CLAUDE_CODE_SESSION_ID="$OWN" python3 "$GG" search "$@" -n 10; }
+ok "outside a session nothing is left out" '[ "$(hits 은하수표식 | wc -w)" = 4 ]'
+ok "what is still in the caller's context is left out, subagents included" 'out="$(own 은하수표식)"; ! grep -qE "압축 뒤|하위 작업|인용문" <<<"$out" && grep -q "지난 대화" <<<"$out"'
+ok "what a compaction dropped stays searchable" 'grep -q "압축 전 이야기" <<<"$(own 은하수표식)"'
+ok "--own searches all of it" 'grep -qE "압축 뒤|하위 작업|인용문" <<<"$(own 은하수표식 --own)"'
+ok "a conversation never compacted is left out whole" 'out="$(CLAUDE_CODE_SESSION_ID=fresh-session-id python3 "$GG" search 은하수표식 -n 10)"; ! grep -q "압축 없는 대화" <<<"$out" && grep -q "지난 대화" <<<"$out"'
+ok "a Codex thread is matched by the end of its file name" 'out="$(CODEX_THREAD_ID="$THREAD" python3 "$GG" search 해왕성표식 -n 10)"; grep -q "압축 전" <<<"$out" && ! grep -q "압축 뒤" <<<"$out"'
+ok "an unknown or odd session id changes nothing" '[ "$(CLAUDE_CODE_SESSION_ID="%" python3 "$GG" search 은하수표식 -n 10)" = "$(CLAUDE_CODE_SESSION_ID=nobody-here-1 python3 "$GG" search 은하수표식 -n 10)" ] && [ "$(CLAUDE_CODE_SESSION_ID="%" python3 "$GG" search 은하수표식 -n 10 | wc -l)" = 4 ]'
+
+# ---- 6f-2. filters, neighbours, words said together (#3328) --------------------------
+python3 - "$TMP/claude/v2" <<'PY'
+import json, sys
+from datetime import datetime, timedelta, timezone
+root = sys.argv[1]
+def w(name, rows):
+    with open(f"{root}/{name}.jsonl", "w", encoding="utf-8") as fh:
+        for kind, ts, text in rows:
+            fh.write(json.dumps({"type": kind, "sessionId": name, "timestamp": ts, "message": {"content": text}},
+                                ensure_ascii=False) + "\n")
+def ago(**k):
+    return (datetime.now(timezone.utc) - timedelta(**k)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+w("dated", [("user", "2026-10-01T14:59:59.000Z", "목성표식 십월 첫날 끝"),            # 23:59:59 in Seoul
+            ("assistant", "2026-10-01T15:00:00.000Z", "목성표식 십월 둘째 날 시작")])
+w("dated2", [("user", "2026-10-05T03:00:00.000Z", "목성표식 십월 닷새")])
+w("lately", [("user", ago(hours=1), "목성표식 한 시간 전"), ("user", ago(days=3), "목성표식 사흘 전")])
+w("talk", [("user" if i % 2 else "assistant", f"2026-10-02T0{i}:00:00.000Z", f"대화차례 {i}번" + " 다섯째 망고" * (i == 4)) for i in range(9)])
+filler = "다른 이야기를 길게 적습니다. " * 30
+w("apart", [("user", "2026-10-02T00:00:00.000Z", f"천왕성 {filler} 망원경 {filler} 렌즈")])
+w("near", [("user", "2026-10-02T00:00:00.000Z", f"{filler} 천왕성 망원경 렌즈 {filler}")])
+PY
+python3 "$GG" index claude "$TMP/claude" >/dev/null
+seoul() { TZ=Asia/Seoul python3 "$GG" search 목성표식 -n 10 "$@" 2>/dev/null; }
+ok "--until counts the whole local day, --since starts at its first moment" '[ "$(seoul --until 2026-10-01 | wc -l)" = 1 ] && [ "$(seoul --since 2026-10-02 --until 2026-10-02 | wc -l)" = 1 ] && seoul --since 2026-10-02 --until 2026-10-02 | qgrep "둘째 날"'
+ok "a hit shows its local day, the one --since is read with" 'seoul --since 2026-10-02 --until 2026-10-02 | qgrep "claude 2026-10-02"'
+ok "--since takes hours, days and weeks" '[ "$(seoul --since 2h | wc -l)" = 1 ] && [ "$(seoul --since 4d | wc -l)" = 2 ] && [ "$(seoul --since 1w --until 2d | wc -l)" = 1 ]'
+ok "--role narrows to one speaker" '[ "$(seoul --role agent | wc -l)" = 1 ] && [ "$(seoul --role user | wc -l)" = 4 ]'
+ok "a time that cannot be read is refused" '! python3 "$GG" search 목성표식 --since 언젠가 >/dev/null 2>&1'
+num="$(python3 "$GG" search "대화차례 다섯째 망고" -n 1 2>/dev/null | cut -d" " -f1)"
+ok "show prints the messages around a hit, in order" 'out="$(python3 "$GG" show "$num")"; [ "$(grep -oE "[0-9]번" <<<"$out" | tr -d "\n")" = "2번3번4번5번6번7번8번" ] && grep "^▶" <<<"$out" | qgrep "대화차례 4번"'
+ok "show -B/-A set how many, and stop at the ends" '[ "$(python3 "$GG" show "$num" -B 99 -A 0 | wc -l)" = 5 ]'
+ok "show of an unknown number is empty, rc 1" 'out="$(python3 "$GG" show 99999999)"; [ $? = 1 ] && [ -z "$out" ]'
+ok "words said together outrank the same words far apart" '[ "$(hits "천왕성 망원경 렌즈" 1)" = near ]'
+
 # ---- 6f'. what must not leave (or enter) the store --------------------------------
 # Built at run time, so no secret-like or phone-like literal is committed.
 FAKE_KEY="gh""p_$(printf 'a1B2%.0s' 1 2 3 4 5 6 7 8)"
@@ -245,6 +319,7 @@ PY
 python3 "$GG" index claude "$TMP/claude" >/dev/null
 ok "a credential never enters the store" '! grep -qaF "$FAKE_KEY" "$GOTGAN_DB" "$GOTGAN_DB-wal" 2>/dev/null && grep -q "열쇠꾸러미 값은 .REDACTED_CREDENTIAL" <<<"$(s 열쇠꾸러미)"'
 ok "a phone number is masked on the way out, other numbers are not" 'out="$(s 꽃집사장님)"; grep -q "REDACTED_PERSONAL_NUMBER" <<<"$out" && ! grep -qF "$FAKE_PHONE" <<<"$out" && grep -q 50941470697 <<<"$out"'
+ok "show masks personal numbers too" 'n="$(python3 "$GG" search 꽃집사장님 -n 1 2>/dev/null | cut -d" " -f1)"; out="$(python3 "$GG" show "$n")"; grep -q REDACTED_PERSONAL_NUMBER <<<"$out" && ! grep -qF "$FAKE_PHONE" <<<"$out"'
 ok "ids, dates and versions are not taken for personal numbers" 'python3 - "$HERE" <<PY
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -291,6 +366,7 @@ PY
 u() { GOTGAN_DB="$TMP/up/nh/gotgan.db" python3 "$GG" "$@"; }
 tables() { python3 -c "import sqlite3,sys; print(' '.join(sorted(r[0] for r in sqlite3.connect(sys.argv[1]).execute(\"SELECT name FROM sqlite_master WHERE name IN ('tok','stok','chunks_tri','chunks_bi')\"))))" "$TMP/up/nh/gotgan.db"; }
 ok "a v1 store is searched as it is, and not changed by a search" 'grep -q "배정 문의" <<<"$(u search 배정)" && [ "$(tables)" = "chunks_bi chunks_tri" ]'
+ok "a v1 store refuses filters instead of ignoring them" '! u search 배정 --role user >/dev/null 2>&1'
 ok "status reads a v1 store" 'u status | qgrep "\"schema\": \"1\""'
 ok "an upgrade cut short leaves the v1 store usable" 'GOTGAN_DB="$TMP/up/nh/gotgan.db" python3 - "$HERE" <<PY && [ "$(tables)" = "chunks_bi chunks_tri" ] && grep -q "배정 문의" <<<"$(u search 배정)"
 import sys
