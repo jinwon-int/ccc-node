@@ -106,7 +106,7 @@ async def test_automatic_interim_delivery(tmp_path, monkeypatch, lane, outcome):
         assert not task.done()
         assert sent == ([] if outcome == "interim_send_failure" else ["Progress report"])
         assert calls[0]["session_id"] == "canonical-session"
-        assert calls[0]["usage_mode"] == "autonomous"
+        assert calls[0]["usage_mode"] == "autonomous_continuation"  # not the cap's (#3319)
         assert calls[0]["notification_bot"] is lifecycle.application.bot
         assert calls[0].get("bot") is None  # Completed messages, no live draft.
         if outcome == "cancel":

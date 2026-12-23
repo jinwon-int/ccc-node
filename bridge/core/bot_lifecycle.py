@@ -83,7 +83,7 @@ from telegram_bot.core.turn_stall import (
     STALL_PROBE_ENV,
     StallProbeMonitor,
 )
-from telegram_bot.core.usage_meter import MODE_AUTONOMOUS
+from telegram_bot.core.usage_meter import MODE_CONTINUATION
 from telegram_bot.memory.distill_types import DistillJob
 from telegram_bot.memory.skill_candidate import SkillCandidateStageResult
 from telegram_bot.utils.heartbeat_store import drain_heartbeats, store_path_for
@@ -1551,7 +1551,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
 
         Notifications go straight to the owning conversation; the optional
         continuation is a bridge-owned turn with an explicit external_event
-        origin (never user-authored), metered as autonomous spend.
+        origin (never user-authored), metered as continuation spend (#3319).
         """
         if not ExternalWaitMonitor.env_flag("CCC_EXTERNAL_WAIT_ENABLED", default=True):
             logger.info("External-wait monitor disabled (CCC_EXTERNAL_WAIT_ENABLED=0)")
@@ -1603,7 +1603,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
                     interim_message_callback=self._make_interim_send_callback(
                         int(record["chat_id"])
                     ),
-                    usage_mode=MODE_AUTONOMOUS,
+                    usage_mode=MODE_CONTINUATION,
                 )
             except asyncio.CancelledError:
                 raise
@@ -1730,8 +1730,8 @@ class BotLifecycleMixin(MemoryDistillMixin):
 
         The agent registers the next work bundle and ends its turn; this loop
         starts it as a fresh bridge-owned turn with an explicit external_event
-        origin (never user-authored), metered as autonomous spend — the
-        marathon continues as a baton pass, and the result is delivered
+        origin (never user-authored), metered as continuation spend (#3319) —
+        the marathon continues as a baton pass, and the result is delivered
         through the shared chunked path.
         """
         if not ExternalWaitMonitor.env_flag("CCC_CONTINUATION_ENABLED", default=True):
@@ -1778,7 +1778,7 @@ class BotLifecycleMixin(MemoryDistillMixin):
                     interim_message_callback=self._make_interim_send_callback(
                         int(record["chat_id"])
                     ),
-                    usage_mode=MODE_AUTONOMOUS,
+                    usage_mode=MODE_CONTINUATION,
                 )
             except asyncio.CancelledError:
                 raise

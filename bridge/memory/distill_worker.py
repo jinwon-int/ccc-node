@@ -370,11 +370,14 @@ class CodexDistillExtractionWorker:
             # attempt cost — flat overhead plus the persisted snapshot's
             # size charge — is reserved in one meter step before the provider
             # can run, and admission requires the whole reservation to fit
-            # under the daily cap. Recorded autonomous spend therefore never
-            # crosses the cap; an attempt whose bounded cost alone exceeds
-            # the cap stays deferred until the operator raises the budget.
-            # A blocked decision leaves the job unclaimed, so no attempt is
-            # burned and it replays once the daily window resets.
+            # under the daily cap. This bounds what is admitted, not what ends
+            # up recorded: a settlement above the estimate and a dead-session
+            # wakeup turn are recorded in full and can still cross the cap.
+            # Continuation turns do not count toward it (#3319). An attempt
+            # whose bounded cost alone exceeds the cap stays deferred until the
+            # operator raises the budget. A blocked decision leaves the job
+            # unclaimed, so no attempt is burned and it replays once the daily
+            # window resets.
             reservation = self._reserve_estimated(estimated_max_tokens)
             if not reservation.allowed:
                 logger.warning(

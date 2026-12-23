@@ -29,7 +29,7 @@ python -m telegram_bot.core.continuation_cli register \
 
 ## 브리지가 하는 일
 
-- 활성 턴 없음 + pending 있음 → `usage_mode=MODE_AUTONOMOUS`의 새 턴으로
+- 활성 턴 없음 + pending 있음 → `usage_mode=MODE_CONTINUATION`의 새 턴으로
   시작한다. 프롬프트는 `[external_event: continuation_queue id=...]`
   origin이다(사용자 발언 아님).
 - 완료된 중간 메시지는 다음 텍스트나 도구 작업이 시작되면 별도 말풍선으로 전달한다.
@@ -53,6 +53,9 @@ python -m telegram_bot.core.continuation_cli register \
 - 모니터는 기본 켜짐이다(2026-09-15 플릿 기본값 전환). 노드별로 끄려면
   브리지 유닛 환경에 `CCC_CONTINUATION_ENABLED=0`을 명시한다(opt-out). 꺼진
   노드에서도 큐 기록은 되지만 자동 시작은 일어나지 않는다.
-- 이어하기 턴은 자율 토큰을 소비한다(usage-meter의 autonomous로 계량).
+- 이어하기 턴의 토큰은 usage-meter에 `autonomous_continuation`으로 따로 기록하고
+  `/usage`에 `continuation`으로 보인다. 하루 자율 한도(`CCC_USAGE_BUDGET_TOKENS_*`)에는
+  넣지 않는다(#3319). 이 한도는 이어하기를 막지 못하므로, 넣으면 메모리 추출만
+  막힌다. 이어하기의 상한은 위의 `CCC_CONTINUATION_DAILY_CAP`이다.
 - 사용자 확인: `/continue`(cap 해제), 조회는 CLI `list`, 취소는 CLI
   `cancel <continuation_id>` 또는 `/stop`.
