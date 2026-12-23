@@ -31,6 +31,9 @@
 #   install-nunchi.sh --apply --verbatim-backend gotgan --gotgan-vector-url http://127.0.0.1:18450
 #                                            # + vector score from an embedding
 #                                            # server on this machine (#3326)
+#   install-nunchi.sh --apply --danso --gotgan-only --danso-state-dir /absolute/state/dir
+#                                            # only the hourly gotgan refresh; nunchi
+#                                            # itself stays off (#3339)
 #   install-nunchi.sh --apply --target-user gongmyoung
 #   install-nunchi.sh --apply --claude --keep-optins
 #                                            # re-apply and carry forward every
@@ -46,7 +49,8 @@
 # rewritten with them. A re-run that omits an opt-in the previous install
 # recorded (--judge, --judge-apply, --wiki-promote, --wiki-promote-apply,
 # --conflict-sweep, --verbatim-backend, --audience-scoped, --gotgan-run-bytes,
-# --gotgan-python, --gotgan-vector-url) would therefore remove it for good, silently. --apply now
+# --gotgan-python, --gotgan-vector-url, --gotgan-only, --danso-state-dir) would
+# therefore remove it for good, silently. --apply now
 # refuses (exit 5, nothing changed) and prints the dropped opt-ins plus the
 # command that keeps them, unless --keep-optins or --allow-drop-optins is
 # given. Without --apply the same warning is printed and status runs as usual.
@@ -142,6 +146,11 @@ GOTGAN_RUN_BYTES_PIN="${GOTGAN_RUN_BYTES:-}"
 GOTGAN_PYTHON_PIN="${CCC_NUNCHI_GOTGAN_PYTHON:-}"
 # #3326 — flag only: the choice must be in the install record to survive.
 GOTGAN_VECTOR_URL_PIN=""
+# #3339 — the gotgan refresh without nunchi (mode stays off, no feed, no hook).
+# Flag only, for the same reason. The danso state dir is recorded because a
+# self-update replay does not have the bridge's environment.
+GOTGAN_ONLY=0
+DANSO_STATE_DIR_PIN="${CCC_DANSO_STATE_DIR:-}"
 # #2759 — opt-in drop guard switches (see the header). Neither is written to
 # the install record: the record holds the RESOLVED opt-ins, so a replay of it
 # drops nothing and needs neither.
@@ -193,8 +202,12 @@ while [ $# -gt 0 ]; do
     --gotgan-vector-url)
       [ $# -ge 2 ] || { echo "--gotgan-vector-url requires http://127.0.0.1:PORT" >&2; exit 2; }
       GOTGAN_VECTOR_URL_PIN="$2"; shift ;;
+    --gotgan-only) GOTGAN_ONLY=1 ;;
+    --danso-state-dir)
+      [ $# -ge 2 ] || { echo "--danso-state-dir requires an absolute path" >&2; exit 2; }
+      DANSO_STATE_DIR_PIN="$2"; shift ;;
     --help|-h)
-      sed -n '2,53p' "$0"; exit 0 ;;
+      sed -n '2,57p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -217,6 +230,10 @@ esac
 case "$GOTGAN_PYTHON_PIN" in
   ''|/*) ;;
   *) echo "invalid gotgan python: $GOTGAN_PYTHON_PIN (absolute path)" >&2; exit 2 ;;
+esac
+case "$DANSO_STATE_DIR_PIN" in
+  ''|/*) ;;
+  *) echo "invalid danso state dir: $DANSO_STATE_DIR_PIN (absolute path)" >&2; exit 2 ;;
 esac
 if [ -n "$GOTGAN_VECTOR_URL_PIN" ]; then
   # Transcripts are private: only a server on this machine (gotgan_vectors.py checks again).
@@ -536,7 +553,7 @@ status() {
   echo "mempalace: binary=${mp_path:-missing} version=$mp_ver"
   echo "collection: $collection_line"
   # Managed lines only: a leftover hand-installed shadow line must not read as wired.
-  echo "verbatim_backend: $(cat "$BACKEND_FILE" 2>/dev/null || echo mempalace) gotgan_cron=$(grep -F "$MARK" <<<"$cron" | grep -c 'gotgan-refresh.sh' || true) gotgan_db=$(ls -la "$GOTGAN_DB_PATH" 2>/dev/null | awk '{print $5" bytes"}' || echo none) gotgan_vectors=$(cat "$NUNCHI_DIR/gotgan-vector-url" 2>/dev/null || echo off)"
+  echo "verbatim_backend: $(cat "$BACKEND_FILE" 2>/dev/null || echo mempalace) gotgan_cron=$(grep -F "$MARK" <<<"$cron" | grep -c 'gotgan-refresh.sh' || true) gotgan_db=$(ls -la "$GOTGAN_DB_PATH" 2>/dev/null | awk '{print $5" bytes"}' || echo none) gotgan_vectors=$(cat "$NUNCHI_DIR/gotgan-vector-url" 2>/dev/null || echo off)$(grep -F "$MARK" <<<"$cron" | grep -q 'CCC_NUNCHI_GOTGAN_ONLY=1' && echo ' gotgan_only=1' || true)"
   echo "conflict_sweep_cron: $(grep -F "$MARK" <<<"$cron" | grep -c 'nunchi.py.* conflict-sweep ' || true) line(s)"
   echo "audience_scoped: $audience_line"
   echo "mode: $(cat "$MODE_FILE" 2>/dev/null || echo off)"
@@ -588,6 +605,61 @@ strip_gotgan_shadow() {  # retire the hand-installed shadow lane the managed lin
   "$CRONTAB" "$tmp"
   rm -f "$tmp"
   echo "hand-installed gotgan-shadow cron line(s) replaced by the managed lane ($n removed)"
+}
+
+gotgan_preflight() {  # <transcript-dir> — exits before anything is changed; sets timeout_bin, flock_bin
+  if [ ! -f "$HOOKS/gotgan.py" ] || [ ! -x "$HOOKS/gotgan-refresh.sh" ] || [ ! -d "$1" ]; then
+    echo "gotgan hooks or transcript dir missing — verbatim backend '$VERBATIM_BACKEND' cannot be wired (need $HOOKS/gotgan.py, $HOOKS/gotgan-refresh.sh, ${1:-a transcript dir})" >&2
+    exit 2
+  fi
+  timeout_bin="${timeout_bin:-${CCC_NUNCHI_TIMEOUT_CLI:-$(command -v timeout || true)}}"
+  flock_bin="${flock_bin:-${CCC_NUNCHI_FLOCK_CLI:-$(command -v flock || true)}}"
+  [ -n "$timeout_bin" ] && [ -f "$timeout_bin" ] && [ -x "$timeout_bin" ] \
+    || { echo "timeout command missing or unsafe — nunchi not enabled" >&2; exit 2; }
+  [ -n "$flock_bin" ] && [ -f "$flock_bin" ] && [ -x "$flock_bin" ] \
+    || { echo "flock command missing or unsafe — nunchi not enabled" >&2; exit 2; }
+}
+
+append_gotgan_line() {  # <provider> <transcript-dir> <extra env, "" or "K=V ">
+  local pins=""
+  strip_gotgan_shadow
+  # GOTGAN_RUN_BYTES is passed through only when the operator set it (Termux
+  # nodes pin a smaller budget).
+  if [ -n "$GOTGAN_RUN_BYTES_PIN" ]; then pins="GOTGAN_RUN_BYTES=$(cron_quote "$GOTGAN_RUN_BYTES_PIN") "; fi
+  if [ -n "$GOTGAN_PYTHON_PIN" ]; then pins+="CCC_NUNCHI_GOTGAN_PYTHON=$(cron_quote "$GOTGAN_PYTHON_PIN") "; fi
+  append_cron_line "$GOTGAN_REFRESH_SCHEDULE CCC_STATE_DIR=$(cron_quote "$STATE") ${3}${pins}NUNCHI_HOME=$(cron_quote "$NUNCHI_DIR") GOTGAN_DB=$(cron_quote "$GOTGAN_DB_PATH") CCC_NUNCHI_GOTGAN_STATUS=$(cron_quote "$GOTGAN_STATUS") CCC_NUNCHI_GOTGAN_REFRESH_TIMEOUT_SEC=$(cron_quote "$GOTGAN_TIMEOUT") CCC_NUNCHI_TIMEOUT_CLI=$(cron_quote "$timeout_bin") CCC_NUNCHI_FLOCK_CLI=$(cron_quote "$flock_bin") $(cron_quote "$(command -v bash)") $(cron_quote "$HOOKS/gotgan-refresh.sh") $1 $(cron_quote "$2") >> $(cron_quote "$NUNCHI_DIR/gotgan-refresh.cron.log") 2>&1 $MARK gen=$GEN"
+  echo "gotgan hourly refresh cron added ($GOTGAN_REFRESH_SCHEDULE, $1: $2, backend=$VERBATIM_BACKEND)"
+}
+
+gotgan_record_args() {  # append this install's gotgan choices to record_argv
+  if [ -n "$GOTGAN_RUN_BYTES_PIN" ]; then record_argv+=(--gotgan-run-bytes "$GOTGAN_RUN_BYTES_PIN"); fi
+  if [ -n "$GOTGAN_PYTHON_PIN" ]; then record_argv+=(--gotgan-python "$GOTGAN_PYTHON_PIN"); fi
+  if [ -n "$GOTGAN_VECTOR_URL_PIN" ]; then record_argv+=(--gotgan-vector-url "$GOTGAN_VECTOR_URL_PIN"); fi
+  if [ "$1" = danso ] && [ "$VERBATIM_BACKEND" != mempalace ] && [ -n "$DANSO_STATE_DIR_PIN" ]; then
+    record_argv+=(--danso-state-dir "$DANSO_STATE_DIR_PIN")
+  fi
+}
+
+# #3339 — the conversation store without the fact lanes. A node whose bridge
+# runs danso keeps nunchi off (#3251: its Claude sessions are A2A work without a
+# room), yet its own conversations belong in gotgan. One managed cron line.
+apply_gotgan_only() {  # <provider> <transcript-dir>
+  gotgan_preflight "$2"
+  retire_legacy
+  warn_ghost_markers apply
+  strip_cron
+  write_mode off
+  append_gotgan_line "$1" "$2" "CCC_NUNCHI_GOTGAN_ONLY=1 "
+  write_backend_file "$VERBATIM_BACKEND"
+  write_vector_url_file "$GOTGAN_VECTOR_URL_PIN"
+  set_sessionstart_hook remove
+  record_argv=(--apply "--$1" --verbatim-backend gotgan --gotgan-only)
+  gotgan_record_args "$1"
+  ccc_installer_record_write "$STATE" "$NUNCHI_SELF_DIR/install-nunchi.sh" "$MARK" "$GEN" -- \
+    "${record_argv[@]}" \
+    || echo "WARNING: install record write failed — self-update re-apply will not track these entries" >&2
+  echo "gotgan enabled on its own (nunchi mode=off, provider=$1)"
+  status
 }
 
 strip_cron() {  # remove managed and legacy hand-deploy nunchi lines
@@ -815,11 +887,13 @@ optin_drops() {  # -> one dropped opt-in per line, its tokens TAB-separated
   if [ "$JUDGE_APPLY" = 1 ]; then cur_judge=2; elif [ "$JUDGE" = 1 ]; then cur_judge=1; fi
   if [ "$WIKI_PROMOTE_APPLY" = 1 ]; then cur_wp=2; elif [ "$WIKI_PROMOTE" = 1 ]; then cur_wp=1; fi
   python3 - "$record" "$cur_judge" "$cur_wp" "$CONFLICT_SWEEP" "$VERBATIM_BACKEND" \
-    "$AUDIENCE_SCOPED" "$GOTGAN_RUN_BYTES_PIN" "$GOTGAN_PYTHON_PIN" "$GOTGAN_VECTOR_URL_PIN" <<'PY' 2>/dev/null || true
+    "$AUDIENCE_SCOPED" "$GOTGAN_RUN_BYTES_PIN" "$GOTGAN_PYTHON_PIN" "$GOTGAN_VECTOR_URL_PIN" \
+    "$GOTGAN_ONLY" "$DANSO_STATE_DIR_PIN" <<'PY' 2>/dev/null || true
 import json
 import sys
 
-path, judge, wiki, sweep, backend, scoped, run_bytes, gotgan_python, vector_url = sys.argv[1:10]
+(path, judge, wiki, sweep, backend, scoped, run_bytes, gotgan_python, vector_url,
+ gotgan_only, danso_state) = sys.argv[1:12]
 # Any defect in the record (unreadable, not JSON, wrong shape, a valued flag
 # with no value) means "no usable previous install": print nothing, block
 # nothing. A first install and a damaged record behave the same.
@@ -832,7 +906,8 @@ try:
     if not all(isinstance(arg, str) and "\t" not in arg and "\n" not in arg for arg in argv):
         raise ValueError("argv")
     valued = ("--audience-scoped", "--target-user", "--verbatim-backend",
-              "--gotgan-run-bytes", "--gotgan-python", "--gotgan-vector-url")
+              "--gotgan-run-bytes", "--gotgan-python", "--gotgan-vector-url",
+              "--danso-state-dir")
     flags, values, index = set(), {}, 0
     while index < len(argv):
         arg = argv[index]
@@ -863,6 +938,10 @@ if values.get("--gotgan-python") and not gotgan_python:
     drops.append(["--gotgan-python", values["--gotgan-python"]])
 if values.get("--gotgan-vector-url") and not vector_url:
     drops.append(["--gotgan-vector-url", values["--gotgan-vector-url"]])
+if "--gotgan-only" in flags and gotgan_only != "1":
+    drops.append(["--gotgan-only"])
+if values.get("--danso-state-dir") and not danso_state:
+    drops.append(["--danso-state-dir", values["--danso-state-dir"]])
 for tokens in drops:
     print("\t".join(tokens))
 PY
@@ -921,7 +1000,13 @@ guard_optin_drops() {  # <apply|preview> — returns only when it is safe to con
 case "$ACTION" in
   apply)
     [ -f "$HOOKS/nunchi.py" ] || { echo "hooks missing at $HOOKS — run setup.sh first" >&2; exit 2; }
+    [ "$GOTGAN_ONLY" != 1 ] || [ "$VERBATIM_BACKEND" != mempalace ] || VERBATIM_BACKEND=gotgan
     guard_optin_drops apply  # #2759 — before the first write of any kind
+    if [ "$GOTGAN_ONLY" = 1 ] && { [ "$VERBATIM_BACKEND" != gotgan ] || [ "$AUDIENCE_SCOPED" = 1 ] \
+        || [ "$JUDGE" = 1 ] || [ "$WIKI_PROMOTE" = 1 ] || [ "$CONFLICT_SWEEP" = 1 ]; }; then
+      echo "--gotgan-only installs the gotgan refresh and nothing else — drop --audience-scoped, --judge*, --wiki-promote*, --conflict-sweep and --verbatim-backend both (danso rooms are kept apart without --audience-scoped)" >&2
+      exit 2
+    fi
     # After the guard: --keep-optins may have brought the backend back.
     [ -z "$GOTGAN_VECTOR_URL_PIN" ] || [ "$VERBATIM_BACKEND" != mempalace ] \
       || { echo "--gotgan-vector-url needs --verbatim-backend gotgan|both" >&2; exit 2; }
@@ -1001,10 +1086,14 @@ case "$ACTION" in
     # conventional default (bridge/utils/config.py has none either). Unset means
     # the sweep dir stays absent, refresh_ready stays 0, and the hourly cron is
     # skipped with the existing message instead of being wired to a wrong tree.
-    [ "$resolved_provider" = "danso" ] && default_sweep="${CCC_DANSO_STATE_DIR:-}"
+    [ "$resolved_provider" = "danso" ] && default_sweep="$DANSO_STATE_DIR_PIN"
     [ "$resolved_provider" = "piri" ] && [ "$AUDIENCE_SCOPED" = 1 ] \
       && default_sweep="$AUDIENCE_ROOT"
     sweep_dir="${NUNCHI_SWEEP_DIR:-$default_sweep}"
+    if [ "$GOTGAN_ONLY" = 1 ]; then
+      apply_gotgan_only "$resolved_provider" "$sweep_dir"
+      exit 0
+    fi
     refresh="$HOOKS/mempalace-refresh.sh"
     refresh_ready=0
     # The verbatim MemPalace sweep reads ~/.claude/projects wholesale and has
@@ -1025,28 +1114,15 @@ case "$ACTION" in
         || { echo "flock command missing or unsafe — nunchi not enabled" >&2; exit 2; }
       refresh_ready=1
     fi
-    # gotgan lane (#2331 P3-2): same inputs as the MemPalace sweep (whole
-    # transcript tree, no per-session router), so the audience-scoped
-    # fail-closed rule above applies to it unchanged. No external CLI: the
-    # store is gotgan.py beside the hooks, so readiness is hooks + tree only.
-    gotgan_refresh="$HOOKS/gotgan-refresh.sh"
+    # gotgan lane (#2331 P3-2): same inputs as the MemPalace sweep, so the rule
+    # above holds for Claude. Danso keeps one journal folder per room and gotgan
+    # stores the room with each message (#3339), so that lane is wired. No
+    # external CLI: the store is gotgan.py beside the hooks.
     gotgan_ready=0
-    if [ "$VERBATIM_BACKEND" != mempalace ] && [ "$claude_scoped" != 1 ]; then
-      if [ "$resolved_provider" = danso ]; then
-        echo "gotgan has no danso transcript parser — verbatim backend '$VERBATIM_BACKEND' needs claude|codex|piri" >&2; exit 2
-      fi
-      if [ -f "$HOOKS/gotgan.py" ] && [ -x "$gotgan_refresh" ] && [ -d "$sweep_dir" ]; then
-        timeout_bin="${timeout_bin:-${CCC_NUNCHI_TIMEOUT_CLI:-$(command -v timeout || true)}}"
-        flock_bin="${flock_bin:-${CCC_NUNCHI_FLOCK_CLI:-$(command -v flock || true)}}"
-        [ -n "$timeout_bin" ] && [ -f "$timeout_bin" ] && [ -x "$timeout_bin" ] \
-          || { echo "timeout command missing or unsafe — nunchi not enabled" >&2; exit 2; }
-        [ -n "$flock_bin" ] && [ -f "$flock_bin" ] && [ -x "$flock_bin" ] \
-          || { echo "flock command missing or unsafe — nunchi not enabled" >&2; exit 2; }
-        gotgan_ready=1
-      else
-        echo "gotgan hooks or transcript dir missing — verbatim backend '$VERBATIM_BACKEND' cannot be wired (need $HOOKS/gotgan.py, $gotgan_refresh, $sweep_dir)" >&2
-        exit 2
-      fi
+    if [ "$VERBATIM_BACKEND" != mempalace ] \
+        && { [ "$claude_scoped" != 1 ] || [ "$resolved_provider" = danso ]; }; then
+      gotgan_preflight "$sweep_dir"
+      gotgan_ready=1
     fi
     # #2479 readiness, checked BEFORE strip_cron like the gotgan lane: failing
     # after it would leave the node with its managed lines half re-rendered.
@@ -1075,18 +1151,9 @@ case "$ACTION" in
     else
       echo "mempalace CLI, refresh hook or transcript dir missing — verbatim refresh cron skipped"
     fi
-    # On a `both` node the 02:27 run may meet the MemPalace sweep (02:17); they
-    # only read the same transcripts and share no lock. GOTGAN_RUN_BYTES is passed through
-    # only when the operator set it (Termux nodes pin a smaller budget).
-    if [ "$gotgan_ready" = 1 ]; then
-      strip_gotgan_shadow
-      gotgan_budget_env=""
-      if [ -n "$GOTGAN_RUN_BYTES_PIN" ]; then gotgan_budget_env="GOTGAN_RUN_BYTES=$(cron_quote "$GOTGAN_RUN_BYTES_PIN") "; fi
-      gotgan_py_env=""
-      if [ -n "$GOTGAN_PYTHON_PIN" ]; then gotgan_py_env="CCC_NUNCHI_GOTGAN_PYTHON=$(cron_quote "$GOTGAN_PYTHON_PIN") "; fi
-      append_cron_line "$GOTGAN_REFRESH_SCHEDULE CCC_STATE_DIR=$(cron_quote "$STATE") ${scoped_env}${gotgan_budget_env}${gotgan_py_env}NUNCHI_HOME=$(cron_quote "$NUNCHI_DIR") GOTGAN_DB=$(cron_quote "$GOTGAN_DB_PATH") CCC_NUNCHI_GOTGAN_STATUS=$(cron_quote "$GOTGAN_STATUS") CCC_NUNCHI_GOTGAN_REFRESH_TIMEOUT_SEC=$(cron_quote "$GOTGAN_TIMEOUT") CCC_NUNCHI_TIMEOUT_CLI=$(cron_quote "$timeout_bin") CCC_NUNCHI_FLOCK_CLI=$(cron_quote "$flock_bin") $(cron_quote "$bash_bin") $(cron_quote "$gotgan_refresh") $resolved_provider $(cron_quote "$sweep_dir") >> $(cron_quote "$NUNCHI_DIR/gotgan-refresh.cron.log") 2>&1 $MARK gen=$GEN"
-      echo "gotgan hourly refresh cron added ($GOTGAN_REFRESH_SCHEDULE, $resolved_provider: $sweep_dir, backend=$VERBATIM_BACKEND)"
-    fi
+    # On a `both` node this run and the MemPalace sweep only read the same
+    # transcripts and share no lock.
+    if [ "$gotgan_ready" = 1 ]; then append_gotgan_line "$resolved_provider" "$sweep_dir" "$scoped_env"; fi
     write_backend_file "$VERBATIM_BACKEND"
     write_vector_url_file "$GOTGAN_VECTOR_URL_PIN"
     # Bench must score the backend the node actually reads at SessionStart;
@@ -1215,9 +1282,7 @@ case "$ACTION" in
     # self-update replay (which runs the recorded argv, not the operator's
     # env) silently dropped them from the :27 line — a Termux node pinned to
     # 32 MiB went back to the 64 MiB default. Materialize whatever was set.
-    if [ -n "$GOTGAN_RUN_BYTES_PIN" ]; then record_argv+=(--gotgan-run-bytes "$GOTGAN_RUN_BYTES_PIN"); fi
-    if [ -n "$GOTGAN_PYTHON_PIN" ]; then record_argv+=(--gotgan-python "$GOTGAN_PYTHON_PIN"); fi
-    if [ -n "$GOTGAN_VECTOR_URL_PIN" ]; then record_argv+=(--gotgan-vector-url "$GOTGAN_VECTOR_URL_PIN"); fi
+    gotgan_record_args "$resolved_provider"
     ccc_installer_record_write "$STATE" "$NUNCHI_SELF_DIR/install-nunchi.sh" "$MARK" "$GEN" -- \
       "${record_argv[@]}" \
       || echo "WARNING: install record write failed — self-update re-apply will not track these entries" >&2

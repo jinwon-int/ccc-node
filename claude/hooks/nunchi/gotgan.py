@@ -25,11 +25,14 @@ Near-copies are folded and
 one conversation holds at most ``PER_SESSION`` places. Output lines mirror the
 excerpt lines nunchi.py already feeds to dialectic, so the caller is
 backend-agnostic. The part of the caller's own conversation that is still in
-its context is left out (``--own`` brings it back). How these were chosen, and
+its context is left out (``--own`` brings it back). A danso bridge that keeps
+a journal folder per room gets the same split here: a search from one room does
+not show another room's text (#3339). How these were chosen, and
 what was tried and dropped: ``docs/gotgan-search.md``.
 
 Usage:
   gotgan.py index <claude|codex|piri> <transcript-dir> [--scope S]
+  gotgan.py index danso <danso-state-dir>          # its journal folders only
   gotgan.py search <query> [-n N] [--since T] [--until T] [--role user|agent]
                    [--width N] [--scope S] [--own] [--json]
   gotgan.py show <number> [-B N] [-A N] [--json]   # the messages around a hit
@@ -84,13 +87,20 @@ NEAR = 120               # characters within which question words count as said 
 NEAR_SHARE = 1.0         # weight of the share of question words said together
 PER_SESSION = 2          # places one conversation may hold in the result
 RECENCY_SHARE = 0.02     # the same tie-breaker on the schema 2 scale (0..4)
-PROVIDERS = ("claude", "codex", "piri")
+PROVIDERS = ("claude", "codex", "piri", "danso")
+# Danso keeps one journal folder per login kind (``glm-journals`` ...), and with
+# audience-scoped memory ``<that>-audience/<scope>/``. Its state folder holds
+# other JSONL files too (tool caches), so nothing else in there is read.
+_DANSO_JOURNALS = re.compile(r"([a-z0-9]+-)?journals(-audience)?")
+_AUDIENCE = "-audience"
+_AUDIENCE_SCOPE = re.compile(r"shared|private-[0-9a-f]{32}")
 # The caller's own conversation: the id its shell carries, and the transcript
 # record that says "everything before this left the context" (#3327). Inside a
 # JSON string the quotes are escaped, so quoted text never looks like one.
 _OWN_ENV = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
 _OWN_ID = re.compile(r"[0-9A-Za-z-]{8,64}")
-_COMPACTED = (b'"subtype":"compact_boundary"', b'"type":"compacted"')
+_COMPACTED = (b'"subtype":"compact_boundary"', b'"type":"compacted"',
+              b'"customType":"danso.compaction.v1"')
 
 _HANGUL_RUN = re.compile(r"[가-힣]+")
 _TOKEN = re.compile(r"[A-Za-z0-9_.\-/#]+|[가-힣]+")
@@ -98,7 +108,9 @@ _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 _CMD_NOISE = re.compile(r"^\s*<(command-|local-command-|bash-|task-notification)", re.S)
 _ADVICE = re.compile(r"<ccc_skill_advice>.*?</ccc_skill_advice>", re.S)
 # Bridge/harness events and interrupts are not conversation.
-_NOISE_PREFIX = ("[external_event:", "[Request interrupted", "[SYSTEM NOTIFICATION")
+_NOISE_PREFIX = ("[external_event:", "[Request interrupted", "[SYSTEM NOTIFICATION",
+                 # bridge/core/danso_recovery.py, sent when a paused task is continued
+                 "The user selected Continue for an interrupted task.")
 # nunchi's own synthesis prompts (dialectic / synthesize-stdin). A session that
 # opens with one is a synthesis call, not a conversation: indexing it makes
 # every later query retrieve its own echoed prompt (#2331 shadow: 16% of the
@@ -383,7 +395,7 @@ def parse_line(provider, d):
         return role, text, d.get("timestamp"), d.get("sessionId")
     if provider == "codex":
         return _parse_codex(d)
-    if provider == "piri":
+    if provider in ("piri", "danso"):    # the same record shape; danso's state is type=custom
         if d.get("type") != "message":
             return None
         item = d.get("message") or {}
@@ -539,6 +551,23 @@ def index_file(c, provider, path, root, scope, max_bytes=None, run_bytes=None):
     return (0 if skip else added), used, pending
 
 
+def _transcripts(provider, root, scope=""):
+    """``[(path, scope)]`` of the transcripts below ``root``, in a fixed order."""
+    root = Path(root)
+    if provider != "danso":
+        return [(p, scope) for p in sorted(root.rglob("*.jsonl"))]
+    out = []
+    for folder in sorted(root.glob("*journals*")):
+        if not _DANSO_JOURNALS.fullmatch(folder.name):
+            continue
+        if folder.name.endswith(_AUDIENCE):
+            out += [(p, p.parent.name) for p in sorted(folder.glob("*/*.jsonl"))
+                    if _AUDIENCE_SCOPE.fullmatch(p.parent.name)]
+        else:
+            out += [(p, scope) for p in sorted(folder.glob("*.jsonl"))]
+    return out
+
+
 def index_dir(provider, root, scope="", run_bytes=None):
     if provider not in PROVIDERS:
         raise SystemExit(f"provider must be one of {PROVIDERS}")
@@ -548,17 +577,17 @@ def index_dir(provider, root, scope="", run_bytes=None):
     budget = run_bytes_budget() if run_bytes is None else max(int(run_bytes), RUN_BYTES_FLOOR)
     remaining = budget
     total = files = bytes_read = pending_files = 0
-    paths = sorted(Path(root).rglob("*.jsonl"))
+    paths = _transcripts(provider, root, scope)
     _rebuild_conversations(c)            # left over when an earlier run was cut short
     c.commit()
-    for i, p in enumerate(paths):
+    for i, (p, room) in enumerate(paths):
         if remaining <= 0:
             # Budget spent: everything not yet visited waits for the next run.
             # Count only files that actually have unread bytes so a drained
             # tree reports 0 pending even when the loop stopped early.
-            pending_files += sum(1 for q in paths[i:] if _has_unread(c, q, root))
+            pending_files += sum(1 for q, _room in paths[i:] if _has_unread(c, q, root))
             break
-        n, used, pending = index_file(c, provider, p, root, scope, remaining, budget)
+        n, used, pending = index_file(c, provider, p, root, room, remaining, budget)
         c.commit()
         total += n
         files += 1 if n else 0
@@ -703,14 +732,51 @@ def _last_compaction(path):
         return ""
 
 
-def _own_talk(c):
+def _danso_journal(pid=None):
+    """The journal of the danso session this process runs under, or None.
+
+    Danso starts its tools with PATH and HOME only, so the environment does not
+    say who asks. Its own command line does: ``danso ... --session <journal>``.
+    """
+    pid = pid or os.getppid()
+    for _step in range(32):
+        try:
+            argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace").split("\0")
+            stat_line = Path(f"/proc/{pid}/stat").read_text(errors="replace")
+            parent = int(stat_line.rpartition(")")[2].split()[1])
+        except (OSError, ValueError, IndexError):
+            return None
+        if os.path.basename(argv[0]) == "danso" and "--session" in argv[1:-1]:
+            return Path(argv[argv.index("--session", 1) + 1])
+        if parent <= 1:
+            return None
+        pid = parent
+    return None
+
+
+def _rooms(journal):
+    """The scopes a danso session may see, or None for all of them.
+
+    A private room also sees what was stored without a scope, a shared one does
+    not (the rule of the bridge's own memory). This keeps rooms apart in the
+    answers; it is no access control: a tool that runs on the host can open the
+    store and the journals themselves.
+    """
+    if journal is None or not journal.parent.parent.name.endswith(_AUDIENCE):
+        return None
+    scope = journal.parent.name
+    return ("", scope) if scope.startswith("private-") else (scope,)
+
+
+def _own_talk(c, journal=None):
     """``(session, since)`` of the caller's own conversation, or None.
 
     What was said after ``since`` is still in the caller's context, so finding
     it again only takes places away from older conversations (#3327). What a
     compaction took out of the context stays searchable.
     """
-    own = next((os.environ[k] for k in _OWN_ENV if os.environ.get(k)), "")
+    own = next((os.environ[k] for k in _OWN_ENV if os.environ.get(k)),
+               journal.stem if journal else "")
     if not _OWN_ID.fullmatch(own):
         return None
     # a Codex conversation is stored under its file name, which ends in the id
@@ -747,11 +813,15 @@ def when(text, end=False):
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def _limits(scope="", own=None, since=None, until=None, role=None):
+def _limits(scope="", own=None, since=None, until=None, role=None, rooms=None):
     """SQL that keeps a message out of the ranking, and its parameters."""
     asked = [(col, val) for col, val in (("scope=?", scope), ("ts>=?", since), ("ts<?", until),
                                          ("role=?", (role or "").upper())) if val]
-    sql, args = "", [val for _col, val in asked]
+    args = [val for _col, val in asked]
+    if rooms is not None:
+        asked.append((f"COALESCE(scope, '') IN ({','.join('?' * len(rooms))})", None))
+        args += rooms
+    sql = ""
     if asked:
         sql = f" AND rowid IN (SELECT id FROM chunks WHERE {' AND '.join(col for col, _v in asked)})"
     if own:
@@ -791,8 +861,9 @@ def _search(c, query, n, scope, width, own=False, **asked):
         elif _HEX.fullmatch(tok):               # may still start a longer commit id
             seen[tok] = 1
     picked = _picked(seen)
-    mine = None if own else _own_talk(c)
-    limits = _limits(scope, mine, **asked)
+    journal = _danso_journal()
+    mine = None if own else _own_talk(c, journal)
+    limits = _limits(scope, mine, rooms=_rooms(journal), **asked)
     scores = _message_scores(c, picked, limits)
     alike = gotgan_vectors.nearest(c, query, limits, CANDIDATES)
     for rid, value in alike.items():
@@ -973,9 +1044,11 @@ def show(rid, before=2, after=4, path=None):
         return []
     c = connect_ro(path)
     try:
-        at = c.execute("SELECT path, seq FROM chunks WHERE id=?", (rid,)).fetchone()
-        if at is None:
+        at = c.execute("SELECT path, seq, COALESCE(scope, '') FROM chunks WHERE id=?", (rid,)).fetchone()
+        rooms = _rooms(_danso_journal())
+        if at is None or (rooms is not None and at[2] not in rooms):
             return []
+        at = at[:2]
         cols = "SELECT id, provider, session, ts, role, body FROM chunks WHERE path=?"
         rows = c.execute(f"{cols} AND seq<? ORDER BY seq DESC LIMIT ?", (*at, max(before, 0))).fetchall()[::-1]
         rows += c.execute(f"{cols} AND seq>=? ORDER BY seq LIMIT ?", (*at, max(after, 0) + 1)).fetchall()

@@ -19,8 +19,8 @@ umask 077
 provider="${1:-}"
 target="${2:-}"
 case "$provider" in
-  claude|codex|piri) ;;
-  *) echo "usage: gotgan-refresh.sh <claude|codex|piri> <transcript-dir>" >&2; exit 2 ;;
+  claude|codex|piri|danso) ;;
+  *) echo "usage: gotgan-refresh.sh <claude|codex|piri|danso> <transcript-dir>" >&2; exit 2 ;;
 esac
 
 state_dir="${CCC_STATE_DIR:-$HOME/.claude/state}"
@@ -48,7 +48,8 @@ fi
 export NUNCHI_HOME="$nunchi_home"
 export GOTGAN_DB="${GOTGAN_DB:-$nunchi_home/gotgan.db}"
 
-[ "$(cat "$mode_file" 2>/dev/null || true)" = on ] || exit 0
+# install-nunchi.sh --gotgan-only (#3339) runs this lane while nunchi itself is off.
+[ "${CCC_NUNCHI_GOTGAN_ONLY:-0}" = 1 ] || [ "$(cat "$mode_file" 2>/dev/null || true)" = on ] || exit 0
 
 write_status() {  # <state> <exit_code> <started> [index-json]
   local tmp

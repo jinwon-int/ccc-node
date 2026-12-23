@@ -439,6 +439,62 @@ rm "$TMP/again/tr/c.jsonl"                                                # expi
 out="$(GOTGAN_RUN_BYTES=1048576 g index claude "$TMP/again/tr")"
 ok "the next run reads it, and one that expired meanwhile keeps its rows" '[ "$(rows)" = "a700 b700 c700 d1500 waiting c" ] && grep -q "\"files_pending\": 0" <<<"$out"'
 
+# ---- 6g'. danso journals, kept apart per room (#3339) ---------------------------
+D="$TMP/danso-state"; DDB="$TMP/danso-home/gotgan.db"
+RA="private-$(printf 'a%.0s' {1..32})"; RB="private-$(printf 'b%.0s' {1..32})"
+python3 - "$D" "$RA" "$RB" <<'PY'
+import json, os, sys
+root, ra, rb = sys.argv[1:4]
+def w(path, rows):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:      # danso writes compact JSON
+        f.write("".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in rows))
+def say(role, content, minute, **more):
+    return {"id": f"e{minute}", "message": {"content": content, "role": role, "timestamp": 1, **more},
+            "parentId": None, "timestamp": f"2026-12-20T01:{minute:02d}:00.000Z", "type": "message"}
+def custom(kind, minute, data):
+    return {"customType": kind, "data": data, "id": f"c{minute}", "parentId": None,
+            "timestamp": f"2026-12-20T01:{minute:02d}:00.000Z", "type": "custom"}
+w(f"{root}/glm-journals/old-session-0001.jsonl", [
+    {"cwd": "/w", "id": "x", "timestamp": "2026-12-20T00:00:00.000Z", "type": "session", "version": 3},
+    say("user", "물레방아 방 나누기 전 이야기", 1)])
+w(f"{root}/glm-journals-audience/{ra}/room-a-session-1.jsonl", [
+    say("user", "물레방아 압축 전 질문", 1),
+    custom("danso.compaction.v1", 5, {"summary": {"changes": ["물레방아 SUMMARY-LEAK"]}}),
+    say("user", "물레방아 압축 뒤 질문", 6),
+    say("user", "The user selected Continue for an interrupted task. RECOVERY-LEAK", 6),
+    say("assistant", [{"type": "text", "text": "물레방아 답변 본문"},
+                      {"type": "toolCall", "name": "bash", "arguments": {"command": "TOOLCALL-LEAK"}}], 7,
+        dansoGlmReasoning="REASONING-LEAK"),
+    say("toolResult", [{"type": "text", "text": "물레방아 RESULT-LEAK"}], 8),
+    custom("danso.long_task.v1", 9, {"task": "물레방아 TASK-LEAK"})])
+w(f"{root}/glm-journals-audience/{ra}/room-a-session-2.jsonl", [say("user", "물레방아 가방 다른 대화", 2)])
+w(f"{root}/chatgpt-journals-audience/{rb}/room-b-session-1.jsonl", [say("user", "물레방아 나방 비밀 이야기", 3)])
+w(f"{root}/journals-audience/shared/shared-session-1.jsonl", [say("user", "물레방아 공용방 이야기", 4)])
+w(f"{root}/journals-audience/not-a-scope/odd.jsonl", [say("user", "물레방아 ODD-LEAK", 4)])
+w(f"{root}/home/.cache/journals/tool.jsonl", [say("user", "물레방아 CACHE-LEAK", 4)])
+PY
+dg() { GOTGAN_DB="$DDB" python3 "$GG" "$@"; }
+# A process that looks like the danso session of <journal> and runs "$@" below it.
+as_danso() { local journal="$1"; shift
+  JOURNAL="$journal" GOTGAN_DB="$DDB" bash -c 'exec -a /opt/danso/danso bash -c '\''"$@"; exit $?'\'' danso-tool "$@" --session "$JOURNAL"' _ "$@"; }
+out="$(dg index danso "$D")"
+ok "danso index reads the journal folders only" 'grep -q "\"chunks_added\": 7" <<<"$out" && grep -q "\"files_pending\": 0" <<<"$out"'
+ok "danso tool output, reasoning, task state and summaries never enter the store" '! grep -aq "LEAK" "$DDB" "$DDB-wal" 2>/dev/null'
+ok "danso re-index is a no-op" 'grep -q "\"chunks_added\": 0" <<<"$(dg index danso "$D")"'
+# 7 messages, of which one conversation shows at most two
+ok "outside danso every room is found" 'out="$(dg search 물레방아 -n 20)"; [ "$(grep -c "\[danso 2026-12-20\]" <<<"$out")" = 6 ] && grep -q "나방" <<<"$out" && grep -q "공용방" <<<"$out"'
+# `exec -a` puts --session after the tool command; the search must not take it as its own.
+dsearch() { as_danso "$1" python3 -c 'import subprocess,sys; sys.exit(subprocess.run([sys.executable, *sys.argv[1:sys.argv.index("--session")]]).returncode)' "$GG" "${@:2}"; }
+JA="$D/glm-journals-audience/$RA/room-a-session-1.jsonl"
+ok "a private danso room sees its own and the older unscoped talk, not other rooms" 'out="$(dsearch "$JA" search 물레방아 -n 20)"; grep -q "가방 다른" <<<"$out" && grep -q "나누기 전" <<<"$out" && ! grep -qE "나방|공용방" <<<"$out"'
+ok "the danso session leaves out what it still has in context" 'out="$(dsearch "$JA" search 물레방아 -n 20)"; grep -q "압축 전" <<<"$out" && ! grep -qE "압축 뒤|답변 본문" <<<"$out"'
+ok "--own brings it back, --scope opens no other room" 'grep -q "압축 뒤" <<<"$(dsearch "$JA" search 물레방아 -n 20 --own)" && [ -z "$(dsearch "$JA" search 물레방아 -n 20 --scope "$RB")" ]'
+ok "a shared danso room sees shared talk only" 'out="$(dsearch "$D/journals-audience/shared/new.jsonl" search 물레방아 -n 20)"; [ "$(wc -l <<<"$out")" = 1 ] && grep -q "공용방" <<<"$out"'
+other="$(dg search "나방 비밀" -n 1 | sed -E "s/^#([0-9]+) .*/\1/")"
+ok "show opens no message of another room" 'grep -q "나방" <<<"$(dg show "$other")" && out="$(dsearch "$JA" show "$other")"; [ $? = 1 ] && [ -z "$out" ]'
+ok "a danso session without rooms is not limited" '[ "$(dsearch "$D/glm-journals/new.jsonl" search 물레방아 -n 20 | wc -l)" = 6 ]'
+
 # ---- 6h. gotgan-eval.py: the known-item measurement prints numbers only ----------
 python3 - "$TMP/facts.db" <<'PY'
 import json, sqlite3, sys

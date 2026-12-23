@@ -129,6 +129,29 @@ Point `CCC_BRIDGE_DISTILL_JOURNAL` at the journal directory when the bridge's
 daily refresh takes the generic `sweep` and is skipped entirely unless
 `CCC_DANSO_STATE_DIR` is set.
 
+### gotgan on a Danso node (#3339)
+
+gotgan reads Danso conversations. A node that keeps nunchi off, as a node with a
+Danso bridge does (#3251), installs the conversation store alone:
+
+```bash
+install-nunchi.sh --apply --danso --gotgan-only --danso-state-dir /absolute/state/dir
+```
+
+- One managed cron line runs `gotgan-refresh.sh danso <state-dir>` every hour.
+  `nunchi.mode` stays `off`: no fact feed, no bench, no hook, no model call.
+  If nunchi was on, this turns it off. `--gotgan-only` works for the other
+  providers too and refuses the flags of the lanes it leaves out.
+- The state dir is written into the install record, because a self-update replay
+  does not have the bridge's environment. A later `--apply` that would switch
+  nunchi on is refused until `--allow-drop-optins` confirms it.
+- `ccc-doctor` reports the lane as `gotgan only` and warns when its last run is
+  missing, failed, too old, or made for another provider than the bridge runs.
+- On a node that does collect facts, `--danso --verbatim-backend gotgan` adds the
+  same refresh to the fact mirror, with or without `--audience-scoped`.
+
+What is read, and how rooms are kept apart: [gotgan-search.md](gotgan-search.md#danso-conversations-3339).
+
 ### Feed/provider drift
 
 Every lane's `ingest.status.json` tick now carries `feed_provider` and, when the
@@ -295,7 +318,7 @@ dropped opt-ins and the command that keeps them.
 | `--wiki-promote-apply` | `--wiki-promote` only, or neither |
 | `--wiki-promote` | neither (`--wiki-promote-apply` covers it) |
 | `--conflict-sweep` | no `--conflict-sweep` |
-| `--verbatim-backend gotgan\|both`, `--audience-scoped ROOT`, `--gotgan-run-bytes N`, `--gotgan-python PATH`, `--gotgan-vector-url URL` | the flag absent (a different value is an explicit choice, not a drop) |
+| `--verbatim-backend gotgan\|both`, `--audience-scoped ROOT`, `--gotgan-run-bytes N`, `--gotgan-python PATH`, `--gotgan-vector-url URL`, `--gotgan-only`, `--danso-state-dir PATH` | the flag absent (a different value is an explicit choice, not a drop) |
 
 ```bash
 scripts/install-nunchi.sh --apply --claude --keep-optins        # carry every recorded opt-in forward
@@ -584,7 +607,8 @@ made both refreshes daily because of MemPalace's cost, 43 to 222 s a run; a
 gotgan run with nothing new takes 0.03 to 0.2 s, so #3327 made it hourly again
 and left the MemPalace sweep at `02:17`.) It runs
 `hooks/nunchi/gotgan-refresh.sh <provider> <transcript-dir>` under the same
-discipline as the MemPalace refresh: `nunchi.mode` gate, single-flight
+discipline as the MemPalace refresh: `nunchi.mode` gate (not with
+`--gotgan-only`), single-flight
 `flock`, hard `timeout` (`CCC_NUNCHI_GOTGAN_REFRESH_TIMEOUT_SEC`, default
 1500 s), owner-only body-free status at `$NUNCHI_HOME/gotgan-refresh.status.json`
 (`state`, `exit_code`, `chunks_added`, `bytes_read`, `files_pending`). A

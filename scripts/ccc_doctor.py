@@ -6583,9 +6583,8 @@ class Doctor:
 
         configured = _configured_nunchi_lane(cron)
 
-        # Opt-in: no managed cron means nunchi collection is not wired — healthy.
         if configured == "none":
-            self.add("정상", "nunchi collection", "not enabled (no managed cron)", "none")
+            self._check_without_feed(cron)
             return
 
         # Source kind/path from the refresh cron line (mirrors _status_source).
@@ -6726,6 +6725,56 @@ class Doctor:
         )
         self._check_claude_audience_sidecars(cron, configured, claude_scoped)
         self._check_bridge_scope_mismatch(cron, configured)
+
+    def _check_without_feed(self, cron: str) -> None:
+        """The collection row of a node without a nunchi feed.
+
+        Opt-in: no managed cron means nothing is wired — healthy. With
+        ``install-nunchi.sh --gotgan-only`` (#3339) the gotgan refresh runs while
+        nunchi is off; its one cron line and last run are then the whole check.
+        Body-free: provider, path, state and age only.
+        """
+        line = re.search(
+            r"^[^\n]*\bCCC_NUNCHI_GOTGAN_ONLY=1\b[^\n]*gotgan-refresh\.sh\s+(\w+)\s+([^\n]+?)\s*>>", cron, re.M
+        )
+        if line is None:
+            self.add("정상", "nunchi collection", "not enabled (no managed cron)", "none")
+            return
+        nunchi_home = Path(os.environ.get("NUNCHI_HOME", Path.home() / ".nunchi"))
+        status = Path(
+            os.environ.get("CCC_NUNCHI_GOTGAN_STATUS") or nunchi_home / "gotgan-refresh.status.json"
+        )
+        doc: dict = {}
+        with contextlib.suppress(OSError, ValueError):
+            loaded = json.loads(status.read_text(encoding="utf-8"))
+            doc = loaded if isinstance(loaded, dict) else {}
+        finished = doc.get("finished_at")
+        age = (int(time.time()) - finished) // 60 if type(finished) is int else None
+        limit = 1560  # the sweep age gate above: a day and two hours
+        with contextlib.suppress(ValueError):
+            limit = int(os.environ.get("CCC_NUNCHI_SWEEP_STALE_MIN", "") or limit)
+        provider = line.group(1)
+        problems = [
+            text
+            for bad, text in (
+                (provider != self.provider, f"DRIFT(lane={provider} runtime={self.provider})"),
+                (age is None, "no run recorded"),
+                (age is not None and 0 < limit < age, f"STALE({age}min>{limit}min)"),
+                (doc.get("state") not in (None, "ok"), f"last run {doc.get('state')}"),
+            )
+            if bad
+        ]
+        self.add(
+            "경고" if problems else "정상",
+            "nunchi collection",
+            f"gotgan only (nunchi off by choice); source={provider} {line.group(2).strip()}; "
+            f"last run age={'none' if age is None else f'{age}min'}"
+            + (f"; {', '.join(problems)}" if problems else ""),
+            "check ~/.nunchi/gotgan-refresh.cron.log, or re-run scripts/install-nunchi.sh "
+            "--apply --gotgan-only with the provider the bridge runs"
+            if problems
+            else "none",
+        )
 
     def _check_claude_audience_sidecars(self, cron: str, configured: str, applies: bool) -> None:
         """Flag an audience-scoped Claude node whose collection is structurally 0 (#1921).
