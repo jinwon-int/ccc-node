@@ -44,6 +44,23 @@ text as MemPalace passes on. The prompt asks the question again after the
 excerpts. Without that, an excerpt ending in an old question was answered
 instead of the real one in 9 of 12 runs; with it, in 0 of 12.
 
+The search command shows 900 characters of each message (#3326). It was 300,
+which often cut off the part that holds the answer. Measured on one node with
+268 questions about past conversations: a model reads the five results of one
+word search, may open two of them in full, and answers.
+
+| Characters shown | Right answers | Had to open a message | Characters read in all |
+|---|---|---|---|
+| 300 | 70.9% | 45% | 2,364 |
+| 600 | 72.0% | 32% | 3,355 |
+| 900 | 73.5% | 22% | 4,298 |
+| 1,500 | 73.5% | 12% | 5,835 |
+
+From 300 to 900 the right answers rise by 2.6 points (95% interval 0.5 to 5.1).
+1,500 saves more openings but adds text to every search and no right answers.
+`--width N` sets another length. `dialectic` keeps its 500: there 1,000 made no
+difference (see the table of ideas below).
+
 ## Narrowing a search, and reading on (#3328)
 
 ```bash

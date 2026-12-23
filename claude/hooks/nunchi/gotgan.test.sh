@@ -214,6 +214,11 @@ python3 "$GG" index claude "$TMP/claude" >/dev/null
 hits() { python3 "$GG" search "$1" -n "${2:-10}" --json | python3 -c "import json,sys; print(' '.join(h['session'] for h in json.load(sys.stdin)))"; }
 ok "the end of a message longer than 4,000 characters is searchable" 'grep -q "꼬리표식" <<<"$(s 꼬리표식)"'
 ok "the excerpt shows the matching part, not the start" '! grep -q "첫머리표식" <<<"$(s 꼬리표식 1)"'
+longest() { python3 "$GG" search 꼬리표식 -n 1 --json "$@" | python3 -c "import json,sys; print(len(json.load(sys.stdin)[0]['excerpt'].strip('…')))"; }
+ok "#3326 the command shows 900 characters of a long message" '[ "$(longest)" = 900 ]'
+ok "#3326 --width sets how much is shown" '[ "$(longest --width 200)" = 200 ] && [ "$(longest --width 1000)" = 1000 ]'
+ok "#3326 --width takes only a number above zero" '! longest --width 0 2>/dev/null && ! longest --width -5 2>/dev/null && ! longest --width x 2>/dev/null'
+ok "#3326 other callers keep their own length" '[ "$(python3 -c "import sys; sys.path.insert(0, \"$HERE\"); import gotgan; print(len(gotgan.search(\"꼬리표식\", 1)[0][\"excerpt\"].strip(\"…\")))")" = 300 ]'
 ok "a message is found by what its conversation is about" '[ "$(hits "냉장고 필터 주문 번호" 2 | cut -d" " -f1)" = talk-a ] && [ "$(hits "자전거 바퀴 주문 번호" 2 | cut -d" " -f1)" = talk-b ]'
 ok "one conversation holds at most two places" '[ "$(hits 도배단어 | tr " " "\n" | grep -c "^many$")" = 2 ] && hits 도배단어 | qgrep other'
 ok "copies of one message are folded" '[ "$(hits "똑같은 안내문을" | wc -w)" = 1 ]'

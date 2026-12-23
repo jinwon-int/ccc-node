@@ -31,7 +31,7 @@ what was tried and dropped: ``docs/gotgan-search.md``.
 Usage:
   gotgan.py index <claude|codex|piri> <transcript-dir> [--scope S]
   gotgan.py search <query> [-n N] [--since T] [--until T] [--role user|agent]
-                   [--scope S] [--own] [--json]
+                   [--width N] [--scope S] [--own] [--json]
   gotgan.py show <number> [-B N] [-A N] [--json]   # the messages around a hit
   gotgan.py status
   gotgan.py prune            # drop already-indexed harness/self-prompt rows
@@ -67,7 +67,8 @@ SCHEMA_VERSION = 2
 MAX_BODY = 4000          # sessions_index.py's cap per text block; gotgan v1's cut
 PIECE = 2000             # a longer message is stored in pieces of about this size
 MAX_PIECES = 40          # ... at most this many (80,000 characters of one message)
-EXCERPT = 300            # characters shown around the best match
+EXCERPT = 300            # characters shown around the best match, unless the caller asks for more
+CLI_EXCERPT = 900        # what the search command shows: 300 often cut the answer off (#3326)
 RRF_K = 60               # sessions_index.py's fusion constant
 RECENCY_DAYS = 90.0      # half-weight horizon for the recency boost
 RECENCY_WEIGHT = 0.004   # small: a tie-breaker, never outranks a better match
@@ -1038,6 +1039,12 @@ def _time(end):
     return read
 
 
+def _width(text):
+    if not text.isdecimal() or not int(text):
+        raise argparse.ArgumentTypeError("a number of characters, 1 or more")
+    return int(text)
+
+
 def _parser():
     ap = argparse.ArgumentParser(prog="gotgan")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1052,6 +1059,8 @@ def _parser():
     s.add_argument("--since", type=_time(False), help="2026-12-20, today, yesterday, 12h, 2d, 1w")
     s.add_argument("--until", type=_time(True), help="the same; a day counts to its end")
     s.add_argument("--role", choices=("user", "agent"))
+    s.add_argument("--width", type=_width, default=CLI_EXCERPT, metavar="N",
+                   help=f"characters shown of each message (default {CLI_EXCERPT})")
     s.add_argument("--own", action="store_true",
                    help="also search the part of this conversation still in context")
     s.add_argument("--json", action="store_true")
@@ -1070,7 +1079,7 @@ def main(argv=None):
     if args.cmd == "index":
         print(json.dumps(index_dir(args.provider, args.dir, args.scope), ensure_ascii=False))
     elif args.cmd == "search":
-        hits = search(args.query, args.n, args.scope, own=args.own,
+        hits = search(args.query, args.n, args.scope, width=args.width, own=args.own,
                       since=args.since, until=args.until, role=args.role)
         print(json.dumps(hits, ensure_ascii=False) if args.json else "\n".join(format_lines(hits, True)))
         if hits and not args.json:
