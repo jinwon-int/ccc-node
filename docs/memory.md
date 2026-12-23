@@ -295,7 +295,7 @@ dropped opt-ins and the command that keeps them.
 | `--wiki-promote-apply` | `--wiki-promote` only, or neither |
 | `--wiki-promote` | neither (`--wiki-promote-apply` covers it) |
 | `--conflict-sweep` | no `--conflict-sweep` |
-| `--verbatim-backend gotgan\|both`, `--audience-scoped ROOT`, `--gotgan-run-bytes N`, `--gotgan-python PATH` | the flag absent (a different value is an explicit choice, not a drop) |
+| `--verbatim-backend gotgan\|both`, `--audience-scoped ROOT`, `--gotgan-run-bytes N`, `--gotgan-python PATH`, `--gotgan-vector-url URL` | the flag absent (a different value is an explicit choice, not a drop) |
 
 ```bash
 scripts/install-nunchi.sh --apply --claude --keep-optins        # carry every recorded opt-in forward
@@ -568,7 +568,7 @@ palace check.
 ### Managed gotgan refresh (#2331 P3-2)
 
 `gotgan` (곳간) is nunchi's own verbatim store (`hooks/nunchi/gotgan.py`,
-stdlib sqlite3 + FTS5, no model). How it ranks, how it compares with MemPalace
+stdlib sqlite3 + FTS5, no model unless the node opts in to one, see below). How it ranks, how it compares with MemPalace
 and how to measure a change: [gotgan-search.md](gotgan-search.md). Which store
 the SessionStart dialectic and the weekly bench read is a per-node choice:
 
@@ -617,6 +617,19 @@ interpreter; otherwise `~/.venv-gotgan/bin/python` is used when present, else
 the harness `python3`. Any Python 3 with SQLite FTS5 will do: since schema 2
 (#3294) gotgan loads no vector model, because the static vectors it used to
 store did not improve any measured result.
+
+Vector score (#3326, off by default): on a node that runs an embedding server,
+`install-nunchi.sh --gotgan-vector-url http://127.0.0.1:PORT` (with
+`--verbatim-backend gotgan|both`) makes the refresh store one vector per
+message and a search use it. The value goes to `$NUNCHI_HOME/gotgan-vector-url`
+and into the install record. Only an `http://` address of the same machine is
+accepted, because transcripts are private. A run embeds until 60% of the
+refresh time limit is used and the next run goes on from there. The status file
+gains `vectors_added`, `vectors_pending` and `vectors_state` (`ok`,
+`no-answer`, `bad-setting`). When the server does not answer, the refresh still
+succeeds and searches use words only; the memory check then reports
+`gotgan-vectors-error` on a node whose only store is gotgan. Server settings,
+cost and measurements: [gotgan-search.md](gotgan-search.md#vector-score-3326-optional).
 
 Index-time exclusions: Codex writes its harness injections into the rollout
 as user turns (`# AGENTS.md instructions`, `<codex_internal_context>`,

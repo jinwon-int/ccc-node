@@ -2,7 +2,8 @@
 """gotgan (곳간) — nunchi's own verbatim transcript store (#2331).
 
 A dependency-light replacement candidate for the MemPalace verbatim layer
-(#816). stdlib sqlite3 only: no model, no server, nothing to install.
+(#816). stdlib sqlite3 only: no model, no server, nothing to install. A node
+that runs an embedding server can add a vector score (#3326, off by default).
 
 Index layout (one file, default ``$NUNCHI_HOME/gotgan.db``), schema 2:
   chunks       one row per user/assistant message; a long message is split
@@ -15,6 +16,7 @@ Index layout (one file, default ``$NUNCHI_HOME/gotgan.db``), schema 2:
   tokv         fts5vocab over ``tok`` (document frequency per token)
   dirty        conversations whose ``stok`` row waits for a rebuild
   files        per-transcript byte offset for append-only incremental indexing
+  vectors, signs   only on a node with an embedding server: gotgan_vectors.py
 
 Search scores a message by four signals, each scaled to 0..1: BM25 of the
 message, BM25 of its conversation, the share of the question's words (weighted
@@ -23,8 +25,8 @@ Near-copies are folded and
 one conversation holds at most ``PER_SESSION`` places. Output lines mirror the
 excerpt lines nunchi.py already feeds to dialectic, so the caller is
 backend-agnostic. The part of the caller's own conversation that is still in
-its context is left out (``--own`` brings it back). How these were chosen, and what was tried and dropped
-(vectors included): ``docs/gotgan-search.md``.
+its context is left out (``--own`` brings it back). How these were chosen, and
+what was tried and dropped: ``docs/gotgan-search.md``.
 
 Usage:
   gotgan.py index <claude|codex|piri> <transcript-dir> [--scope S]
@@ -58,6 +60,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gotgan_vectors  # noqa: E402
 import session_redact  # noqa: E402
 
 SCHEMA_VERSION = 2
@@ -539,6 +542,7 @@ def index_dir(provider, root, scope="", run_bytes=None):
     if provider not in PROVIDERS:
         raise SystemExit(f"provider must be one of {PROVIDERS}")
     root = os.path.abspath(os.path.expanduser(root))
+    started = time.monotonic()
     c = connect()
     budget = run_bytes_budget() if run_bytes is None else max(int(run_bytes), RUN_BYTES_FLOOR)
     remaining = budget
@@ -566,9 +570,10 @@ def index_dir(provider, root, scope="", run_bytes=None):
               (datetime.now(timezone.utc).isoformat(timespec="seconds"),))
     c.commit()
     _give_back_space(c)
+    vectors = gotgan_vectors.index(c, started)      # last: the words are safe by now
     c.close()
     return {"provider": provider, "files_changed": files, "chunks_added": total,
-            "bytes_read": bytes_read, "run_bytes": budget, "files_pending": pending_files}
+            "bytes_read": bytes_read, "run_bytes": budget, "files_pending": pending_files, **vectors}
 
 
 def _give_back_space(c):
@@ -786,19 +791,23 @@ def _search(c, query, n, scope, width, own=False, **asked):
             seen[tok] = 1
     picked = _picked(seen)
     mine = None if own else _own_talk(c)
-    scores = _message_scores(c, picked, _limits(scope, mine, **asked))
+    limits = _limits(scope, mine, **asked)
+    scores = _message_scores(c, picked, limits)
+    alike = gotgan_vectors.nearest(c, query, limits, CANDIDATES)
+    for rid, value in alike.items():
+        scores[rid] = scores.get(rid, 0.0) + gotgan_vectors.WEIGHT * value
     if not scores:
         return []
     rows = {r[0]: r for r in c.execute(
         f"SELECT id, provider, session, ts, role, body FROM chunks WHERE id IN "
         f"({','.join('?' * len(scores))})", tuple(scores))}
-    talk = _conversation_scores(c, picked, mine[0] if mine and not mine[1] else None)
+    talk = _conversation_scores(c, picked, mine[0] if mine and not mine[1] else None) if picked else {}
     words = _word_weights(query, seen, total)
     whole = sum(weight for _forms, weight in words) or 1.0
     for rid, r in list(rows.items()):
         body = r[5].lower()
         share = sum([w for forms, w in words if any([f in body for f in forms])]) / whole
-        if not share:                    # shares syllables with the question, not a word
+        if not share and rid not in alike:   # shares syllables with the question, not a word
             del rows[rid]
             continue
         near, _at, held = _together(_marks(body, words), NEAR)
@@ -1015,6 +1024,7 @@ def _status(c, p):
         "fts_rows": c.execute(
             f"SELECT COUNT(*) FROM {'tok' if _has(c, 'tok') else 'chunks_tri'}").fetchone()[0],
         "last_index": meta.get("last_index"), "schema": meta.get("schema"),
+        "vectors": gotgan_vectors.status(c),
     }
 
 

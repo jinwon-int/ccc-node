@@ -28,6 +28,9 @@
 #                                            # MemPalace sweep (#2331 P3-2, #2850);
 #                                            # `gotgan` drops the MemPalace sweep,
 #                                            # `mempalace` (default) is unchanged
+#   install-nunchi.sh --apply --verbatim-backend gotgan --gotgan-vector-url http://127.0.0.1:18450
+#                                            # + vector score from an embedding
+#                                            # server on this machine (#3326)
 #   install-nunchi.sh --apply --target-user gongmyoung
 #   install-nunchi.sh --apply --claude --keep-optins
 #                                            # re-apply and carry forward every
@@ -43,7 +46,7 @@
 # rewritten with them. A re-run that omits an opt-in the previous install
 # recorded (--judge, --judge-apply, --wiki-promote, --wiki-promote-apply,
 # --conflict-sweep, --verbatim-backend, --audience-scoped, --gotgan-run-bytes,
-# --gotgan-python) would therefore remove it for good, silently. --apply now
+# --gotgan-python, --gotgan-vector-url) would therefore remove it for good, silently. --apply now
 # refuses (exit 5, nothing changed) and prints the dropped opt-ins plus the
 # command that keeps them, unless --keep-optins or --allow-drop-optins is
 # given. Without --apply the same warning is printed and status runs as usual.
@@ -137,6 +140,8 @@ VERBATIM_BACKEND="${CCC_NUNCHI_VERBATIM_BACKEND:-mempalace}"
 # setting is lost when self-update replays the recorded argv without it.
 GOTGAN_RUN_BYTES_PIN="${GOTGAN_RUN_BYTES:-}"
 GOTGAN_PYTHON_PIN="${CCC_NUNCHI_GOTGAN_PYTHON:-}"
+# #3326 — flag only: the choice must be in the install record to survive.
+GOTGAN_VECTOR_URL_PIN=""
 # #2759 — opt-in drop guard switches (see the header). Neither is written to
 # the install record: the record holds the RESOLVED opt-ins, so a replay of it
 # drops nothing and needs neither.
@@ -185,8 +190,11 @@ while [ $# -gt 0 ]; do
     --gotgan-python)
       [ $# -ge 2 ] || { echo "--gotgan-python requires an absolute path" >&2; exit 2; }
       GOTGAN_PYTHON_PIN="$2"; shift ;;
+    --gotgan-vector-url)
+      [ $# -ge 2 ] || { echo "--gotgan-vector-url requires http://127.0.0.1:PORT" >&2; exit 2; }
+      GOTGAN_VECTOR_URL_PIN="$2"; shift ;;
     --help|-h)
-      sed -n '2,50p' "$0"; exit 0 ;;
+      sed -n '2,53p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -210,6 +218,13 @@ case "$GOTGAN_PYTHON_PIN" in
   ''|/*) ;;
   *) echo "invalid gotgan python: $GOTGAN_PYTHON_PIN (absolute path)" >&2; exit 2 ;;
 esac
+if [ -n "$GOTGAN_VECTOR_URL_PIN" ]; then
+  # Transcripts are private: only a server on this machine (gotgan_vectors.py checks again).
+  [[ "$GOTGAN_VECTOR_URL_PIN" =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?$ ]] \
+    || { echo "invalid gotgan vector url (http:// address of this machine only)" >&2; exit 2; }
+  [ "$VERBATIM_BACKEND" != mempalace ] \
+    || { echo "--gotgan-vector-url needs --verbatim-backend gotgan|both" >&2; exit 2; }
+fi
 
 # A bridge may run as a non-root service user even when the operator connects
 # as root. Re-exec with a minimal environment as that user so HOME, crontab,
@@ -523,7 +538,7 @@ status() {
   echo "mempalace: binary=${mp_path:-missing} version=$mp_ver"
   echo "collection: $collection_line"
   # Managed lines only: a leftover hand-installed shadow line must not read as wired.
-  echo "verbatim_backend: $(cat "$BACKEND_FILE" 2>/dev/null || echo mempalace) gotgan_cron=$(grep -F "$MARK" <<<"$cron" | grep -c 'gotgan-refresh.sh' || true) gotgan_db=$(ls -la "$GOTGAN_DB_PATH" 2>/dev/null | awk '{print $5" bytes"}' || echo none)"
+  echo "verbatim_backend: $(cat "$BACKEND_FILE" 2>/dev/null || echo mempalace) gotgan_cron=$(grep -F "$MARK" <<<"$cron" | grep -c 'gotgan-refresh.sh' || true) gotgan_db=$(ls -la "$GOTGAN_DB_PATH" 2>/dev/null | awk '{print $5" bytes"}' || echo none) gotgan_vectors=$(cat "$NUNCHI_DIR/gotgan-vector-url" 2>/dev/null || echo off)"
   echo "conflict_sweep_cron: $(grep -F "$MARK" <<<"$cron" | grep -c 'nunchi.py.* conflict-sweep ' || true) line(s)"
   echo "audience_scoped: $audience_line"
   echo "mode: $(cat "$MODE_FILE" 2>/dev/null || echo off)"
@@ -554,6 +569,16 @@ write_backend_file() {  # <mempalace|gotgan|both> — same atomic discipline as 
   chmod 600 "$tmp"
   printf '%s' "$value" > "$tmp"
   mv -f -- "$tmp" "$BACKEND_FILE"
+}
+
+write_vector_url_file() {  # <url|""> — read by gotgan_vectors.py; absent file == off
+  local value="$1" file="$NUNCHI_DIR/gotgan-vector-url" tmp
+  if [ -z "$value" ]; then rm -f -- "$file"; return 0; fi
+  mkdir -p "$NUNCHI_DIR"
+  tmp="$(mktemp "$NUNCHI_DIR/.gotgan-vector-url.XXXXXX")"
+  chmod 600 "$tmp"
+  printf '%s' "$value" > "$tmp"
+  mv -f -- "$tmp" "$file"
 }
 
 strip_gotgan_shadow() {  # retire the hand-installed shadow lane the managed line replaces
@@ -792,11 +817,11 @@ optin_drops() {  # -> one dropped opt-in per line, its tokens TAB-separated
   if [ "$JUDGE_APPLY" = 1 ]; then cur_judge=2; elif [ "$JUDGE" = 1 ]; then cur_judge=1; fi
   if [ "$WIKI_PROMOTE_APPLY" = 1 ]; then cur_wp=2; elif [ "$WIKI_PROMOTE" = 1 ]; then cur_wp=1; fi
   python3 - "$record" "$cur_judge" "$cur_wp" "$CONFLICT_SWEEP" "$VERBATIM_BACKEND" \
-    "$AUDIENCE_SCOPED" "$GOTGAN_RUN_BYTES_PIN" "$GOTGAN_PYTHON_PIN" <<'PY' 2>/dev/null || true
+    "$AUDIENCE_SCOPED" "$GOTGAN_RUN_BYTES_PIN" "$GOTGAN_PYTHON_PIN" "$GOTGAN_VECTOR_URL_PIN" <<'PY' 2>/dev/null || true
 import json
 import sys
 
-path, judge, wiki, sweep, backend, scoped, run_bytes, gotgan_python = sys.argv[1:9]
+path, judge, wiki, sweep, backend, scoped, run_bytes, gotgan_python, vector_url = sys.argv[1:10]
 # Any defect in the record (unreadable, not JSON, wrong shape, a valued flag
 # with no value) means "no usable previous install": print nothing, block
 # nothing. A first install and a damaged record behave the same.
@@ -809,7 +834,7 @@ try:
     if not all(isinstance(arg, str) and "\t" not in arg and "\n" not in arg for arg in argv):
         raise ValueError("argv")
     valued = ("--audience-scoped", "--target-user", "--verbatim-backend",
-              "--gotgan-run-bytes", "--gotgan-python")
+              "--gotgan-run-bytes", "--gotgan-python", "--gotgan-vector-url")
     flags, values, index = set(), {}, 0
     while index < len(argv):
         arg = argv[index]
@@ -838,6 +863,8 @@ if values.get("--gotgan-run-bytes") and not run_bytes:
     drops.append(["--gotgan-run-bytes", values["--gotgan-run-bytes"]])
 if values.get("--gotgan-python") and not gotgan_python:
     drops.append(["--gotgan-python", values["--gotgan-python"]])
+if values.get("--gotgan-vector-url") and not vector_url:
+    drops.append(["--gotgan-vector-url", values["--gotgan-vector-url"]])
 for tokens in drops:
     print("\t".join(tokens))
 PY
@@ -1060,6 +1087,7 @@ case "$ACTION" in
       echo "gotgan hourly refresh cron added ($GOTGAN_REFRESH_SCHEDULE, $resolved_provider: $sweep_dir, backend=$VERBATIM_BACKEND)"
     fi
     write_backend_file "$VERBATIM_BACKEND"
+    write_vector_url_file "$GOTGAN_VECTOR_URL_PIN"
     # Bench must score the backend the node actually reads at SessionStart;
     # stamping the env keeps the weekly sheet comparable to the hook path.
     backend_env=""
@@ -1188,6 +1216,7 @@ case "$ACTION" in
     # 32 MiB went back to the 64 MiB default. Materialize whatever was set.
     if [ -n "$GOTGAN_RUN_BYTES_PIN" ]; then record_argv+=(--gotgan-run-bytes "$GOTGAN_RUN_BYTES_PIN"); fi
     if [ -n "$GOTGAN_PYTHON_PIN" ]; then record_argv+=(--gotgan-python "$GOTGAN_PYTHON_PIN"); fi
+    if [ -n "$GOTGAN_VECTOR_URL_PIN" ]; then record_argv+=(--gotgan-vector-url "$GOTGAN_VECTOR_URL_PIN"); fi
     ccc_installer_record_write "$STATE" "$NUNCHI_SELF_DIR/install-nunchi.sh" "$MARK" "$GEN" -- \
       "${record_argv[@]}" \
       || echo "WARNING: install record write failed — self-update re-apply will not track these entries" >&2
@@ -1202,6 +1231,7 @@ case "$ACTION" in
   remove)
     write_mode off
     write_backend_file mempalace   # drop the per-node choice with the lanes
+    write_vector_url_file ""
     strip_cron
     warn_ghost_markers remove  # reports only cross-account residue at this point
     set_sessionstart_hook remove

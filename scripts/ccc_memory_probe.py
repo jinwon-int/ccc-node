@@ -1107,6 +1107,8 @@ def gotgan_refresh_reasons(cron: str, nunchi_home: Path, ttl: int, now: int) -> 
         reasons.append("gotgan-refresh-error")
     elif now - finished > ttl:
         reasons.append("gotgan-refresh-stale")
+    elif doc.get("vectors_state", "ok") != "ok":
+        reasons.append("gotgan-vectors-error")  # searches still work, on words only (#3326)
     return reasons
 
 
