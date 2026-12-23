@@ -1,0 +1,1 @@
+- **`install-nunchi.sh --keep-optins --gotgan-vector-url URL` works as documented (#3326).** The check that the vector score needs the gotgan backend ran before `--keep-optins` had brought the recorded backend back, so the documented command was refused with exit 2 (nothing was changed). The check now runs after it.

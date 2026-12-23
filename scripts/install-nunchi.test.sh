@@ -984,10 +984,15 @@ for bad in http://192.0.2.1:18450 https://127.0.0.1:18450 http://127.0.0.1.examp
   rc=0; run_install --apply --codex --verbatim-backend both --gotgan-vector-url "$bad" >/dev/null 2>&1 || rc=$?
   ok "--gotgan-vector-url refuses $bad" '[ "$rc" = 2 ] && [ "$(cat "$vector_file")" = "$vector_url" ]'
 done
-rc=0; run_install --apply --codex --gotgan-vector-url "$vector_url" >/dev/null 2>&1 || rc=$?
-ok "--gotgan-vector-url needs the gotgan backend" '[ "$rc" = 2 ]'
+cp "$nrec" "$TMP/nrec.before-no-backend"
+rc=0; run_install --apply --codex --allow-drop-optins --gotgan-vector-url "$vector_url" >/dev/null 2>&1 || rc=$?
+ok "--gotgan-vector-url needs the gotgan backend, nothing changed" '[ "$rc" = 2 ] && cmp -s "$nrec" "$TMP/nrec.before-no-backend"'
 run_install --apply --codex --verbatim-backend both --allow-drop-optins >/dev/null 2>&1
 ok "an acknowledged drop removes the setting" '[ ! -e "$vector_file" ]'
+rc=0; run_install --apply --codex --keep-optins --gotgan-vector-url "$vector_url" >/dev/null 2>&1 || rc=$?
+ok "--keep-optins brings the recorded backend for a new --gotgan-vector-url" \
+  '[ "$rc" = 0 ] && [ "$(cat "$vector_file")" = "$vector_url" ] && [ "$(cat "$backend_file")" = both ]'
+run_install --apply --codex --verbatim-backend both --allow-drop-optins >/dev/null 2>&1
 run_install --apply --codex --verbatim-backend both >/dev/null 2>&1
 run_install --remove >/dev/null 2>&1
 ok "--remove clears the backend file with the lanes" '[ ! -e "$backend_file" ] && ! grep -q "nunchi:#816" "$cron_store"'
