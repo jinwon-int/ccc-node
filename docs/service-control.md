@@ -394,6 +394,7 @@ the gate, and the gate accepts only:
 |---|---|
 | `ccc-relay-gate version` | prints `ccc-relay-gate 1` (helpers probe this first) |
 | `ccc-relay-gate approve-pr …` · `approve-deployment …` · `merge-pr …` · `repo-hygiene …` | `bash /usr/local/libexec/ccc-relay/<verb>.sh …` — the relay half of `approve-via-relay.sh` · `approve-deployment-via-relay.sh` · `merge-via-relay.sh` · `repo-hygiene-via-relay.sh`, unchanged |
+| `ccc-relay-gate approve-pr-delegated …` · `delegated-stop …` | the [delegated approval gate](delegated-approval-gate.md) (#2137), off by default and installed separately |
 | `rsync --server --sender … . <wiki_dir>` (forced command only) | `rsync …` — wiki-agent's read-only cache sync of the configured Wiki source |
 
 Every argument must match `[A-Za-z0-9@._:/=+,-]+` without `..`; an empty

@@ -195,6 +195,16 @@ else
   bad "approved review path failed"
 fi
 
+#2137: the review text says which kind of authorization it was; only the gate's own child sets the rule.
+rm -f "$MOCK_REVIEW_MARKER"
+if run_helper >/dev/null && grep -Fq "fresh operator authorization" "$MOCK_REVIEW_MARKER" \
+   && rm -f "$MOCK_REVIEW_MARKER" && CCC_DELEGATED_RULE=matrix-10.3.stage1 run_helper >/dev/null \
+   && grep -Fq "delegated-approval rule matrix-10.3.stage1 (no per-PR operator authorization)" "$MOCK_REVIEW_MARKER"; then
+  ok
+else
+  bad "review text does not name its authorization"
+fi
+
 #1714 regression: GitHub reports reviewDecision null when branch protection
 # requires zero approving reviews, yet the recorded exact-head review is real.
 rm -f "$MOCK_REVIEW_MARKER"

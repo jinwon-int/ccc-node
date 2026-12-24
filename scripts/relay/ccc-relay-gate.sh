@@ -16,7 +16,8 @@
 # Accepted:
 #   ccc-relay-gate version                       -> prints "ccc-relay-gate 1"
 #   ccc-relay-gate <verb> <args…>                -> exec bash <scripts-dir>/<verb>.sh <args…>
-#       verb: approve-pr | approve-deployment | merge-pr | repo-hygiene
+#       verb: approve-pr | approve-deployment | merge-pr | repo-hygiene |
+#             approve-pr-delegated | delegated-stop (#2137; off by default)
 #       every arg: [A-Za-z0-9@._:/=+,-]+, no "..", "@empty@" decodes to ""
 #   rsync --server --sender <opts…> . <wiki_dir>  (forced command only)
 #                                                -> exec rsync (read-only send of the
@@ -117,7 +118,7 @@ if [ "$verb" = version ]; then
 fi
 
 case "$verb" in
-  approve-pr|approve-deployment|merge-pr|repo-hygiene) ;;
+  approve-pr|approve-deployment|merge-pr|repo-hygiene|approve-pr-delegated|delegated-stop) ;;
   *) refuse 65 "unknown verb" ;;
 esac
 

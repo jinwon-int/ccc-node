@@ -164,10 +164,14 @@ fi
 # Idempotence (#1714): never stack a second approving review for the same
 # actor on the same exact head.
 if [ "$already" -eq 0 ]; then
+  # delegated_gate.py sets the rule in its child's environment (#2137); an ssh caller cannot.
+  basis="fresh operator authorization"
+  [ -z "${CCC_DELEGATED_RULE:-}" ] \
+    || basis="the delegated-approval rule $CCC_DELEGATED_RULE (no per-PR operator authorization)"
   review_gh api --method POST "repos/$repo/pulls/$pr/reviews" \
     -f event=APPROVE \
     -f "commit_id=$expected_head" \
-    -f "body=Approved after exact-head validation and fresh operator authorization using the relay-held $actor credential." \
+    -f "body=Approved after exact-head validation and $basis using the relay-held $actor credential." \
     >/dev/null
 fi
 
