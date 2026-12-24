@@ -164,6 +164,34 @@ run_asm 8192 ""
 ok "F-08 observation never assembles" '! grep -q "TEMP-OBS" <<<"$ASM"'
 ok "F-08 sibling context row assembles" 'grep -q "KEPT-ROW" <<<"$ASM"'
 
+# ---- F-08b every injected line says when it was recorded (#3287) ------------
+fixture_db f08b
+seed decision user "DATED-DECISION 이번 해 기록"
+seed task-progress node "DATED-PROGRESS 머지 대기 중"
+seed constraint user "DATED-RULE 지난해 규칙"
+seed context node "DATED-BROKEN 시각을 읽을 수 없는 행"
+python3 - "$NUNCHI_DB" <<'PY'
+import sqlite3, sys
+from datetime import datetime, timezone
+c = sqlite3.connect(sys.argv[1])
+year = datetime.now(timezone.utc).year
+for mark, at in (("DATED-DECISION", f"{year}-06-15T16:30:00+00:00"),
+                 ("DATED-PROGRESS", f"{year}-06-15T14:30:00+00:00"),
+                 ("DATED-RULE", f"{year - 1}-06-15T03:00:00+00:00"),
+                 ("DATED-BROKEN", "not-a-time")):
+    c.execute("UPDATE peer_facts SET created_at=? WHERE fact LIKE ?", (at, mark + "%"))
+c.commit()
+PY
+# shellcheck disable=SC2034  # read via eval inside ok()
+last_year="$(($(date -u +%Y) - 1))"
+TZ=Asia/Seoul run_asm 8192 ""
+ok "F-08b fact lines end with the local record date" \
+  'grep -q "DATED-DECISION 이번 해 기록 (06-16 기록)$" <<<"$ASM" && grep -q "DATED-PROGRESS 머지 대기 중 (06-15 기록)$" <<<"$ASM"'
+ok "F-08b constraint lines carry it too, with the year when it is not this one" \
+  'grep -q "^- \[제약/.*DATED-RULE 지난해 규칙 ($last_year-06-15 기록)$" <<<"$ASM"'
+ok "F-08b an unreadable timestamp gives no date, and the line stays" \
+  'grep -q "DATED-BROKEN 시각을 읽을 수 없는 행$" <<<"$ASM"'
+
 # ---- F-09 ⟳ live-check contract: kind-derived, inline, with legend ----------
 fixture_db f09
 seed preference user "STATIC-PREF 정적 선호"
