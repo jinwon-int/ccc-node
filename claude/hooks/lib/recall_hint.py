@@ -1,43 +1,44 @@
 #!/usr/bin/env python3
-"""Prompt-time recall hint for the MemPalace verbatim layer (ccc-node #3131).
+"""Prompt-time recall hint for gotgan, the past-conversation store (ccc-node #3131).
 
 Why this exists
 ---------------
-A session can search past conversations directly (MCP ``palace_query`` or the
-``mempalace search`` CLI), but agents rarely choose to: the memory routine in
-the node instructions is "Wiki first, then nunchi", and a recall question such
-as "the indexing we ran before — how far did it get?" is answered from those two
-sources even when the verbatim transcript would settle it. The skill router
-(#2645) pushes skills at prompt time; this hook does the same for one decision:
-"the operator is asking about something said or done in an earlier session".
+A session can search past conversations (``gotgan.py search``), but agents
+rarely choose to: the memory routine in the node instructions is "Wiki first,
+then nunchi", and a recall question such as "the indexing we ran before — how
+far did it get?" is answered from those two sources even when the transcript
+would settle it. In 30 days of owner prompts on 11 nodes, none of the 55 that
+carried a recall cue led to a transcript search. The skill router (#2645) pushes
+skills at prompt time; this hook does the same for one decision: "the operator
+is asking about something said or done in an earlier session".
 
 What it does (``UserPromptSubmit``)
 -----------------------------------
-When the operator's own words carry a recall cue (「지난번」, 「있잖아」,
-「전에 … 했던」, "last time", …) and this node's MemPalace is backed by a
-local embedding server (``embedding_model`` = ``openai-compat`` in the MemPalace
-config — the multilingual index; the stock English MiniLM index scored 0.263 on
-Korean recall in the #3131 measurements), it injects one line naming the
-verbatim search tool. Nothing is searched or invoked; the model still decides.
-The Wiki-first order stays as it is.
+When the operator's own words carry a recall cue (「지난번」, 「뭐였지」,
+「전에 … 했던」, 「어제 … 했는데」, "last time", …) and this node's gotgan store
+is being refreshed, it injects one line naming the search command. Nothing is
+searched or invoked; the model still decides. The Wiki-first order stays as is.
 
-Not on: an English-model palace, unattended print runs (``claude -p`` from a
-timer), external events and fleet notices, quoted text (a Hande reply block
-quotes the earlier message, ``>`` lines), pasted documents.
+Not on: a node without a live gotgan refresh, unattended print runs
+(``claude -p`` from a timer), external events and fleet notices, quoted text (a
+Hande reply block quotes the earlier message, ``>`` lines), list items (an option
+sent back from a question card, a pasted work order), long pasted documents.
 
 Ledgers (body-free — the prompt text is never written)
 ------------------------------------------------------
 ``<state>/recall-hint/hints.jsonl``: one row per hint — ``ts``, ``session``,
-``cue`` (a pattern id), ``tool`` (``mcp`` | ``cli``).
+``cue`` (a pattern id), ``tool`` (``gotgan``; ``mcp`` | ``cli`` in rows from the
+MemPalace version).
 ``<state>/recall-hint/seen.json``: prompts scored per KST day (the denominator).
-``report [days]`` joins them with the transcripts' ``palace_query`` and
-``mempalace search`` calls: hints, calls, calls within 30 minutes after a hint
+``report [days]`` joins them with the transcripts' ``gotgan.py search`` / ``show``
+and ``mempalace search`` calls: hints, calls, calls within 30 minutes after a hint
 in the same session, and the (session, time) list for a manual check of whether
-the result was used. Sessions listed in ``<state>/recall-hint/exclude-sessions.txt``
-(tool checks, tests) are left out.
+the result was used. A command that only mentions the tool inside a heredoc (an
+edited file, a commit message) is not a call. Sessions listed in
+``<state>/recall-hint/exclude-sessions.txt`` (tool checks, tests) are left out.
 
 usage: recall_hint.py suggest < hook-json        (the hook)
-       recall_hint.py report [days] [--json]     (the 2-week trial numbers)
+       recall_hint.py report [days] [--json]     (the trial numbers)
 """
 from __future__ import annotations
 
@@ -49,30 +50,39 @@ import os
 import re
 import sys
 
-MCP_SERVER = "mempalace-light"
-MCP_TOOL = f"mcp__{MCP_SERVER}__palace_query"
-CLI_HINT = 'mempalace search "<질의>"'
+SEARCH = 'python3 ~/.claude/hooks/nunchi/gotgan.py search "<핵심 낱말 3~6개>" -n 5'
+REFRESH_MAX_AGE = 48 * 3600  # hourly lane; two silent days = not this node's store any more
 FOLLOW_UP_SECONDS = 30 * 60
-MAX_OWNER_CHARS = 2000
+MAX_OWNER_CHARS = 700
 KST = dt.timezone(dt.timedelta(hours=9))
 
 # Each cue is (id, label shown in the hint, pattern). Conservative on purpose:
-# 「전에」 alone is everywhere in Korean ("머지 전에 확인") and 「기억해」 is a
-# write request, so a cue needs a past-tense or question form next to it.
-_PAST = r"(?:했던|했었|하던|했잖|돌리던|돌렸던|만들었|만든|만들던|정했|정한|봤던|말했|말한|얘기했|얘기한|이야기했|썼던|쓰던|올렸던|고쳤던)"
+# 「전에」 alone is everywhere in Korean ("머지 전에 확인"), 「기억해」 is a write
+# request, and a bare 「있잖아」 mostly points at a thing on screen ("그 버튼
+# 있잖아") — so each cue needs a past form or a question about the past.
+_DEON = r"(?<!있)(?<!있었)(?<!없)(?<!없었)(?<!려)(?<!예상했)(?<!의도했)던"  # 「…하던 / …했던」, not 「있던」 「하려던」
+_THING = r"\s*(?:거|것|게|건|작업|일(?!\S*\s?(?:정|부))|얘기|이야기|대화)"
+_DAY = r"(?:어제|그제|그저께|엊그제|지난\s?주|지난\s?달|저번\s?주)"
+_DID = r"(?:했|만들었|정했|봤|썼|올렸|고쳤|돌렸|바꿨|끝냈)"
+_WHO = r"(?:^|[\n.,?!]\s*|우리(?:가)?\s*|내가\s*|네가\s*|니가\s*|너가\s*|너\s+)"
 CUES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
-    ("jinanbeon", "지난번", re.compile(r"지난\s?번")),
-    ("yejeon", "예전에", re.compile(r"예전에")),
-    ("itjanha", "있잖아", re.compile(r"있잖(?:아|아요|어)")),
-    ("jeone-past", "전에 …했던", re.compile(r"(?:우리|내가|네가|니가)?\s*(?:저번에|전에)\s*(?:\S+\s*){0,3}?" + _PAST)),
-    ("past-geo", "…했던 거", re.compile(_PAST + r"\s*(?:거|것|게|그거)")),
-    ("gieok", "기억나", re.compile(r"기억\s?(?:나|안\s?나|하니|하냐|하나요|하세요\?|하시나요)")),
-    ("mwoyeotji", "뭐였지", re.compile(r"뭐였(?:지|더라|어|죠)|뭐라고\s?했|어떻게\s?했었")),
+    ("jinanbeon", "지난번", re.compile(r"지난\s?번|저번에")),
+    ("past-talk", "지난 대화", re.compile(r"지난\s?(?:대화|세션)")),
+    ("yejeon", "예전에", re.compile(r"예전에[^.\n]{0,40}?(?:" + _DEON + "|" + _DID + ")")),
+    ("jeone-past", "전에 …했던", re.compile(_WHO + r"전에[^.?!\n]{0,60}?(?:" + _DEON + "|" + _DID + r"(?:었|잖|지|는데))")),
+    ("past-geo", "…했던 거", re.compile(r"^(?![^\n]*방금)[^\n]*" + _DEON + _THING, re.M)),
+    ("day-did", "어제 …했는데", re.compile(_DAY + r"[^.?!\n]{0,60}?" + _DID + r"(?:었|잖|지|는데|더라)")),
+    ("giro", "…하기로 했", re.compile(r"기로\s?(?:했(?:었|지|더라|는데|잖|나\?|어\?)|한\s?(?:거|게|건|것)\s*(?:지|였|뭐|왜|누구|언제|어디|얼마나|어떻게))")),
+    ("gieok", "기억나", re.compile(r"(?<!안 )(?<!안)기억\s?(?:나(?=\s*(?:\?|지|니|냐|요|세요|시나요|$))|하(?:니|냐|나요|시나요|세요\?))", re.M)),
+    ("mwoyeotji", "뭐였지", re.compile(r"(?:뭐|누구|언제|어디|거)였(?:지|더라|어\?|죠)|뭐더라|했더라|뭐라고\s?했|했었(?:나|지|냐|니)|어떻게\s?했었")),
     ("en-last-time", "last time", re.compile(r"\blast time\b", re.I)),
     ("en-remember", "remember when", re.compile(r"\bremember (?:when|what|how)\b|\bdo you remember\b", re.I)),
     ("en-discussed", "we discussed", re.compile(r"\b(?:we|you) (?:discussed|mentioned|talked about|said earlier)\b|\bpreviously\b", re.I)),
 )
 
+# An option the owner sends back from a question card, or a list item of a pasted
+# work order, is the agents' wording, not the owner's.
+_LIST_ITEM = re.compile(r"\s*(?:\d+\.\s|[-•*■]\s)")
 _REPLY_MARK = re.compile(r"^\[답장 대상[^\]]*\]", re.M)
 _NOTICE = re.compile(r"🔔 ccc-node \[|^\[external_event:|<task-notification>", re.M)
 
@@ -85,34 +95,22 @@ def state_dir() -> str:
     return os.path.join(state, "recall-hint")
 
 
-def mempalace_config_path() -> str:
-    home = os.environ.get("CCC_NUNCHI_MEMPALACE_HOME") or os.path.expanduser("~")
-    return os.path.join(home, ".mempalace", "config.json")
-
-
-def palace_is_local_embedder() -> bool:
-    """True when the MemPalace config embeds through a local openai-compat server."""
-    try:
-        with open(mempalace_config_path(), encoding="utf-8") as fh:
-            cfg = json.load(fh)
-    except (OSError, ValueError):
+def gotgan_is_live() -> bool:
+    """True when this node has a gotgan store and its managed refresh ran lately."""
+    home = os.environ.get("NUNCHI_HOME") or os.path.join(os.path.expanduser("~"), ".nunchi")
+    if not os.path.isfile(os.environ.get("GOTGAN_DB") or os.path.join(home, "gotgan.db")):
         return False
-    return isinstance(cfg, dict) and cfg.get("embedding_model") == "openai-compat"
-
-
-def mcp_registered() -> bool:
-    path = os.environ.get("CCC_RECALL_HINT_CLAUDE_JSON") or os.path.join(os.path.expanduser("~"), ".claude.json")
+    status = os.environ.get("CCC_NUNCHI_GOTGAN_STATUS") or os.path.join(home, "gotgan-refresh.status.json")
     try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
+        with open(status, encoding="utf-8") as fh:
+            finished = json.load(fh)["finished_at"]
+        return dt.datetime.now(dt.timezone.utc).timestamp() - float(finished) < REFRESH_MAX_AGE
+    except (OSError, ValueError, KeyError, TypeError):
         return False
-    servers = data.get("mcpServers") if isinstance(data, dict) else None
-    return isinstance(servers, dict) and MCP_SERVER in servers
 
 
 def owner_text(prompt: str) -> str:
-    """The operator's own words: drop a Hande reply quote and ``>`` quote lines.
+    """The operator's own words: drop a Hande reply quote, ``>`` lines and list items.
 
     A reply arrives as ``[답장 대상 #n · name]``, the quoted message, a blank
     line, then the operator's body; the quote can hold blank lines too, so the
@@ -124,7 +122,7 @@ def owner_text(prompt: str) -> str:
         text = blocks[-1] if blocks else ""
         if _REPLY_MARK.match(text.strip()):
             return ""
-    lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith(">")]
+    lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith(">") and not _LIST_ITEM.match(ln)]
     return "\n".join(lines).strip()
 
 
@@ -181,7 +179,7 @@ def suggest(raw: str) -> str:
     if entry in os.environ.get("CCC_RECALL_HINT_SKIP_ENTRYPOINTS", "sdk-cli").split(",") \
             and os.environ.get("CCC_RECALL_HINT_UNATTENDED") != "allow":
         return ""
-    if switch != "force" and not palace_is_local_embedder():
+    if switch != "force" and not gotgan_is_live():
         return ""
     if _NOTICE.search(prompt[:400]):
         return ""
@@ -193,11 +191,10 @@ def suggest(raw: str) -> str:
     if cue is None:
         _bump_seen(False)
         return ""
-    tool_kind, tool = ("mcp", f"`{MCP_TOOL}`") if mcp_registered() else ("cli", f"`{CLI_HINT}`")
     _bump_seen(True)
-    _append_hint(str(hook.get("session_id") or ""), cue[0], tool_kind)
-    line = (f"🧭 회상 신호(「{cue[1]}」): 지난 세션의 대화 원문이 필요하면 {tool}로 찾아볼 수 있습니다. "
-            "Wiki 우선 순서는 그대로이고, 결과는 그 시점 원문이라 운영 단정 전에 라이브로 다시 확인합니다.")
+    _append_hint(str(hook.get("session_id") or ""), cue[0], "gotgan")
+    line = (f"🧭 회상 신호(「{cue[1]}」): 지난 세션의 대화 원문이 필요하면 곳간에서 `{SEARCH}`로 찾아볼 수 있습니다. "
+            "글자로 찾으므로 고유한 낱말을 넣습니다. Wiki 우선 순서는 그대로이고, 결과는 그 시점 원문이라 운영 단정 전에 라이브로 다시 확인합니다.")
     return json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": line}},
                       ensure_ascii=False)
 
@@ -210,8 +207,13 @@ def _parse_ts(value: str) -> float | None:
         return None
 
 
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1.*?^\s*\2\s*$", re.S | re.M)
+_CALLS = (("gotgan", re.compile(r"gotgan\.py[\"']?\s+(?:search|show)\b")),
+          ("mempalace", re.compile(r"\bmempalace search\b")))
+
+
 def _transcript_calls(since: float) -> list[tuple[str, float, str]]:
-    """(session, ts, kind) for palace_query (mcp) and ``mempalace search`` (cli) calls."""
+    """(session, ts, kind) for each Bash call that searches gotgan or MemPalace."""
     roots = os.environ.get("CCC_RECALL_HINT_TRANSCRIPTS") or os.path.join(os.path.expanduser("~"), ".claude", "projects")
     out: list[tuple[str, float, str]] = []
     for path in glob.glob(os.path.join(roots, "*", "*.jsonl")):
@@ -223,7 +225,7 @@ def _transcript_calls(since: float) -> list[tuple[str, float, str]]:
             continue
         with fh:
             for line in fh:
-                if MCP_TOOL not in line and "mempalace search" not in line:
+                if "gotgan.py" not in line and "mempalace search" not in line:
                     continue
                 try:
                     rec = json.loads(line)
@@ -236,13 +238,10 @@ def _transcript_calls(since: float) -> list[tuple[str, float, str]]:
                     continue
                 session = str(rec.get("sessionId") or os.path.basename(path)[:-6])
                 for part in (rec.get("message") or {}).get("content") or []:
-                    if not isinstance(part, dict) or part.get("type") != "tool_use":
+                    if not isinstance(part, dict) or part.get("type") != "tool_use" or part.get("name") != "Bash":
                         continue
-                    name = part.get("name")
-                    if name == MCP_TOOL:
-                        out.append((session, ts, "mcp"))
-                    elif name == "Bash" and "mempalace search" in str((part.get("input") or {}).get("command", "")):
-                        out.append((session, ts, "cli"))
+                    command = _HEREDOC.sub("", str((part.get("input") or {}).get("command", "")))
+                    out.extend((session, ts, kind) for kind, rx in _CALLS if rx.search(command))
     return out
 
 
@@ -286,7 +285,7 @@ def report(days: int) -> dict:
         "hint_sessions": len({h[0] for h in hints}),
         "calls": len(calls),
         "call_sessions": len({c[0] for c in calls}),
-        "calls_by_kind": {k: sum(1 for c in calls if c[2] == k) for k in ("mcp", "cli")},
+        "calls_by_kind": {k: sum(1 for c in calls if c[2] == k) for k, _ in _CALLS},
         "hints_followed_by_call_30m": followed,
         "calls_for_review": [{"session": c[0], "at": dt.datetime.fromtimestamp(c[1], KST).strftime("%Y-%m-%d %H:%M KST"),
                               "kind": c[2]} for c in sorted(calls, key=lambda c: c[1])],
@@ -307,8 +306,8 @@ def main(argv: list[str]) -> int:
             print(json.dumps(r, ensure_ascii=False, indent=1))
         else:
             print(f"최근 {days}일: 판정한 질문 {r['prompts_scored']} · 힌트 {r['hints']}({r['hint_sessions']}세션) · "
-                  f"원문 검색 호출 {r['calls']}({r['call_sessions']}세션, mcp {r['calls_by_kind']['mcp']} · "
-                  f"cli {r['calls_by_kind']['cli']}) · 힌트 뒤 30분 안 호출 {r['hints_followed_by_call_30m']}")
+                  f"원문 검색 호출 {r['calls']}({r['call_sessions']}세션, 곳간 {r['calls_by_kind']['gotgan']} · "
+                  f"MemPalace {r['calls_by_kind']['mempalace']}) · 힌트 뒤 30분 안 호출 {r['hints_followed_by_call_30m']}")
             for c in r["calls_for_review"]:
                 print(f"  - {c['at']} {c['kind']} {c['session']}")
         return 0
