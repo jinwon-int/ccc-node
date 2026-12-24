@@ -117,9 +117,9 @@ class GateTest(unittest.TestCase):
         self.conf_file = self.root / "etc/ccc-node/delegated-approval.conf"
         self.stop_file = self.root / "etc/ccc-node/delegated-approval.stop"
         self.ledger_file = self.root / "var/lib/ccc-relay/delegated-approval.jsonl"
-        self.secret = self.tmp / "broker.env"
-        self.secret.write_text("export A2A_EDGE_SECRET=s3cret\n")
-        self.secret.chmod(0o600)
+        self.broker_env = self.tmp / "broker.env"
+        self.broker_env.write_text("export A2A_EDGE_SECRET=s3cret\n")
+        self.broker_env.chmod(0o600)
         self.broker = Broker()
         self.addCleanup(self.broker.server.server_close)
         self.addCleanup(self.broker.server.shutdown)
@@ -129,7 +129,7 @@ class GateTest(unittest.TestCase):
 
     def conf(self, **changes):
         values = {**CONF, "notify_spool": str(self.spool), "broker_url": self.broker.url,
-                  "broker_env": str(self.secret), **changes}
+                  "broker_env": str(self.broker_env), **changes}
         self.conf_file.write_text("# test\n" + "".join(f"{k}={v}\n" for k, v in values.items() if v is not None))
         self.conf_file.chmod(0o644)
 
@@ -371,7 +371,7 @@ class GateTest(unittest.TestCase):
         self.refused("review-not-sent")
         self.gh["diff"] = "x" * 60_001
         self.refused("review-too-large")
-        self.secret.write_text("export A2A_EDGE_SECRET=wrong\n")
+        self.broker_env.write_text("export A2A_EDGE_SECRET=wrong\n")
         self.refused("review-unreadable")
 
     # --- approve-pr.sh says no ---
