@@ -233,6 +233,30 @@
       "reason": "generic CI-gate diagnosis and sanctioned admin-merge procedure surfaced only in the Claude harness; no codex counterpart"
     },
     {
+      "pattern": "skills/a2a-task-poll/**",
+      "compatibility": "claude-only",
+      "audience": "shared",
+      "reason": "Broker-neutral A2A dispatch/poll/verify checklist over the a2a-nexus agent manual; graduated from fleet-skills, no codex managed counterpart yet"
+    },
+    {
+      "pattern": "skills/node-provider-model-switch-validation/**",
+      "compatibility": "claude-only",
+      "audience": "shared",
+      "reason": "Operator pre-switch checklist for a node provider/model change; graduated from fleet-skills, no codex managed counterpart yet"
+    },
+    {
+      "pattern": "skills/gated-pr-approval-merge-and-web-deploy-verification/**",
+      "compatibility": "claude-only",
+      "audience": "shared",
+      "reason": "Guarded static-file swap after an exact-head merge (GNU coreutils script); graduated from fleet-skills, no codex managed counterpart yet"
+    },
+    {
+      "pattern": "skills/exact-commit-release-dispatch-guard/**",
+      "compatibility": "claude-only",
+      "audience": "shared",
+      "reason": "workflow_dispatch exact-commit guard around the gh CLI; graduated from fleet-skills, no codex managed counterpart yet"
+    },
+    {
       "pattern": "skills/staleness-threshold-empirical-calibration/**",
       "compatibility": "claude-only",
       "audience": "shared",
