@@ -32,6 +32,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 import secrets
 from typing import TYPE_CHECKING, Any, Mapping, Protocol
+from weakref import WeakValueDictionary
 
 from telegram_bot.core.answer_menu import ANSWER_NEEDED_ONE
 from telegram_bot.core.bot_ports import ProjectChatPort, SessionManagerPort
@@ -288,6 +289,16 @@ class DansoRecoveryFlowMixin:
                 and self._danso_recovery_route(user_id, chat_id) == route)
 
     # -- offers -----------------------------------------------------------------
+    def _danso_recovery_menu_lock(self, key: Any) -> asyncio.Lock:
+        """One menu at a time per conversation (#3331); an unused lock is dropped."""
+        locks: WeakValueDictionary[Any, asyncio.Lock] | None = self.__dict__.get('_danso_recovery_menu_locks')
+        if locks is None:
+            locks = self.__dict__['_danso_recovery_menu_locks'] = WeakValueDictionary()
+        lock = locks.get(key)
+        if lock is None:
+            lock = locks[key] = asyncio.Lock()
+        return lock
+
     async def _offer_danso_recovery_if_failed(
             self, response: ChatResponse, key: Any, user_id: int, chat_id: int) -> None:
         """#1690: recovery buttons follow a failed Danso turn.
@@ -376,26 +387,23 @@ class DansoRecoveryFlowMixin:
         auto_eligible, cooldown = self._danso_auto_resume_decision(
             key, current, snapshot, auto=auto, failure_code=failure_code,
             retry_after=retry_after, cooled=cooled)
-        # The menu for this exact journal may already be pending from before the
-        # restart (a cooperative pause ends its turn with `danso_task_paused`,
-        # which offers immediately). That dedup must not swallow an automatic
-        # resume: it suppresses a repeated *menu*, not a different action.
-        if (not force and not auto_eligible and current.get(NOTIFIED) == snapshot.fingerprint
-                and isinstance(current.get(OFFER), dict)
-                and current[OFFER].get('fingerprint') == snapshot.fingerprint):
-            return False
-        if not self._danso_recovery_guard(key, user_id, chat_id, epoch, route):
-            return False
         token = secrets.token_hex(12)
         offer = dict(token=token, session_id=sid, fingerprint=snapshot.fingerprint,
                      user_id=user_id, chat_id=chat_id, route=route)
-        saved = await self._session_manager.patch_session_if(
-            key, **binding(current), updates={OFFER: offer},
-            guard=lambda: self._danso_recovery_guard(key, user_id, chat_id, epoch, route),
-        )
-        if not saved:
-            return False
+
+        def guard() -> bool:
+            return self._danso_recovery_guard(key, user_id, chat_id, epoch, route)
+
+        async def save_offer() -> bool:
+            saved: bool = guard() and await self._session_manager.patch_session_if(
+                key, **binding(current), updates={OFFER: offer}, guard=guard)
+            return saved
+
+        # The automatic resume stays outside the menu lock: it runs the whole
+        # resumed turn, whose own failure offer comes back here for this key.
         if auto_eligible:
+            if not await save_offer():
+                return False
             resumed = await self._auto_resume_danso_recovery(
                 key, user_id, chat_id, token, epoch, route, snapshot, offer,
                 failure_code=failure_code)
@@ -403,6 +411,32 @@ class DansoRecoveryFlowMixin:
                 return resumed
             # #3171: a failed turn that could not resume automatically still
             # gets the ordinary menu right away instead of nothing.
+        # #3331: NOTIFIED is written only after a successful send, so an offer
+        # that overlaps one still being sent waits here and then sees its result.
+        async with self._danso_recovery_menu_lock(key):
+            if not auto_eligible:
+                # The menu for this exact journal may already be pending from before the
+                # restart (a cooperative pause ends its turn with `danso_task_paused`,
+                # which offers immediately). That dedup must not swallow an automatic
+                # resume: it suppresses a repeated *menu*, not a different action.
+                latest = await self._session_manager.get_session(key)
+                if (not force and latest.get(NOTIFIED) == snapshot.fingerprint
+                        and isinstance(latest.get(OFFER), dict)
+                        and latest[OFFER].get('fingerprint') == snapshot.fingerprint):
+                    return False
+                # Bound to the session as read before the wait: the save still
+                # fails if another offer replaced it in between.
+                if not await save_offer():
+                    return False
+            return await self._deliver_danso_recovery_menu(
+                key, user_id, chat_id, epoch, route, snapshot, offer, cooldown)
+
+    async def _deliver_danso_recovery_menu(
+        self, key: Any, user_id: int, chat_id: int, epoch: int, route: Route,
+        snapshot: RecoverySnapshot, offer: dict[str, Any], cooldown: int,
+    ) -> bool:
+        """Send the stored offer's menu, then mark it NOTIFIED; the caller holds the menu lock."""
+        token = offer['token']
         try:
             offer_text = snapshot.render()
             if cooldown:
@@ -417,7 +451,7 @@ class DansoRecoveryFlowMixin:
             logger.warning('Danso recovery delivery failed: %s', type(error).__name__)
             return False
         await self._session_manager.patch_session_if(
-            key, expected={OFFER: offer, 'session_id': sid, 'provider': 'danso'},
+            key, expected={OFFER: offer, 'session_id': offer['session_id'], 'provider': 'danso'},
             updates={NOTIFIED: snapshot.fingerprint},
         )
         if cooldown:
