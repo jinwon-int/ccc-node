@@ -243,7 +243,32 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 120
+        },
+        "effort": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "description": "Effort level the lane wrapper pinned for the target CLI (#325 Q1). Absent on runs recorded before it was pinned."
+        },
+        "maxOutputTokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000,
+          "description": "Output-token cap the lane wrapper pinned for the target CLI (#325 Q1). Recorded together with effort."
         }
+      },
+      "dependentRequired": {
+        "effort": [
+          "maxOutputTokens"
+        ],
+        "maxOutputTokens": [
+          "effort"
+        ]
       }
     }
   }
