@@ -218,7 +218,13 @@ def _retry_after_iso(error_class: str, fail_count: int) -> str:
     return delay_until.isoformat().replace("+00:00", "Z")
 
 
-def _error_class_from_state(pending_root: Path) -> str:
+def _error_class_from_state(pending_root: Path, *, since: datetime) -> str:
+    """Failure class recorded by the attempt that began at ``since``.
+
+    The state file outlives the attempt that wrote it. An attempt that failed
+    without recording anything must not inherit an older attempt's class: a
+    stale ``weekly_limit`` also postponed the retry to the next day (#3347).
+    """
     path = pending_root.parent / "distill-last-error.json"
     env_dir = os.environ.get("CCC_STATE_DIR")
     if env_dir:
@@ -227,7 +233,14 @@ def _error_class_from_state(pending_root: Path) -> str:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return "extract_failed"
-    klass = payload.get("class") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        return "extract_failed"
+    stamp = payload.get("at")
+    recorded_at = _parse_iso(stamp) if isinstance(stamp, str) else None
+    # provider-guard.sh stamps whole seconds, so compare at that resolution.
+    if recorded_at is None or recorded_at < since.replace(microsecond=0):
+        return "extract_failed"
+    klass = payload.get("class")
     if isinstance(klass, str) and _ERROR_CLASS_RE.fullmatch(klass):
         return klass
     return "extract_failed"
@@ -497,6 +510,12 @@ def _child_environment(record: Mapping[str, Any]) -> dict[str, str]:
         }
     )
     env.pop("CLAUDE_DISTILL_INFLIGHT", None)
+    # A bridge session's SessionStart can launch this drain, and the bridge
+    # marks its sessions so distill.sh leaves them to the bridge. That marker
+    # describes the launching session, not the queued one: bridge sessions are
+    # filtered out before enqueue, so every queued job belongs to the hook.
+    # Inherited, it made distill.sh exit 0 before doing any work (#3347).
+    env.pop("CCC_BRIDGE_DISTILL_MANAGED", None)
     # #2310 L1: the job's capture time, stamped into the resume.md header so
     # the bridge sink orders a hook resume by it instead of by file mtime
     # (= when extraction finished). It is the record's created_at: the moment
@@ -618,6 +637,7 @@ def _run(args: argparse.Namespace) -> int:
             raise ValueError("invalid_reentry_script")
         home = os.environ.get("HOME")
         stable_cwd = home if home and Path(home).is_dir() else "/"
+        started_at = datetime.now(timezone.utc)
         result = subprocess.run(
             ["bash", str(script), "recovery"],
             env=_child_environment(record),
@@ -634,7 +654,9 @@ def _run(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 return DEAD_EXIT
-            journal.mark_retry(record_id, _error_class_from_state(journal.root))
+            journal.mark_retry(
+                record_id, _error_class_from_state(journal.root, since=started_at)
+            )
             return 1
         journal.complete_claimed(record_id)
         return 0

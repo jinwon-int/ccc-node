@@ -272,6 +272,70 @@ def test_successful_run_still_completes_and_leaves_no_dead_letter(
     assert not (journal.root / "dead").exists()
 
 
+def test_replay_from_a_bridge_session_reaches_the_distill_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3347: the launching bridge session's marker must not stop the replay.
+
+    Runs the real distill.sh. A provider cooldown stops the pipeline right
+    after it starts, so no model is called.
+    """
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text("body", encoding="utf-8")
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "distill.cooldown").write_text(
+        '{"class":"rate_limited","until":"2099-01-01T00:00:00Z"}', encoding="utf-8"
+    )
+    journal = pending.PendingV1Journal(state / "distill-pending")
+    journal.initialize()
+    job_id, _ = journal.enqueue(dict(record(transcript), created_at=_fresh_created_at()))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CCC_STATE_DIR", str(state))
+    monkeypatch.setenv("CCC_BRIDGE_DISTILL_MANAGED", "1")
+    monkeypatch.delenv("CLAUDE_DISTILL_INFLIGHT", raising=False)
+    monkeypatch.delenv("CCC_AUTONOMY", raising=False)
+    script = ADAPTER_PATH.parents[1] / "distill.sh"
+
+    pending.main(["run", str(journal.root), str(journal.record_path(job_id)), str(script)])
+
+    log = state / "distill.log"
+    assert log.is_file(), "distill.sh exited before the pipeline started"
+    assert "extract skipped reason=provider-cooldown" in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("worker", "expected"),
+    [
+        ("exit 1", "extract_failed"),
+        (
+            'printf \'{"class":"weekly_limit","ec":1,"at":"%s"}\' '
+            '"$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$CCC_STATE_DIR/distill-last-error.json"; exit 1',
+            "weekly_limit",
+        ),
+    ],
+    ids=["stale-class-ignored", "own-class-kept"],
+)
+def test_retry_uses_only_the_class_recorded_by_its_own_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker: str, expected: str
+) -> None:
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text("body", encoding="utf-8")
+    journal = pending.PendingV1Journal(tmp_path / "queue")
+    journal.initialize()
+    job_id, _ = journal.enqueue(dict(record(transcript), created_at=_fresh_created_at()))
+    (tmp_path / "distill-last-error.json").write_text(
+        '{"class":"weekly_limit","ec":1,"at":"2026-08-01T00:00:00Z"}', encoding="utf-8"
+    )
+    monkeypatch.setenv("CCC_STATE_DIR", str(tmp_path))
+    script = _write_script(tmp_path / "worker.sh", worker)
+
+    rc = pending.main(["run", str(journal.root), str(journal.record_path(job_id)), str(script)])
+
+    assert rc == 1
+    assert journal.read(job_id)["last_error_class"] == expected
+
+
 def test_child_capture_time_is_the_record_enqueue_time_never_inherited(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
