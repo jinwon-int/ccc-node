@@ -1,0 +1,1 @@
+- **gotgan: a search narrowed by date or speaker is fast again (#3131).** `gotgan.py search --since/--until/--role` (and a room filter) made SQLite run the word search again for every message in the range: up to a minute on a store of 34,000 messages, and slower with each one added. The word search now runs once and the range is applied to its hits (0.3 s, same results).
