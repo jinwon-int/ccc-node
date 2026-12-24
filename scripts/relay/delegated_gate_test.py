@@ -113,7 +113,7 @@ class GateTest(unittest.TestCase):
 
     def add_row(self, **row):
         self.ledger_file.parent.mkdir(parents=True, exist_ok=True)
-        base = {"event": "approved", "repo": REPO, "pr": 5, "head": OTHER, "ts_epoch": time.time() - 60,
+        base = {"event": "intent", "repo": REPO, "pr": 5, "head": OTHER, "ts_epoch": time.time() - 60,
                 "issue_refs": [], "additions": 1, "deletions": 0, "reviewer_node": "node2"}
         with open(self.ledger_file, "a") as handle:
             handle.write(json.dumps({**base, **row}) + "\n")
@@ -265,6 +265,11 @@ class GateTest(unittest.TestCase):
         code, out = self.approve(FAKE_APPROVE_FAIL="0")
         self.assertEqual((code, out["reason"]), (75, "approve-failed"))
         self.assertEqual([r["event"] for r in self.ledger()], ["intent"])
+        # it may have reached GitHub all the same: the owner's list names it, and a revert counts
+        self.assertEqual(self.run_gate("digest")[1]["digest"], 1)
+        self.assertIn("확인 필요", self.notices()[0]["text"])
+        self.assertEqual(self.approve()[0], 0)
+        self.assertEqual(self.run_gate("digest")[1]["digest"], 1)
 
     # --- automatic stop ---
 

@@ -162,6 +162,18 @@ def append_ledger(event: str, **fields) -> None:
         raise Fault("ledger") from exc
 
 
+def given(ledger: list[dict]) -> list[dict]:
+    """Every approval that was sent, one row per head. ``intent`` is written before sending, so an
+    approval whose answer was lost is here too, with ``confirmed`` false."""
+    done = {(r["repo"], r["pr"], r["head"]) for r in ledger if r.get("event") == "approved"}
+    rows = {}
+    for row in ledger:
+        if row.get("event") == "intent":
+            key = (row["repo"], row["pr"], row["head"])
+            rows[key] = {**row, "confirmed": key in done}
+    return list(rows.values())
+
+
 @contextlib.contextmanager
 def locked():
     """One decision at a time, so two requests cannot both pass the same 24-hour limit."""
@@ -255,14 +267,13 @@ def recent_approvals(rules, repo: str, pr: int, merged: list[dict], ledger: list
              "deletions": m["deletions"], "issue_refs": rules.issue_refs(m["title"], repo)}
             for m in merged]
     seen = {m["number"] for m in merged} | {pr}
-    rows += [r for r in ledger if r.get("event") == "approved" and r.get("repo") == repo
-             and r.get("pr") not in seen and now - r["ts_epoch"] <= DAY]
+    rows += [r for r in given(ledger) if r["repo"] == repo and r["pr"] not in seen and now - r["ts_epoch"] <= DAY]
     return rows
 
 
 def find_revert(repo: str, merged: list[dict], ledger: list[dict]) -> dict | None:
     """A merged PR that reverts one approved here and was not already the reason for a stop."""
-    ours = {r["pr"] for r in ledger if r.get("event") == "approved" and r.get("repo") == repo}
+    ours = {r["pr"] for r in given(ledger) if r["repo"] == repo}
     handled = {r.get("revert_pr") for r in ledger if r.get("event") == "stop" and r.get("repo") == repo}
     shas = {(m.get("mergeCommit") or {}).get("oid", ""): m["number"] for m in merged if m["number"] in ours}
     titles = {f'Revert "{m["title"]}"': m["number"] for m in merged if m["number"] in ours}
@@ -362,7 +373,7 @@ def call_approve(evidence: dict, dry_run: bool) -> None:
 
 def digest_overdue(ledger: list[dict], now: float) -> bool:
     last = max((r["ts_epoch"] for r in ledger if r.get("event") == "digest"), default=0.0)
-    waiting = [r["ts_epoch"] for r in ledger if r.get("event") == "approved" and r["ts_epoch"] > last]
+    waiting = [r["ts_epoch"] for r in given(ledger) if r["ts_epoch"] > last]
     return bool(waiting) and now - min(waiting) > DIGEST_OVERDUE
 
 
@@ -395,15 +406,16 @@ def cmd_digest(conf: dict) -> dict:
     """Once a day: look for reverts everywhere, then tell the owner what was approved."""
     ledger, now = read_ledger(), time.time()
     os.environ["GH_CONFIG_DIR"] = profile("jinon86")
-    recent = {r["repo"] for r in ledger if r.get("event") == "approved" and now - r["ts_epoch"] <= REVERT_WINDOW}
+    recent = {r["repo"] for r in given(ledger) if now - r["ts_epoch"] <= REVERT_WINDOW}
     for repo in sorted(recent):
         revert = find_revert(repo, merged_since(repo, now), ledger)
         if revert:
             stop(conf, "revert", "digest", **revert)
     last = max((r["ts_epoch"] for r in ledger if r.get("event") == "digest"), default=0.0)
-    rows = [r for r in ledger if r.get("event") == "approved" and r["ts_epoch"] > last]
+    rows = [r for r in given(ledger) if r["ts_epoch"] > last]
     if rows:
-        lines = [f"- https://github.com/{r['repo']}/pull/{r['pr']} (검토: {r['reviewer_node']})" for r in rows]
+        lines = [f"- https://github.com/{r['repo']}/pull/{r['pr']} (검토: {r['reviewer_node']})"
+                 + ("" if r["confirmed"] else " — 승인이 들어갔는지 확인 필요") for r in rows]
         notify(conf, "DelegatedApprovalDigest",
                f"위임으로 승인한 문서·시험 PR {len(rows)}건입니다.\n" + "\n".join(lines)
                + "\n위임을 멈추려면 「위임 멈춤」이라고 답해 주세요.")

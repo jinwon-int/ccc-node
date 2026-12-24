@@ -73,7 +73,7 @@ already stopped it does not stop it again.
 |---|---|
 | `/etc/ccc-node/delegated-approval.conf` | `root:root 0644`, `KEY=VALUE` lines, below |
 | `/etc/ccc-node/delegated-approval.stop` | present = off |
-| `/var/lib/ccc-relay/delegated-approval.jsonl` | `0600`, append-only: `intent` before and `approved` after each approval, `stop`, `digest`. No PR text |
+| `/var/lib/ccc-relay/delegated-approval.jsonl` | `0600`, append-only: `intent` before and `approved` after each approval, `stop`, `digest`. An `intent` without `approved` means the answer was lost: the daily list says so, and limits and reverts count it. No PR text |
 
 ```
 A2A_DELEGATED_APPROVAL=on          # anything else = off
