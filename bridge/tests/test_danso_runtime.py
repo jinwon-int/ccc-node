@@ -1947,7 +1947,7 @@ async def test_recovery_dispatch_guard_rechecked_after_native_preparation(config
     allowed = True
     session.set_dispatch_guard(lambda: allowed)
 
-    async def load_context():
+    async def load_context(_message):
         nonlocal allowed
         allowed = False
         return None

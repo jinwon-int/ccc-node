@@ -9,6 +9,7 @@ from typing import Awaitable, Callable, Mapping
 
 from telegram_bot.core.answer_format import question_rule
 from telegram_bot.core.danso_context_budget import FILE_LIMIT, MIN_MEMORY_FILE, memory_file_budget
+from telegram_bot.core.danso_recall_hint import hint_reserve, recall_hint
 from telegram_bot.core.danso_worker import _read, _stop, _wait_owned
 from telegram_bot.core.memory_audience import MemoryAudience
 from telegram_bot.utils.config import Settings
@@ -40,9 +41,9 @@ def _rule_reserve() -> int:
 
 
 def _memory_budget(settings: Settings) -> int | None:
-    """Room for caller memory once the question rule has its place (#3230, #3244); None if unknown."""
+    """Room for caller memory once the question rule and a recall hint have theirs (#3230, #3244, #3131)."""
     room = _context_room(settings)
-    return None if room is None else room - _rule_reserve()
+    return None if room is None else room - _rule_reserve() - hint_reserve(settings)
 
 
 def _context_file_limit(settings: Settings) -> int:
@@ -55,21 +56,22 @@ def report_style_context_loader(
     settings: Settings,
     root: Path,
     memory_loader: Callable[[], Awaitable[Path | None]] | None = None,
-) -> Callable[[], Awaitable[Path | None]]:
-    """Compose the question rule and style before untrusted memory; keep every audience file separate.
+) -> Callable[..., Awaitable[Path | None]]:
+    """Compose the question rule, recall hint and style before untrusted memory; keep every audience file separate.
 
     Invoked for every native dispatch, including resumed turns. The question rule
     (#3244) comes first so a long operator-rules file cannot bury it; memory is
     sized to leave it room. The optional style never requires memory mode or
     access to the private provider HOME, and is the first thing dropped when the
-    file would not fit.
+    file would not fit; the recall hint (#3131) for the turn's ``message`` is next.
     """
-    async def load_context() -> Path | None:
+    async def load_context(message: str = "") -> Path | None:
         memory = await memory_loader() if memory_loader is not None else None
         rule = question_rule(os.environ)
         style = read_report_style(Path(settings.claude_settings_path).expanduser().parent,
                                   environ=os.environ)
-        if not rule and not style:
+        hint = await recall_hint(settings, message)
+        if not rule and not style and not hint:
             return memory
         tail: list[str] = []
         if memory is not None:
@@ -82,6 +84,8 @@ def report_style_context_loader(
             return len("\n\n".join(parts).encode("utf-8")) <= limit
 
         head = [rule] if rule else []
+        if hint and fits([*head, hint, *tail]):
+            head.append(hint)
         if style and fits([*head, style, *tail]):
             head.append(style)
         if not head or not fits([*head, *tail]):

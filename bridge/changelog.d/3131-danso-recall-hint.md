@@ -1,0 +1,1 @@
+- **Danso turns get the recall hint too (#3131).** Danso runs no Claude hooks, so the bridge runs the installed `recall_hint.py` on the owner's message before each Danso turn and adds its line to that turn's system-context file. It fails open, uses the same kill switches, and takes effect after a bridge restart.

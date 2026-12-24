@@ -653,7 +653,7 @@ class DansoRuntime:
                  timeout_seconds: int = 300, provider_timeout_seconds: int = 180, max_turns: int = 16,
                  max_output_tokens: int = 16384,
                  compact_at_bytes: int | None = None, sandbox: str = "host",
-                 system_context_loader: Callable[[], Awaitable[Path | None]] | None = None,
+                 system_context_loader: Callable[[str], Awaitable[Path | None]] | None = None,
                  outer_timeout_seconds: float | None = None,
                  tool_home: str | Path | None = None,
                  long_task: bool = False, task_stage_requests: int = 16, task_max_requests: int = 1024,
@@ -1061,8 +1061,10 @@ class DansoSession:
                 if r.native_memory_args:
                     command += list(r.native_memory_args)
                 if r.system_context_loader is not None:
+                    # The loader sees the owner's words, never the resume control token.
+                    owner_message = '' if message == TASK_RESUME_CONTROL else message
                     self._bootstrap_task = asyncio.create_task(cast(
-                        Coroutine[Any, Any, Path | None], r.system_context_loader()))
+                        Coroutine[Any, Any, Path | None], r.system_context_loader(owner_message)))
                     context_file = await self._bootstrap_task
                     self._bootstrap_task = None
                     if context_file is not None:
