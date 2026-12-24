@@ -1,0 +1,14 @@
+2026-12-24T13:33:30Z start trigger=sessionend dryrun=0 pid=592162
+2026-12-24T13:33:30Z transcript=/root/work/ccc-3347/.pending-drain-test.S7KXuK/projects/-root-workspace/sess-stamp.jsonl session=sess-stamp source_cwd=/root/workspace source_project=-root-workspace
+2026-12-24T13:33:31Z enqueued job=9bcecf199e3658515c3da590b4655d787f5b0cdc121486fc5b866536e569b730 trigger=sessionend
+2026-12-24T13:33:31Z spawned bg pid=592341 mode=setsid
+claude -p attempt 1 failed (ec=9) or empty result
+extract_error_class=extract_failed
+2026-12-24T13:33:31Z extract failed ec=1 trigger=sessionend pid=592396 elapsed_s=0
+2026-12-24T13:33:31Z [pending-worker] pending retained reason=pipeline-failed job=9bcecf199e3658515c3da590b4655d787f5b0cdc121486fc5b866536e569b730 class=extract_failed
+2026-12-24T13:33:32Z [pending-drain] spawned job=9bcecf199e3658515c3da590b4655d787f5b0cdc121486fc5b866536e569b730 pid=592710 mode=setsid
+2026-12-24T13:33:32Z [pending-drain] started=1
+local-memory: committed action=b61d1ca0f652df74869532a431fb4796 targets=resume.md
+2026-12-24T13:33:33Z wiki-queue skipped reason=disabled
+2026-12-24T13:33:33Z done trigger=sessionend pid=592785 elapsed_s=1
+2026-12-24T13:33:33Z [pending-worker] pending completed job=9bcecf199e3658515c3da590b4655d787f5b0cdc121486fc5b866536e569b730

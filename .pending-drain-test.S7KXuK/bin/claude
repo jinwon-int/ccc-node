@@ -1,0 +1,22 @@
+#!/usr/bin/bash
+mode="$(cat "${CLAUDE_STUB_MODE_FILE:?}" 2>/dev/null || printf success)"
+cat >/dev/null
+printf '%s|%s|%s\n' "${CCC_MEMORY_AUDIENCE_SCOPED-unset}" \
+  "${CCC_MEMORY_AUDIENCE-unset}" "${CCC_MEMORY_SCOPE-unset}" \
+  > "${CLAUDE_STUB_ENV_FILE:?}"
+case "$mode" in
+  sleep)
+    # procps is absent in the Docker runner; Python is already a runtime
+    # requirement of the journal adapter and exposes the process group portably.
+    python3 -c 'import os; print(os.getpgrp())' > "${CLAUDE_STUB_PGID_FILE:?}"
+    sleep 30
+    ;;
+  fail) exit 9 ;;
+  nologin)
+    printf '%s\n' 'Not logged in · Please run /login'
+    exit 1
+    ;;
+  *)
+    printf '%s' '{"honcho":[],"wiki_candidates":[],"resume":{"last_activity":"ok","pending_action":"","awaiting_user":false,"open_question":"","next_step":"","evidence":[]}}'
+    ;;
+esac
