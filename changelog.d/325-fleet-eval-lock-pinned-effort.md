@@ -1,0 +1,1 @@
+- **The fleet-eval lock moves to agent-olympics `a7a29a81` (agent-olympics#325).** Runs recorded from now on pin the target's effort (`high`) and output-token cap (32000) and store both in every record; `gate` refuses two runs whose recorded values differ. The 43 items are unchanged, and runs recorded before this still compare (their conditions show as `unrecorded`).

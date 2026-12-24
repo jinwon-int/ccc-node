@@ -9,6 +9,7 @@
  *     [--family <f>]... [--attempts 3] [--timeout-ms 120000]
  *     [--out fixtures/fleet-eval/runs] [--qset-commit <sha>] [--run-suffix <s>]
  *     [--subject-repo <owner/repo> --overlay <file>]
+ *     [--target-effort <level> --target-max-output-tokens <n>]
  *   node scripts/fleet-eval.js gate --baseline <run.jsonl> --candidate <run.jsonl> [--json]
  *
  * `run` loads the active Q-set items, sends each item's prompt to the target
@@ -30,6 +31,10 @@
  *            when an operator runs it explicitly. With --overlay the child also
  *            gets FLEET_EVAL_OVERLAY=<absolute path>, so the lane wrapper hands
  *            the target the same file whose sha256 the records carry.
+ *            With --target-effort/--target-max-output-tokens the child gets
+ *            FLEET_EVAL_EFFORT/FLEET_EVAL_MAX_OUTPUT_TOKENS and every record's
+ *            target carries the same two values, so the wrapper pins what the
+ *            record says (#325). `gate` refuses runs whose recorded values differ.
  *
  * Exit codes: 0 ok / gate passed, 1 gate failed, 2 usage or input error.
  */
@@ -53,6 +58,10 @@ const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MIN_GATED_ITEMS = 8;
 const LANE_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+// Target conditions a lane wrapper pins (#325 Q1, 2026-12-14): the CLI's effort
+// level and its output-token cap. run-record.schema.json lane.effort/maxOutputTokens.
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const MAX_OUTPUT_TOKENS_LIMIT = 1000000;
 
 class UsageError extends Error {}
 
@@ -429,6 +438,10 @@ function itemOutcomes(records) {
   if (lanes.size !== 1) throw new UsageError(`run file mixes target lanes: ${[...lanes]}`);
   const subjects = new Set(records.map((r) => subjectKey(r.subject)));
   if (subjects.size !== 1) throw new UsageError(`run file mixes subjects: ${[...subjects]}`);
+  const conditions = new Set(records.map((r) => conditionsKey(targetConditions(r.target))));
+  if (conditions.size !== 1) {
+    throw new UsageError(`run file mixes target conditions: ${[...conditions].join(', ')}`);
+  }
   const out = new Map();
   for (const r of records) {
     const cur = out.get(r.itemId) || {
@@ -451,12 +464,27 @@ function itemOutcomes(records) {
     runId: [...runIds][0],
     lane: [...lanes][0],
     subject: records[0].subject || null,
+    conditions: targetConditions(records[0].target),
     items: out,
   };
 }
 
 function subjectKey(subject) {
   return subject ? `${subject.repo}@${subject.overlaySha256}` : 'none';
+}
+
+/** The pinned target conditions a record carries, or null (runs before #325 Q1 record none). */
+function targetConditions(target) {
+  if (!target || (target.effort === undefined && target.maxOutputTokens === undefined)) {
+    return null;
+  }
+  return { effort: target.effort ?? null, maxOutputTokens: target.maxOutputTokens ?? null };
+}
+
+function conditionsKey(conditions) {
+  return conditions
+    ? `effort=${conditions.effort} max_output_tokens=${conditions.maxOutputTokens}`
+    : 'unrecorded';
 }
 
 function rate(passed, total) {
@@ -503,6 +531,18 @@ function gate(baselineRecords, candidateRecords, items) {
   if (baseRepo !== candRepo) {
     throw new UsageError(
       `subjects differ: baseline ${baseRepo || 'none'}, candidate ${candRepo || 'none'}`
+    );
+  }
+  // Pinned conditions must match when both runs record them. A run from before
+  // they were recorded compares as before; the report says which side is unknown.
+  if (
+    base.conditions &&
+    cand.conditions &&
+    conditionsKey(base.conditions) !== conditionsKey(cand.conditions)
+  ) {
+    throw new UsageError(
+      `target conditions differ: baseline ${conditionsKey(base.conditions)}, ` +
+        `candidate ${conditionsKey(cand.conditions)}`
     );
   }
   const counts = activeCounts(items);
@@ -588,6 +628,10 @@ function gate(baselineRecords, candidateRecords, items) {
       baseline: base.subject,
       candidate: cand.subject,
     },
+    conditions: {
+      baseline: base.conditions,
+      candidate: cand.conditions,
+    },
     families: rows,
     overall,
     excluded,
@@ -651,6 +695,8 @@ const RUN_KEYS = new Set([
   'qset-dir',
   'subject-repo',
   'overlay',
+  'target-effort',
+  'target-max-output-tokens',
 ]);
 const GATE_KEYS = new Set(['baseline', 'candidate', 'qset-dir', 'json']);
 
@@ -681,6 +727,28 @@ async function cmdRun(opts, log) {
     }
     overlay = { file, sha: fileSha256(file) };
   }
+  if ((opts['target-effort'] === undefined) !== (opts['target-max-output-tokens'] === undefined)) {
+    throw new UsageError('--target-effort and --target-max-output-tokens go together');
+  }
+  let conditions = null;
+  if (opts['target-effort'] !== undefined) {
+    if (!EFFORTS.includes(opts['target-effort'])) {
+      throw new UsageError(`--target-effort must be one of ${EFFORTS.join('|')}`);
+    }
+    conditions = {
+      effort: opts['target-effort'],
+      maxOutputTokens: intOpt(opts, 'target-max-output-tokens', null, 1, MAX_OUTPUT_TOKENS_LIMIT),
+    };
+  }
+  const childEnv = {
+    ...(overlay ? { FLEET_EVAL_OVERLAY: overlay.file } : {}),
+    ...(conditions
+      ? {
+          FLEET_EVAL_EFFORT: conditions.effort,
+          FLEET_EVAL_MAX_OUTPUT_TOKENS: String(conditions.maxOutputTokens),
+        }
+      : {}),
+  };
   let adapter;
   if (opts.adapter === 'stub') {
     if (!opts['stub-outputs']) throw new UsageError('--adapter stub needs --stub-outputs');
@@ -690,7 +758,7 @@ async function cmdRun(opts, log) {
     adapter = commandAdapter(
       opts.command,
       opts['command-arg'],
-      overlay ? { FLEET_EVAL_OVERLAY: overlay.file } : null
+      Object.keys(childEnv).length ? childEnv : null
     );
   } else {
     throw new UsageError('--adapter must be stub or command');
@@ -709,7 +777,12 @@ async function cmdRun(opts, log) {
   const result = await runEval({
     items,
     adapter,
-    target: { lane: opts['target-lane'], model: opts['target-model'], adapter: adapter.name },
+    target: {
+      lane: opts['target-lane'],
+      model: opts['target-model'],
+      adapter: adapter.name,
+      ...(conditions || {}),
+    },
     families: opts.family,
     attempts: intOpt(opts, 'attempts', DEFAULT_ATTEMPTS, 1, MAX_ATTEMPTS),
     timeoutMs: intOpt(opts, 'timeout-ms', DEFAULT_TIMEOUT_MS, 1, 3600000),
@@ -747,6 +820,10 @@ function cmdGate(opts, log) {
   } else {
     log(`gate ${report.pass ? 'PASS' : 'FAIL'} lane=${report.lane}`);
     log(`baseline ${report.baselineRunId} -> candidate ${report.candidateRunId}`);
+    log(
+      `conditions ${conditionsKey(report.conditions.baseline)} -> ` +
+        `${conditionsKey(report.conditions.candidate)}`
+    );
     for (const r of report.families) {
       log(
         `${r.gated ? 'GATED' : 'info '} ${r.family}: ${pct(r.baseline)} -> ${pct(r.candidate)}` +
