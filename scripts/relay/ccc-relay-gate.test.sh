@@ -22,7 +22,7 @@ ok() {
 SD="$TMP/relay"; mkdir "$SD"; chmod 755 "$SD"
 CALLS="$TMP/calls"; GLOG="$TMP/gate.log"; CONF="$TMP/relay-gate.conf"
 WIKI=/srv/example/wiki
-for v in approve-pr approve-deployment merge-pr repo-hygiene; do
+for v in approve-pr approve-deployment merge-pr repo-hygiene approve-pr-delegated delegated-stop; do
   cat >"$SD/$v.sh" <<EOF
 #!/usr/bin/env bash
 printf '$v'; for a in "\$@"; do printf ' [%s]' "\$a"; done; printf '\n'
@@ -76,6 +76,10 @@ ok "forced merge-pr argv" out_is "merge-pr [jinwon-int/ccc-node] [12] [abc] [jin
 forced "ccc-relay-gate approve-deployment jinwon-int/x 99 release abc .github/workflows/release.yml main workflow_dispatch /cfg 0 jinon86 node1"; RC=$?
 ok "forced approve-deployment rc" rc_is 0
 ok "forced approve-deployment ran" calls_has "approve-deployment 11"
+forced "ccc-relay-gate approve-pr-delegated jinwon-int/x 12 abc 0"; RC=$?
+ok "forced approve-pr-delegated argv" out_is "approve-pr-delegated [jinwon-int/x] [12] [abc] [0]"
+forced "ccc-relay-gate delegated-stop node1 hold"; RC=$?
+ok "forced delegated-stop argv" out_is "delegated-stop [node1] [hold]"
 forced "ccc-relay-gate repo-hygiene jinon86 0 owner/repo: owner/two:stable,release"; RC=$?
 ok "forced repo-hygiene argv" out_is "repo-hygiene [jinon86] [0] [owner/repo:] [owner/two:stable,release]"
 ok "gate logs verb and count only" grep -q '^verb=repo-hygiene args=4 mode=forced$' "$GLOG"

@@ -815,6 +815,22 @@ instruction, with no owner sign-off on the author.
   The one way to authorize a merge *and* its follow-up deploy steps with a
   single phrase is the conditional bundle below.
 
+### Delegated approval of docs/test-only PRs (#2137) — off until the owner announces it
+
+While it is off, skip this and ask the owner as above. Once the owner has said it is on, a PR that
+changes only documents and tests may first go to the relay gate:
+
+1. Put `<!-- delegated-approval:v1 author-node=<this node> -->` alone on a line of the PR body.
+2. Another node reads the diff at the exact head and comments, first line
+   `<!-- delegated-review:v1 node=<that node> head=<sha> verdict=pass|fail -->`. Never write
+   another node's review for it.
+3. `bash "$RELAY_FLOW_DIR/approve-delegated.sh" --repo … --pr <n> --expected-head "$head_sha"`.
+   Exit `0`: approved, land it as usual, pinned to the head. Exit `75` or anything else: ask the owner.
+
+When the owner answers 「위임 멈춤」, or `hold` to a delegated PR, run
+`approve-delegated.sh --stop hold --node <this node>` at once. Only the owner has it switched on
+again. Rules and refusal codes: `docs/delegated-approval-gate.md`.
+
 ## Conditional bundled approval (#2617)
 
 A change that needs several approval-gated steps in sequence — typically

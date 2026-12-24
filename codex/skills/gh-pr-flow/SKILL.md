@@ -337,6 +337,22 @@ only measures agreement with the human decision for the 14-day Q5 review
 (`delegated_approval_shadow.py summary --days 14`). `CCC_DELEGATED_SHADOW=0`
 turns it off. Details: `docs/delegated-approval-shadow.md`.
 
+### Delegated approval of docs/test-only PRs (#2137) — off until the owner announces it
+
+While it is off, skip this and ask the owner as above. Once the owner has said it is on, a PR that
+changes only documents and tests may first go to the relay gate:
+
+1. Put `<!-- delegated-approval:v1 author-node=<this node> -->` alone on a line of the PR body.
+2. Another node reads the diff at the exact head and comments, first line
+   `<!-- delegated-review:v1 node=<that node> head=<sha> verdict=pass|fail -->`. Never write
+   another node's review for it.
+3. `bash "${CODEX_HOME:-$HOME/.codex}/skills/gh-pr-flow/scripts/approve-delegated.sh" --repo … --pr <n> --expected-head "$head_sha"`.
+   Exit `0`: approved, land it as usual, pinned to the head. Exit `75` or anything else: ask the owner.
+
+When the owner answers 「위임 멈춤」, or `hold` to a delegated PR, run
+`approve-delegated.sh --stop hold --node <this node>` at once. Only the owner has it switched on
+again. Rules and refusal codes: `docs/delegated-approval-gate.md`.
+
 ## Standing approval for mechanical fleet-skills promote PRs (#2239 L3)
 
 The single exception to per-invocation fresh approval. It exists only while
