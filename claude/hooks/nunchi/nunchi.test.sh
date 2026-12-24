@@ -261,7 +261,7 @@ ok "pre-P1-4 DB backfilled on open (decision=static, context=live-check)" '[ "$m
 # snapshot: static rows keep their old shape; live-check group carries ⟳ + legend
 CCC_NODE=nosuk payload m3 context node "곽가 로컬 게이트는 CI와 커버리지 페리티가 다르다" | CCC_NODE=nosuk python3 "$NP" ingest - >/dev/null
 python3 "$NP" snapshot --limit 25 >/dev/null
-ok "static row keeps legacy snapshot shape" 'grep -q "^- (seo-jin-on/decision) 사용자는 근거 있는 결정을 선호한다$" "$NUNCHI_SNAPSHOT"'
+ok "static row keeps its shape and ends with the record date (#3287)" 'grep -qE "^- \(seo-jin-on/decision\) 사용자는 근거 있는 결정을 선호한다 \([0-9]{2}-[0-9]{2} 기록\)$" "$NUNCHI_SNAPSHOT"'
 ok "live-check row grouped with ⟳ marker" 'grep -q "^- ⟳ (nosuk/context) 곽가 로컬 게이트" "$NUNCHI_SNAPSHOT"'
 ok "live-check legend line present with count" 'grep -q "⟳ live-check .*단정 전 실측(#1264 P1-4)" "$NUNCHI_SNAPSHOT"'
 ok "volatile row also lands in the ⟳ group" 'grep -q "^- ⟳ (nosuk/task-progress) 워커 마이그레이션 2단계" "$NUNCHI_SNAPSHOT"'

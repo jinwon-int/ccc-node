@@ -3176,6 +3176,27 @@ def merge_proposals(apply=False, limit=0, sample=20, as_json=False):
         return report
 
 
+def _recorded_on(created_at, today=None):
+    """`(12-24 기록)` — the day a fact was written, in the node's local time,
+    appended to every injected line (#3287).
+
+    A line says what was true when it was stored: a PR recorded as "머지 대기 중"
+    is often merged after the conversation ends, and no completion record ever
+    closes the row. The date lets the reader see how old the claim is. The year
+    is shown only when it is not the current one. An unreadable timestamp gives
+    no suffix — never a wrong date.
+    """
+    try:
+        at = datetime.fromisoformat(str(created_at))
+    except ValueError:
+        return ""
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    day = at.astimezone().date()
+    today = today or datetime.now().astimezone().date()
+    return f" ({day.strftime('%m-%d' if day.year == today.year else '%Y-%m-%d')} 기록)"
+
+
 def _snapshot_header(c):
     """Warning surface shared by snapshot() and assemble() (P2-7): the
     backend-state and review-queue lines every injection must carry."""
@@ -3224,8 +3245,8 @@ def snapshot(limit):
     # take every one of the `limit` slots.
     auto_max = int(limit * _auto_distill_share())
     rows, auto_taken = [], 0
-    for o, k, f, m, ev in c.execute(
-            "SELECT observed,kind,fact,mutability,evidence FROM peer_facts WHERE valid_to IS NULL"
+    for o, k, f, m, ev, at in c.execute(
+            "SELECT observed,kind,fact,mutability,evidence,created_at FROM peer_facts WHERE valid_to IS NULL"
             " AND kind NOT IN ('constraint','observation') ORDER BY id DESC"):
         if len(rows) >= limit:
             break
@@ -3234,7 +3255,7 @@ def snapshot(limit):
                 continue
             auto_taken += 1
             k = f"{k}·auto"
-        rows.append((o, k, f, m))
+        rows.append((o, k, f + _recorded_on(at), m))
     # G4 — constraints are never crowded out by recency: a rule you must not
     # break is exactly the fact whose miss is an incident, not a staleness.
     # #2739 — but they are bounded by the same constraint block `assemble`
@@ -3250,8 +3271,8 @@ def snapshot(limit):
     lines.extend(_constraint_lines(c, (), _constraint_budget()))
     # #1264 P1-4 — live-check facts are grouped AFTER the static block and
     # carry the ⟳ marker: the fleet policy ("운영 사실은 가변 — live-check")
-    # becomes a visual contract. Static rows keep their exact old shape so
-    # every existing snapshot consumer/prompt habit is untouched.
+    # becomes a visual contract. Static rows keep their old shape; the only
+    # addition is the trailing record date every line carries (#3287).
     static_rows = [r for r in rows if r[3] == "static"]
     live_rows = [r for r in rows if r[3] != "static"]
     lines += [f"- ({o}/{k}) {f}" for o, k, f, _m in static_rows]
@@ -3479,7 +3500,7 @@ def _constraint_lines(c, hint_ids, budget, max_chars=0):
     Jaccard across the prefix groups (#2384, _fold_similar) so one rule is
     one line; N counts every member folded by either stage."""
     rows = c.execute(
-        "SELECT id,observed,fact FROM peer_facts WHERE valid_to IS NULL"
+        "SELECT id,observed,fact,created_at FROM peer_facts WHERE valid_to IS NULL"
         " AND kind = 'constraint' ORDER BY id DESC").fetchall()
     if not rows:
         return []
@@ -3494,22 +3515,23 @@ def _constraint_lines(c, hint_ids, budget, max_chars=0):
             ordered.append(r)
             seen.add(r[0])
     folded, extra, by_key = [], {}, {}
-    for fid, o, f in ordered:
+    for fid, o, f, at in ordered:
         k = _constraint_key(f)
         if k in by_key:
             extra[by_key[k]] = extra.get(by_key[k], 0) + 1
             continue
         by_key[k] = fid
-        folded.append((fid, o, f))
+        folded.append((fid, o, f, at))
     clusters = _fold_similar([(r, extra.get(r[0], 0)) for r in folded],
                              _constraint_fold_jaccard())
     out, used, used_chars, omitted = [], 0, 0, 0
     char_room = max(0, max_chars - _INJECT_TAIL_RESERVE) if max_chars else 0
     over_bytes = over_chars = False
-    for (_fid, o, f), n in clusters:
+    for (_fid, o, f, at), n in clusters:
         line = f"- [제약/{o}] {f}"
         if n:
             line += f" (+{n} 유사)"
+        line += _recorded_on(at)
         b = len(line.encode()) + 1
         u = _units(line) + 1
         no_bytes = bool(budget and out and used + b > budget)
@@ -4313,7 +4335,7 @@ def _ranked_facts(c, hint_ids):
     """Open non-constraint facts in assemble's rank order: hint matches first
     (in relevance order), then recency (id DESC)."""
     rest_rows = c.execute(
-        "SELECT id,observed,kind,fact,mutability,evidence FROM peer_facts WHERE valid_to IS NULL"
+        "SELECT id,observed,kind,fact,mutability,evidence,created_at FROM peer_facts WHERE valid_to IS NULL"
         " AND kind NOT IN ('constraint','observation') ORDER BY id DESC", ()).fetchall()
     rest = {r[0]: r for r in rest_rows}
     ordered, seen = [], set()
@@ -4345,11 +4367,11 @@ def _fact_block(ordered, budget, used, auto_cap, char_room=None):
     """
     used_u, auto_used, live = 0, 0, 0
     picked = []
-    for _fid, o, k, f, m, ev in ordered:
+    for _fid, o, k, f, m, ev, at in ordered:
         marker = "" if m == "static" else "⟳ "
         is_auto = str(ev or "").startswith("auto-distill:")
         label = f"{o}/{k}·auto" if is_auto else f"{o}/{k}"
-        line = f"- {marker}({label}) {f}"
+        line = f"- {marker}({label}) {f}{_recorded_on(at)}"
         b = len(line.encode()) + 1
         if picked and used + b > budget:
             continue

@@ -144,7 +144,8 @@ def body(i, prefix):
         return " ".join(chr(0xAC00 + i) + chr(0xAE00 + j) + chr(0xB000 + (i * 7 + j) % 900) for j in range(60))
     if style == "emoji":
         return " ".join(f"{prefix}{i}w{j}🧱🚨" for j in range(30))
-    return " ".join(f"{prefix}{i}w{j}" for j in range(40))
+    # "fit" leaves room for the record date every line ends with (#3287).
+    return " ".join(f"{prefix}{i}w{j}" for j in range(38 if style == "fit" else 40))
 # Facts first (older ids), constraints last: rows are ranked newest first.
 if style == "fit":
     for i in range(5):
