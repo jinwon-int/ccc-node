@@ -593,6 +593,15 @@ Sessions listed in `state/recall-hint/exclude-sessions.txt` (tool checks) are
 left out. Kill switch: `CCC_RECALL_HINT=0` or `state/recall-hint/off`;
 `CCC_RECALL_HINT=force` skips the store check.
 
+Danso runs no Claude hooks, so the bridge does this step for it
+(`bridge/core/danso_recall_hint.py`): before each Danso turn it runs the same
+installed script on the owner's message and puts the line into that turn's
+system-context file, after the question rule. The cues, store check, kill
+switches and ledgers are the same; the ledger rows carry the session name
+`danso`. The bridge keeps 1 KiB of the context file free for it, and any failure
+means a turn without a hint. `report` reads Claude transcripts only, so count a
+Danso session's searches from its journals.
+
 ### Managed gotgan refresh (#2331 P3-2)
 
 `gotgan` (곳간) is nunchi's own verbatim store (`hooks/nunchi/gotgan.py`,

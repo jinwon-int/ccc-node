@@ -128,6 +128,23 @@ call() { # call <session> <age-seconds> <command>
 } >"$TMP/projects/p1/t.jsonl"
 echo sX >"$ST/exclude-sessions.txt"
 rep="$(python3 -I "$LIB" report 14 --json)"
+CASES=0
+while IFS= read -r c; do
+  got="$(python3 -I -c 'import importlib.util,sys
+s=importlib.util.spec_from_file_location("rh",sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m)
+print(",".join(m._call_kinds(sys.argv[2])))' "$LIB" "${c#*|}")"
+  CASES=$((CASES+1)); ok "call count [${c%%|*}]: ${c#*|}" '[ "$got" = "${c%%|*}" ]'
+done <<'EOF'
+gotgan|G=~/.claude/hooks/nunchi/gotgan.py; python3 $G search "색인" -n 5
+gotgan|G="$HOME/.claude/hooks/nunchi/gotgan.py" && python3 "$G" show 12
+gotgan|G='python3 /srv/x/gotgan.py'; ${G} search "색인"
+gotgan|cd /tmp; GG=/x/gotgan.py; timeout 60 python3 $GG search a | head
+|G=~/.claude/hooks/nunchi/gotgan.py; python3 $G status
+|G=/x/gotgan.py; python3 $GX search a
+|G=/x/other.py; python3 $G search a
+|G=/x/gotgan.py; ls "$G"; rg search .
+EOF
+ok "every call-count case ran" '[ "$CASES" = 8 ]'
 ok "report: hints 2, calls 2 (excluded session dropped), gotgan 1 · mempalace 1, 1 hint followed within 30 min" \
   'printf "%s" "$rep" | python3 -I -c "import json,sys; r=json.load(sys.stdin); sys.exit(0 if (r[\"hints\"],r[\"calls\"],r[\"calls_by_kind\"],r[\"hints_followed_by_call_30m\"])==(2,2,{\"gotgan\":1,\"mempalace\":1},1) else 1)"'
 txt="$(python3 -I "$LIB" report 14)"

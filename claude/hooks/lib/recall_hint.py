@@ -34,8 +34,13 @@ MemPalace version).
 and ``mempalace search`` calls: hints, calls, calls within 30 minutes after a hint
 in the same session, and the (session, time) list for a manual check of whether
 the result was used. A command that only mentions the tool inside a heredoc (an
-edited file, a commit message) is not a call. Sessions listed in
+edited file, a commit message) is not a call; one that runs it through a shell
+variable (``G=…/gotgan.py; $G search``) is. Sessions listed in
 ``<state>/recall-hint/exclude-sessions.txt`` (tool checks, tests) are left out.
+
+Danso runs no Claude hooks: the bridge (``bridge/core/danso_recall_hint.py``) runs
+``suggest`` for each Danso turn, and those hints carry the session name ``danso``.
+``report`` reads Claude transcripts only, so it does not see a Danso session's calls.
 
 usage: recall_hint.py suggest < hook-json        (the hook)
        recall_hint.py report [days] [--json]     (the trial numbers)
@@ -208,8 +213,18 @@ def _parse_ts(value: str) -> float | None:
 
 
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1.*?^\s*\2\s*$", re.S | re.M)
+# G=~/.claude/hooks/nunchi/gotgan.py; $G search …  /  G="python3 …/gotgan.py"; ${G} search …
+_ALIAS = re.compile(r"\b([A-Za-z_]\w*)=(?:\"[^\"\n]*gotgan\.py\"|'[^'\n]*gotgan\.py'|[^\s;&|\"'()]*gotgan\.py)(?=[\s;&|)]|$)")
 _CALLS = (("gotgan", re.compile(r"gotgan\.py[\"']?\s+(?:search|show)\b")),
           ("mempalace", re.compile(r"\bmempalace search\b")))
+
+
+def _call_kinds(command: str) -> list[str]:
+    """Kinds of past-conversation search one Bash command runs (heredoc text left out)."""
+    text = _HEREDOC.sub("", command)
+    for name in {m.group(1) for m in _ALIAS.finditer(text)}:
+        text = re.sub(r"\$(?:\{" + name + r"\}|" + name + r"(?!\w))", "gotgan.py", text)
+    return [kind for kind, rx in _CALLS if rx.search(text)]
 
 
 def _transcript_calls(since: float) -> list[tuple[str, float, str]]:
@@ -240,8 +255,8 @@ def _transcript_calls(since: float) -> list[tuple[str, float, str]]:
                 for part in (rec.get("message") or {}).get("content") or []:
                     if not isinstance(part, dict) or part.get("type") != "tool_use" or part.get("name") != "Bash":
                         continue
-                    command = _HEREDOC.sub("", str((part.get("input") or {}).get("command", "")))
-                    out.extend((session, ts, kind) for kind, rx in _CALLS if rx.search(command))
+                    command = str((part.get("input") or {}).get("command", ""))
+                    out.extend((session, ts, kind) for kind in _call_kinds(command))
     return out
 
 
