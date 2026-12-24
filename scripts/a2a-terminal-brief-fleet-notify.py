@@ -20,7 +20,8 @@ rows created from now on.
   Two guards keep that from replaying the backlog: a row created before the
   first run is never sent, and processed ids are remembered.
 
-Only rows without ``notificationOwnership`` are operator-facing.
+Only rows without ``notificationOwnership`` are operator-facing, except the
+delegated approval gate's own reviews (task id ``delegated-review-…``, #2137).
 Parent-broker-only rows are either child-side rows the relay delivers to the
 parent, or aggregation evidence. After queueing a record, the script stores
 receipt ``produced`` on the row: the notice was produced and handed to the
@@ -58,6 +59,9 @@ import urllib.request
 from pathlib import Path
 
 EVENT = "A2ATerminalBrief"
+# Reviews the delegated approval gate asks for (#2137): the gate reads the verdict itself and tells
+# the owner once a day, so a notice per review would only move the owner's work here.
+QUIET_TASK_PREFIX = "delegated-review-"
 STATE_VERSION = 1
 MAX_PROCESSED_IDS = 5000
 PAGE_LIMIT = 200
@@ -169,6 +173,7 @@ def is_operator_facing(event: dict) -> bool:
         event.get("kind") == "task.terminal"
         and isinstance(payload, dict)
         and not payload.get("notificationOwnership")
+        and not str(payload.get("taskId") or "").startswith(QUIET_TASK_PREFIX)
     )
 
 
