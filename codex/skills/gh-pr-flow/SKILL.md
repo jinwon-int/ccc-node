@@ -343,11 +343,12 @@ While it is off, skip this and ask the owner as above. Once the owner has said i
 changes only documents and tests may first go to the relay gate:
 
 1. Put `<!-- delegated-approval:v1 author-node=<this node> -->` alone on a line of the PR body.
-2. Another node reads the diff at the exact head and comments, first line
-   `<!-- delegated-review:v1 node=<that node> head=<sha> verdict=pass|fail -->`. Never write
-   another node's review for it.
-3. `bash "${CODEX_HOME:-$HOME/.codex}/skills/gh-pr-flow/scripts/approve-delegated.sh" --repo … --pr <n> --expected-head "$head_sha"`.
-   Exit `0`: approved, land it as usual, pinned to the head. Exit `75` or anything else: ask the owner.
+2. Once the checks are green, run in the background
+   `bash "${CODEX_HOME:-$HOME/.codex}/skills/gh-pr-flow/scripts/approve-delegated.sh" --repo … --pr <n> --expected-head "$head_sha" --wait 25`.
+   The gate asks another node to read the diff and approves when that node passes it. Do not ask a
+   node or the owner for that review yourself.
+3. Exit `0`: approved, land it as usual, pinned to the head. `review-failed`: read the findings; a
+   fix is a new head and a new run. Any other answer: ask the owner.
 
 When the owner answers 「위임 멈춤」, or `hold` to a delegated PR, run
 `approve-delegated.sh --stop hold --node <this node>` at once. Only the owner has it switched on

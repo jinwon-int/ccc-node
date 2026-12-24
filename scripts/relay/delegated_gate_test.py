@@ -1,4 +1,4 @@
-"""Tests for delegated_gate.py (#2137): fake gh and a fake approve-pr.sh in a temporary root."""
+"""Tests for delegated_gate.py (#2137): fake gh, approve-pr.sh and A2A broker, in a temporary root."""
 import json
 import os
 import re
@@ -7,9 +7,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,7 +28,7 @@ if d.get("fail") and d["fail"] in " ".join(a): sys.exit(1)
 if a[:2] == ["pr", "view"]: print(json.dumps(d["view"]))
 elif a[:2] == ["pr", "list"]: print(json.dumps(d["merged"]))
 elif a[0] == "api" and "/files?" in a[1]: print(json.dumps(d["files"]))
-elif a[0] == "api" and "/comments?" in a[1]: print(json.dumps(d["comments"]))
+elif a[0] == "api" and "/compare/main..." + "a" * 40 in a[1]: print(d["diff"])
 else: sys.exit("unexpected gh call: " + " ".join(a))
 '''
 FAKE_APPROVE = '''#!/usr/bin/env bash
@@ -40,10 +42,61 @@ def iso(ago=0):
     return datetime.fromtimestamp(time.time() - ago, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def review(node="node2", head=HEAD, verdict="pass", login="jinon86", edited=False):
-    at = iso(60)
-    return {"user": {"login": login}, "created_at": at, "updated_at": iso() if edited else at,
-            "body": f"<!-- delegated-review:v1 node={node} head={head} verdict={verdict} -->\nread it"}
+class Broker:
+    """The three broker calls the gate makes. ``verdicts`` is what each node answers."""
+
+    def __init__(self):
+        self.tasks, self.verdicts, self.down, self.post_code = {}, {}, set(), 201
+        self.nodes = ["node1", "node2", "hub1", "stranger"]
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, code, body):
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def do_GET(self):
+                if self.headers["x-a2a-edge-secret"] != "s3cret":
+                    return self.reply(401, {})
+                if self.path == "/workers":
+                    return self.reply(200, {"items": [
+                        {"nodeId": n, "status": "offline" if n in fake.down else "online",
+                         "capabilities": {"canAnalyze": True}} for n in fake.nodes]})
+                task = fake.tasks.get(self.path.removeprefix("/tasks/"))
+                return self.reply(200, fake.answer(task)) if task else self.reply(404, {})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                if fake.post_code < 300:
+                    fake.tasks[body["id"]] = body
+                self.reply(fake.post_code, {})
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+
+    def answer(self, task):
+        """The shapes a real broker returned for a pass, a fail and a worker error (2026-12)."""
+        node = task["target"]["id"]
+        verdict = self.verdicts.get(node, "pass")
+        base = {"id": task["id"], "claimedBy": node, "status": "succeeded"}
+        said = {"output": {"analysisSummary": "why", "findings": ["docs/a.md: bad"]},
+                "validations": [{"kind": "review", "nodeId": node, "verdict": verdict, "note": "n"}]}
+        if verdict == "pass":
+            return {**base, "result": said}
+        if verdict == "fail":
+            return {**base, "status": "failed", "error": {"code": "review_verdict_failed"},
+                    "negativeVerdictEvidence": {"verdict": "fail", "reviewerNodeId": node, "result": said}}
+        if verdict == "error":
+            return {**base, "status": "failed", "error": {"code": "review_evidence_missing"}}
+        if verdict == "someone-else":
+            said["validations"][0].update(verdict="pass", nodeId="node1")
+            return {**base, "result": said}
+        return {**base, "status": "claimed"}
 
 
 class GateTest(unittest.TestCase):
@@ -64,12 +117,19 @@ class GateTest(unittest.TestCase):
         self.conf_file = self.root / "etc/ccc-node/delegated-approval.conf"
         self.stop_file = self.root / "etc/ccc-node/delegated-approval.stop"
         self.ledger_file = self.root / "var/lib/ccc-relay/delegated-approval.jsonl"
+        self.secret = self.tmp / "broker.env"
+        self.secret.write_text("export A2A_EDGE_SECRET=s3cret\n")
+        self.secret.chmod(0o600)
+        self.broker = Broker()
+        self.addCleanup(self.broker.server.server_close)
+        self.addCleanup(self.broker.server.shutdown)
         self.conf()
         self.files("docs/a.md", "tests/test_x.py")
-        self.gh.update(comments=[review()], merged=[])
+        self.gh.update(diff="+ text", merged=[])
 
     def conf(self, **changes):
-        values = {**CONF, "notify_spool": str(self.spool), **changes}
+        values = {**CONF, "notify_spool": str(self.spool), "broker_url": self.broker.url,
+                  "broker_env": str(self.secret), **changes}
         self.conf_file.write_text("# test\n" + "".join(f"{k}={v}\n" for k, v in values.items() if v is not None))
         self.conf_file.chmod(0o644)
 
@@ -93,8 +153,13 @@ class GateTest(unittest.TestCase):
         self.assertEqual(done.stdout.count("\n"), 1, done.stderr)
         return done.returncode, json.loads(done.stdout)
 
-    def approve(self, dry="0", **env):
+    def once(self, dry="0", **env):
         return self.run_gate("approve", REPO, "7", HEAD, dry, **env)
+
+    def approve(self, dry="0", **env):
+        """What a waiting node does: ask again after the gate has asked for a review."""
+        code, out = self.once(dry, **env)
+        return self.once(dry, **env) if out.get("reason") == "review-requested" else (code, out)
 
     def refused(self, reason, code=75, dry="0", **env):
         got, out = self.approve(dry, **env)
@@ -123,14 +188,14 @@ class GateTest(unittest.TestCase):
 
     def test_approves_checks_first_and_records_before_and_after(self):
         code, out = self.approve()
-        self.assertEqual((code, out["approved"], out["author_node"], out["reviewer_node"]), (0, True, "node1", "node2"))
+        self.assertEqual((code, out["approved"], out["author_node"], out["reviewer_node"]), (0, True, "node1", "hub1"))
         want = f"{REPO} 7 {HEAD} /profile %s seoseo-ai jinon86 |matrix-10.3.stage1"
-        self.assertEqual(self.calls(), [want % 1, want % 0])
-        self.assertEqual([r["event"] for r in self.ledger()], ["intent", "approved"])
+        self.assertEqual(self.calls(), [want % 1, want % 1, want % 0])
+        self.assertEqual([r["event"] for r in self.ledger()], ["review", "intent", "approved"])
         self.assertEqual(stat.S_IMODE(self.ledger_file.stat().st_mode), 0o600)
         self.assertNotIn("text", json.dumps(self.ledger()))
         code, out = self.approve()
-        self.assertEqual((code, out["already_approved"], len(self.calls())), (0, True, 2))
+        self.assertEqual((code, out["already_approved"], len(self.calls())), (0, True, 3))
 
     def test_the_other_account_reviews_the_other_way_round(self):
         self.files("docs/a.md", author="seoseo-ai")
@@ -142,7 +207,9 @@ class GateTest(unittest.TestCase):
     def test_off_reads_nothing_from_github(self):
         for changes, reason in (({"A2A_DELEGATED_APPROVAL": None}, "off"), ({"A2A_DELEGATED_APPROVAL": "1"}, "off"),
                                 ({"A2A_DELEGATED_APPROVAL_KILL": "1"}, "killed"), ({"stage": "2"}, "stage-not-built"),
-                                ({"hub_nodes": None}, "config-incomplete"), ({"notify_room": None}, "no-owner-notice")):
+                                ({"hub_nodes": None}, "config-incomplete"), ({"notify_room": None}, "no-owner-notice"),
+                                ({"broker_url": "http://203.0.113.5:8787"}, "no-review-broker"),
+                                ({"broker_env": None}, "no-review-broker")):
             with self.subTest(reason=reason):
                 self.conf(**changes)
                 self.refused(reason)
@@ -178,10 +245,15 @@ class GateTest(unittest.TestCase):
 
     def test_dry_run_works_while_off_and_records_nothing(self):
         self.conf(A2A_DELEGATED_APPROVAL=None)
-        code, out = self.approve("1")
-        self.assertEqual((code, out["dry_run"], out["switch"]), (0, True, "off"))
-        self.assertEqual((len(self.calls()), self.ledger(), self.notices()), (1, [], []))
+        self.refused("review-needed", dry="1")  # everything else holds, and no node was asked
+        self.assertEqual((len(self.calls()), self.broker.tasks, self.notices()), (1, {}, []))
         self.assertFalse(self.ledger_file.parent.exists())
+        self.conf()
+        self.once()
+        self.conf(A2A_DELEGATED_APPROVAL=None)
+        code, out = self.once("1")
+        self.assertEqual((code, out["dry_run"], out["switch"], out["reviewer_node"]), (0, True, "off", "hub1"))
+        self.assertEqual([r["event"] for r in self.ledger()], ["review"])
 
     # --- what the PR changes ---
 
@@ -214,7 +286,7 @@ class GateTest(unittest.TestCase):
         self.refused("head-moved")
 
     def test_unreadable_github_answer_is_not_a_yes(self):
-        for part in ("pr view", "pr list", "/comments?"):
+        for part in ("pr view", "pr list", "/compare/"):
             with self.subTest(part=part):
                 self.gh["fail"] = part
                 self.refused("error-CalledProcessError")
@@ -242,29 +314,76 @@ class GateTest(unittest.TestCase):
                 self.files("docs/a.md", body=body)
                 self.refused(reason)
 
-    def test_review_must_be_another_node_this_head_unedited(self):
-        quoted = review()
-        quoted["body"] = "see:\n" + quoted["body"]
-        for row in (review(node="node1"), review(node="node9"), review(head=OTHER), review(login="stranger"),
-                    review(edited=True), quoted):
-            with self.subTest(row=row):
-                self.gh["comments"] = [row]
-                self.refused("no-review-from-another-node")
-        self.gh["comments"] = [review(), review(node="hub1", verdict="fail")]
+    def test_asks_another_node_once_and_sends_the_diff_of_this_head(self):
+        self.broker.verdicts = {"hub1": "working"}
+        code, out = self.once()
+        self.assertEqual((code, out["reason"], out["reviewer_node"]), (75, "review-requested", "hub1"))
+        self.refused("review-pending")
+        [task] = self.broker.tasks.values()
+        self.assertRegex(task["id"], r"^delegated-review-ccc-node-7-a{8}-[0-9a-f]{16}$")
+        self.assertEqual(task["payload"]["sourceBundle"]["files"], [{"path": "change.diff", "content": "+ text\n"}])
+        self.assertEqual(task["payload"]["review"], {"required": True, "authorWorkerId": "node1"})
+        self.assertNotIn("text", json.dumps(self.ledger()))
+        self.assertNotIn("s3cret", json.dumps([out, self.ledger(), task]))
+
+    def test_the_least_asked_node_reviews_and_never_the_author(self):
+        self.add_row(event="review", node="hub1", task="t1")
+        self.assertEqual(self.once()[1]["reviewer_node"], "node2")
+        self.ledger_file.unlink()
+        self.broker.down = {"node2", "hub1"}  # left online: the author's node and one not in the config
+        self.refused("no-reviewer-online")
+
+    def test_a_failing_review_refuses_this_head_for_good(self):
+        self.broker.verdicts = {"hub1": "fail"}
+        code, out = self.approve()
+        self.assertEqual((code, out["reason"], out["findings"]), (75, "review-failed", ["docs/a.md: bad"]))
         self.refused("review-failed")
-        self.gh["comments"] = [review(node="hub1")]
-        self.assertEqual(self.approve()[0], 0)
+        self.assertEqual((len(self.broker.tasks), [r["event"] for r in self.ledger()]), (1, ["review"]))
+
+    def test_no_verdict_asks_one_more_node_then_a_person(self):
+        for verdict in ("error", "someone-else"):
+            with self.subTest(verdict=verdict):
+                self.ledger_file.unlink(missing_ok=True)
+                self.broker.verdicts = {"hub1": verdict}
+                self.assertEqual(self.once()[1]["reviewer_node"], "hub1")
+                code, out = self.once()
+                self.assertEqual((out["reason"], out["reviewer_node"]), ("review-requested", "node2"))
+                self.assertEqual(self.once()[0], 0)
+        self.ledger_file.unlink()
+        (self.tmp / "gh.json.approve").unlink()
+        self.broker.verdicts = {"hub1": "error", "node2": "error"}
+        self.once(), self.once()
+        self.refused("review-not-done")
+
+    def test_a_late_or_lost_review_counts_as_not_done(self):
+        self.broker.verdicts = {"hub1": "working"}
+        self.once()
+        [row] = self.ledger()
+        self.ledger_file.write_text(json.dumps({**row, "ts_epoch": row["ts_epoch"] - 21 * 60}) + "\n")
+        self.assertEqual(self.once()[1]["reviewer_node"], "node2")
+        self.broker.verdicts = {"hub1": "fail"}  # the late answer is still heard
+        self.refused("review-failed")
+        self.broker.tasks.clear()
+        self.refused("review-not-done")
+
+    def test_a_request_the_broker_refused_is_not_a_review(self):
+        self.broker.post_code = 400
+        self.refused("review-not-sent")
+        self.gh["diff"] = "x" * 60_001
+        self.refused("review-too-large")
+        self.secret.write_text("export A2A_EDGE_SECRET=wrong\n")
+        self.refused("review-unreadable")
 
     # --- approve-pr.sh says no ---
 
     def test_failed_checks_stop_before_any_record(self):
         self.refused("approve-check-failed", FAKE_APPROVE_FAIL="1")
-        self.assertEqual(self.ledger(), [])
+        self.assertEqual((self.ledger(), self.broker.tasks), ([], {}))
 
     def test_failed_approval_is_not_reported_as_approved(self):
         code, out = self.approve(FAKE_APPROVE_FAIL="0")
         self.assertEqual((code, out["reason"]), (75, "approve-failed"))
-        self.assertEqual([r["event"] for r in self.ledger()], ["intent"])
+        self.assertEqual([r["event"] for r in self.ledger()], ["review", "intent"])
         # it may have reached GitHub all the same: the owner's list names it, and a revert counts
         self.assertEqual(self.run_gate("digest")[1]["digest"], 1)
         self.assertIn("확인 필요", self.notices()[0]["text"])
@@ -340,9 +459,36 @@ class GateTest(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(self.run_gate(*args)[0], 64)
 
+    def test_wait_asks_again_only_while_a_review_is_under_way(self):
+        ssh = self.tmp / "bin/ssh"
+        ssh.write_text("""#!/usr/bin/env bash
+case "$*" in *" version") exit 0 ;; esac
+echo x >>"$ASKED"
+answer="$(sed -n "$(wc -l <"$ASKED")p" "$ANSWERS")"
+[ -n "$answer" ] || exit 99
+printf '{"ok": false, "reason": "%s"}\\n' "$answer"
+[ "$answer" != yes ] || exit 0
+exit 75
+""")
+        ssh.chmod(0o755)
+        asked, answers = self.tmp / "asked", self.tmp / "answers"
+        for wait, replies, want in (("5", "review-requested review-pending yes", (0, 3, "yes")),
+                                    ("5", "review-pending review-failed yes", (75, 2, "review-failed")),
+                                    ("5", "off yes", (75, 1, "off")), ("0", "review-requested yes", (75, 1, "review-requested")),
+                                    ("41", "yes", (64, 0, ""))):
+            with self.subTest(wait=wait, replies=replies):
+                asked.write_text("")
+                answers.write_text(replies.replace(" ", "\n") + "\n")
+                done = subprocess.run(["bash", str(SHADOW.parent / "approve-delegated.sh"), "--repo", REPO, "--pr", "7",
+                                       "--expected-head", HEAD, "--wait", wait], capture_output=True, text=True, timeout=60,
+                                      env={"PATH": f"{self.tmp}/bin:{os.environ['PATH']}", "ASKED": str(asked),
+                                           "ANSWERS": str(answers), "CCC_DELEGATED_POLL_SEC": "0"})
+                reason = json.loads(done.stdout)["reason"] if done.stdout else ""
+                self.assertEqual((done.returncode, len(asked.read_text().split()), reason), want, done.stderr)
+
     def test_docs_name_every_refusal(self):
         text = (HERE.parent.parent / "docs/delegated-approval-gate.md").read_text()
-        for code in set(re.findall(r'Refused\("([a-z-]+)"\)|return "([a-z-]+)"', (HERE / "delegated_gate.py").read_text())):
+        for code in set(re.findall(r'Refused\("([a-z-]+)"[,)]|return "([a-z-]+)"$', (HERE / "delegated_gate.py").read_text(), re.M)):
             self.assertIn(f"`{code[0] or code[1]}`", text)
 
 

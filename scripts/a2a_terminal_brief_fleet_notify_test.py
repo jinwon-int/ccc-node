@@ -169,6 +169,13 @@ class FleetNotifyTest(unittest.TestCase):
         self.assertEqual(self.run_once()["sent"], 0)
         self.assertEqual(len(self.spool_records()), 1)
 
+    def test_the_delegated_gates_own_reviews_are_not_announced(self):
+        self.broker.events = [row("terminal:old", iso(-60))]
+        self.run_once()
+        self.broker.events += [row("terminal:delegated-review-x-7", iso(5)), row("terminal:review-x", iso(6))]
+        self.assertEqual(self.run_once()["sent"], 1)
+        self.assertEqual([r["dedup"] for r in self.spool_records()], ["A2ATerminalBrief:broker-a:terminal:review-x"])
+
     def test_an_aged_out_cursor_replays_the_outbox_but_neither_backlog_nor_sent_rows_are_resent(self):
         self.broker.events = [row("terminal:backlog-1", iso(-120)), row("terminal:backlog-2", iso(-110))]
         self.run_once()
