@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# UserPromptSubmit hook — recall hint for the MemPalace verbatim layer (ccc-node #3131).
+# UserPromptSubmit hook — recall hint for gotgan, the past-conversation store (ccc-node #3131).
 #
-# When the operator's own words carry a recall cue (「지난번」, 「있잖아」,
-# 「전에 … 했던」, "last time", …) and this node's MemPalace embeds through a
-# local openai-compat server (the multilingual index), inject one line naming
-# the verbatim search tool (MCP `palace_query`, or the `mempalace search` CLI
-# when the MCP server is not registered). Nothing is searched or invoked; the
-# model decides. See claude/hooks/lib/recall_hint.py.
+# When the operator's own words carry a recall cue (「지난번」, 「뭐였지」,
+# 「전에 … 했던」, "last time", …) and this node's gotgan store is being
+# refreshed, inject one line naming the search command. Nothing is searched or
+# invoked; the model decides. See claude/hooks/lib/recall_hint.py.
 #
 # Contract: non-blocking, non-mutating outside its own state dir, fail-open
 # (every error path exits 0 with no output), body-free ledgers.
