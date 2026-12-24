@@ -422,14 +422,21 @@ def run(argv: list[str]) -> dict:
     command, args = (argv[0] if argv else ""), argv[1:]
     if command == "approve":
         target = parse_target(args)
+        conf = load_conf()
+        if target[3]:  # a dry run records nothing, so it needs no lock
+            return cmd_approve(conf, *target)
+        if switch_reason(conf):  # off: touch no file, read nothing else
+            raise Refused(switch_reason(conf))
         with locked():
             return cmd_approve(load_conf(), *target)
     if command == "stop" and len(args) == 2 and re.fullmatch(NODE, args[0]) and args[1] in ("hold", "manual"):
         return {"stopped": True, "already_stopped": not stop(load_conf(), args[1], args[0])}
     if command == "digest" and not args:
+        conf = load_conf()  # an approval given before the switch went off is still reported
+        if not (conf.get("notify_room") and ledger_path().exists()):
+            return {"digest": 0}
         with locked():
-            conf = load_conf()  # an approval given before the switch went off is still reported
-            return cmd_digest(conf) if conf.get("notify_room") else {"digest": 0, "switch": "off"}
+            return cmd_digest(conf)
     raise ValueError("usage: approve REPO PR HEAD DRY_RUN | stop NODE hold|manual | digest")
 
 

@@ -142,13 +142,17 @@ class GateTest(unittest.TestCase):
     def test_off_reads_nothing_from_github(self):
         for changes, reason in (({"A2A_DELEGATED_APPROVAL": None}, "off"), ({"A2A_DELEGATED_APPROVAL": "1"}, "off"),
                                 ({"A2A_DELEGATED_APPROVAL_KILL": "1"}, "killed"), ({"stage": "2"}, "stage-not-built"),
-                                ({"hub_nodes": None}, "config-incomplete"), ({"notify_room": None}, "no-owner-notice"),
-                                ({"repos": "jinwon-int/other"}, "repo-not-listed")):
+                                ({"hub_nodes": None}, "config-incomplete"), ({"notify_room": None}, "no-owner-notice")):
             with self.subTest(reason=reason):
                 self.conf(**changes)
                 self.refused(reason)
         self.conf_file.unlink()
         self.refused("off")
+        self.assertFalse((self.tmp / "gh.json.calls").exists())
+        self.assertEqual(self.run_gate("digest"), (0, {"ok": True, "digest": 0}))
+        self.assertFalse(self.ledger_file.parent.exists())  # and leaves no file behind
+        self.conf(repos="jinwon-int/other")
+        self.refused("repo-not-listed")
         self.assertFalse((self.tmp / "gh.json.calls").exists())
 
     def test_unsafe_config_or_rules_file_refuses(self):
@@ -163,16 +167,21 @@ class GateTest(unittest.TestCase):
         self.refused("error-OSError")
 
     def test_test_overrides_are_ignored_over_ssh(self):
-        code, out = self.approve(SSH_CONNECTION="1 2 3 4") if not Path("/etc/ccc-node/delegated-approval.conf").exists() \
-            else (75, {"reason": "off"})
-        self.assertEqual(code, 75, out)
-        self.assertEqual(self.ledger(), [])
+        """Read in a child process, which touches no real path."""
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import delegated_gate as g; print(g.conf_path(), g.profile('jinon86'))"
+        for extra, want in (({}, f"{self.conf_file} /profile"),
+                            ({"SSH_CONNECTION": "192.0.2.1 5 192.0.2.2 22"},
+                             "/etc/ccc-node/delegated-approval.conf /root/.config/gh-seoseo-ai")):
+            out = subprocess.run([sys.executable, "-B", "-c", code, str(self.lib)], check=True, text=True, capture_output=True,
+                                 env={"CCC_DELEGATED_GATE_ROOT": str(self.root), "CCC_DELEGATED_GATE_PROFILE": "/profile", **extra})
+            self.assertEqual(out.stdout.strip(), want)
 
     def test_dry_run_works_while_off_and_records_nothing(self):
         self.conf(A2A_DELEGATED_APPROVAL=None)
         code, out = self.approve("1")
         self.assertEqual((code, out["dry_run"], out["switch"]), (0, True, "off"))
         self.assertEqual((len(self.calls()), self.ledger(), self.notices()), (1, [], []))
+        self.assertFalse(self.ledger_file.parent.exists())
 
     # --- what the PR changes ---
 
