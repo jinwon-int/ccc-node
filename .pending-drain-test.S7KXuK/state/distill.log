@@ -1,8 +1,0 @@
-2026-12-24T13:33:36Z start trigger=sessionend dryrun=1 pid=594265
-2026-12-24T13:33:36Z transcript=/root/work/ccc-3347/.pending-drain-test.S7KXuK/projects/-root-workspace/sess-gate.jsonl session=sess-gate source_cwd=/root/workspace source_project=-root-workspace
-2026-12-24T13:33:36Z enqueued job=18d41e6cba8f9ebbf3e2c4da7f9bb6ab1a47d56789f8498753826f128c044f88 trigger=sessionend
-2026-12-24T13:33:36Z spawned bg pid=594402 mode=setsid
-claude -p attempt 1 failed (ec=9) or empty result
-extract_error_class=extract_failed
-2026-12-24T13:33:37Z extract failed ec=1 trigger=sessionend pid=594437 elapsed_s=0
-2026-12-24T13:33:37Z [pending-worker] pending retained reason=pipeline-failed job=18d41e6cba8f9ebbf3e2c4da7f9bb6ab1a47d56789f8498753826f128c044f88 class=extract_failed

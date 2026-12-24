@@ -1,1 +1,0 @@
-{"action_id":"b61d1ca0f652df74869532a431fb4796","actor":"distill","diff":"mode-both","event":"commit","provider":"claude","schema":"ccc.local-memory-rollback.v1","scope":"local-memory","session":"1784d9cc15169f5c","targets":["memory-facts.jsonl","resume.md"],"tool":"local-memory-commit","ts":"2026-12-24T13:33:32Z"}
