@@ -589,7 +589,7 @@ def judge_candidates():
     return [(provider, provider) for provider in providers]
 
 
-def _private_key_file(path, limit=4096):
+def _private_file_text(path, limit=4096):
     """Read one owned, private regular file without following its leaf symlink.
 
     Same contract as bridge/core/skill_advice.py `_private_bytes`: parent not a
@@ -616,12 +616,50 @@ def _private_key_file(path, limit=4096):
             data = stream.read(limit + 1)
         if len(data) > limit:
             return None
-        text = data.decode("ascii", errors="replace").strip()
-        if not text or any(ord(c) < 33 or ord(c) > 126 for c in text):
-            return None
-        return text
+        return data.decode("ascii", errors="replace")
     except OSError:
         return None
+
+
+def _is_bare_token(text):
+    return bool(text) and all(33 <= ord(c) <= 126 for c in text)
+
+
+def _private_key_file(path):
+    """A `_private_file_text` file holding nothing but one key, or None."""
+    text = (_private_file_text(path) or "").strip()
+    return text if _is_bare_token(text) else None
+
+
+_CLAUDE_OAUTH_LINE = re.compile(r"\s*(?:export\s+)?CLAUDE_CODE_OAUTH_TOKEN=(.*?)\s*")
+
+
+def claude_environment():
+    """Environment for the Claude verdict call: the caller's, plus the node token.
+
+    A node whose CLI authenticates only through a long-lived `claude setup-token`
+    keeps it in an owner-only env file; the managed cron line carries no
+    credential, so every verdict there ended `claude:exit-1` (one node,
+    2026-11-22 to 12-25). Same file, override and rules as bench.sh: only when
+    the variable is unset, parsed and never sourced, last assignment wins. The
+    value goes to the claude child only — never into os.environ, the audit,
+    the report or the Codex fallback.
+    """
+    env = dict(os.environ)
+    if env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        return env
+    path = env.get("NUNCHI_CLAUDE_OAUTH_ENV") or os.path.expanduser(
+        "~/.config/ccc-node/claude-oauth.env")
+    token = ""
+    for line in (_private_file_text(path, limit=65536) or "").splitlines():
+        match = _CLAUDE_OAUTH_LINE.fullmatch(line)
+        if match:
+            token = match.group(1)
+            if len(token) >= 2 and token[0] == token[-1] and token[0] in "'\"":
+                token = token[1:-1]
+    if _is_bare_token(token):
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    return env
 
 
 def typesafe_key():
@@ -792,6 +830,7 @@ def _claude_judge(command, prompt):
             capture_output=True,
             text=True,
             timeout=JUDGE_TIMEOUT,
+            env=claude_environment(),
         )
     except OSError:
         return None, "spawn-failed"
