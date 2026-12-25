@@ -359,6 +359,86 @@ CLAUDE_CODE_ENTRYPOINT=sdk-cli run_hook "$REQ" sess-s8
 ok "#2748: an unwritable state dir never fails the hook" '[ "$rc" = 0 ] && [ -z "$out" ]'
 chmod 700 "$CCC_STATE_DIR/skill-router"
 
+# ---- #3362: a chat reply is judged by the operator's own words ---------------------------
+# Since numbered questions (#3120) a reply arrives as "[답장 대상 #seq · name]" + the
+# assistant's message + a blank line + the answer. The quoted message is full of
+# skill words, so scoring it suggested skills for the previous turn and hid the
+# option marker the choice-echo rule (#2652) looks for.
+ASKED=$'## 브리지 재시작 준비 끝\n\n텔레그램 브리지 재시작 전에 분리 유닛으로 돌려서 검증까지 마쳤습니다.\n\n> 인용한 줄\n\n**[답변 필요]** 하나만 선택\n1. (권장) 브리지 재시작 분리 유닛으로 실행\n2. 지금은 보류'
+HEAD3362='[답장 대상 #87288 · agent-a]'
+run_hook "$ASKED" sess-r0
+ok "#3362: baseline — the quoted message alone would route" '[ "$(names | head -1)" = bridge-restart-detached ]'
+rm -f "$SKIPS"; before="$(sug_rows)"
+run_hook "$HEAD3362"$'\n'"$ASKED"$'\n\n1. (권장) 브리지 재시작 분리 유닛으로 실행' sess-r1
+ok "#3362: an option sent back in a reply gets no suggestion" '[ "$rc" = 0 ] && [ -z "$out" ]'
+ok "#3362: … counts as a choice echo again" '[ "$(reason_count choice-echo)" = 1 ]'
+run_hook "$HEAD3362"$'\r\n'"${ASKED//$'\n'/$'\r\n'}"$'\r\n\r\n1. (권장) 브리지 재시작 분리 유닛으로 실행\r\n' sess-r1
+ok "#3362: … also with CRLF line ends" '[ -z "$out" ] && [ "$(reason_count choice-echo)" = 2 ]'
+run_hook $'> agent-a #87288: 브리지 재시작 분리 유닛으로 검증 · [답변 필요] 하나만 선택 · 2개\n\n1. (권장) 브리지 재시작 분리 유닛으로 실행' sess-r1
+ok "#3362: … and behind a raw '>' quote head" '[ -z "$out" ] && [ "$(reason_count choice-echo)" = 3 ]'
+run_hook "$HEAD3362"$'\n'"$ASKED"$'\n\n답변 안 함' sess-r1
+ok "#3362: a dismissed question gets none" '[ -z "$out" ] && [ "$(reason_count short)" = 1 ]'
+run_hook "$HEAD3362"$'\n'"$ASKED"$'\n\n좋습니다. 그 순서대로 진행해 주세요' sess-r1
+ok "#3362: a free-text answer that names no skill gets none from the quoted message" '[ -z "$out" ] && [ "$(reason_count no-candidates)" = 1 ]'
+run_hook "$HEAD3362"$'\n브리지 재시작 전에 분리 유닛으로 돌려서 검증까지 해줘' sess-r1
+ok "#3362: a reply whose answer cannot be told apart gets none" '[ "$rc" = 0 ] && [ -z "$out" ] && [ "$(reason_count short)" = 2 ]'
+ok "#3362: none of these replies left a suggestion row" '[ "$(sug_rows)" = "$before" ] && [ ! -e "$CCC_STATE_DIR/skill-router/last-sess-r1.json" ]'
+run_hook "$HEAD3362"$'\n'"$ASKED"$'\n\nhwpx 한글 보고서를 기관 양식 그대로 만들어줘' sess-r2
+ok "#3362: a request in a reply routes on its own words only" '[ "$(names | tr "\n" " ")" = "hwpx-report-build " ]'
+run_hook "$HEAD3362"$'\n'"$ASKED $(filler 600)"$'\n\nhwpx 한글 보고서를 기관 양식 그대로 만들어줘' sess-r3
+ok "#3362: … however long the quoted message is" '[ "$(names | tr "\n" " ")" = "hwpx-report-build " ]'
+# Not a reply: the whole prompt is still scored, paragraphs and all.
+run_hook $'텔레그램 브리지 재시작 전에 분리 유닛으로 돌려줘\n\n끝나면 알려줘' sess-r4
+ok "#3362: a request of several paragraphs is still read whole" '[ "$(names | head -1)" = bridge-restart-detached ]'
+run_hook $'[external_event: github_merge_queue]\nThe reviewed pull request was enqueued into the merge queue; confirm the landing.\n\nContinue.' sess-r5
+ok "#3362: a machine notice is still read whole" 'grep -q merge-queue-landing <<<"$(names)"'
+run_hook $'브리지 재시작 전에 분리 유닛으로 돌려서 검증해줘\n[답장 대상 #1 · agent-a]\n표식이 글 중간에 있는 경우\n\n확인 부탁' sess-r6
+ok "#3362: the reply header counts only at the very start" '[ "$(names | head -1)" = bridge-restart-detached ]'
+
+# The router keeps its own copy of the split (why: see owner_text). It must agree
+# with delegated_reply.answer_body and the bridge's parse_reply.
+out="$(python3 - "$MOD" "$HERE/lib/delegated_reply.py" "$HERE/../../bridge/core/hande/question_ledger.py" <<'PY' 2>&1
+import importlib.util, sys
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec); sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+sys.dont_write_bytecode = True
+R, D, Q = (load(path, name) for path, name in zip(sys.argv[1:], ("skill_router", "delegated_reply", "question_ledger")))
+head = "[답장 대상 #87288 · agent-a]\n"
+asked = "제목\n\n본문 한 줄\n\n**[답변 필요]** 하나만 선택\n1. (권장) 41 승인\n2. 41 보류"
+same = {
+    "option": head + asked + "\n\n1. (권장) 41 승인",
+    "two options": head + asked + "\n\n1. 하나\n2. 둘",
+    "free text": head + asked + "\n\n브리지 로그 좀 보여줘",
+    "crlf": (head + asked + "\n\n41 승인").replace("\n", "\r\n"),
+    "name with brackets": "[답장 대상 #1 · agent [a] · b]\n" + asked + "\n\n네",
+    "raw quote": "> agent-a #87288: [답변 필요] 하나만 선택 · 2개\n\n2. 41 보류",
+    "old quote, no gap": "> [답변 필요] 하나만 선택 · 2개\n답변 안 함",
+    "plain": "브리지 재시작해줘",
+    "plain paragraphs": "첫 문단\n\n둘째 문단",
+    "header without a number": "[답장 대상 #x · agent-a]\n원문\n\n답",
+    "header not first": "앞 글\n[답장 대상 #1 · agent-a]\n원문\n\n답",
+    "event": "[external_event: github_pr_ci]\n\nContinue.",
+}
+bad = []
+for label, prompt in same.items():
+    got = [R.owner_text(prompt).strip(), D.answer_body(prompt).strip(), Q.parse_reply(prompt)["body"].strip()]
+    if len(set(got)) != 1 or not got[0]:
+        bad.append(f"{label}: {got}")
+for label in ("plain", "plain paragraphs", "header without a number", "header not first", "event"):
+    if R.owner_text(same[label]) != same[label]:
+        bad.append(f"{label}: changed")
+if R.owner_text(head + "원문뿐") != "" or D.answer_body(head + "원문뿐") != "":
+    bad.append("no gap: must be empty")
+if R.owner_text(head + asked + "\n\n답\n\n") != "답":
+    bad.append("trailing blank lines hide the answer")
+print("bad: " + "; ".join(bad) if bad else "split-ok")
+PY
+)"
+ok "#3362: the router, the approval hook and the bridge split a reply alike ($out)" '[ "$out" = split-ok ]'
+
 # ---- #2960: cached-bytecode launcher -------------------------------------------
 LAUNCHER="$HERE/lib/skill_router_run.py"
 ok "#2960: launcher ships beside the module" '[ -f "$LAUNCHER" ]'
