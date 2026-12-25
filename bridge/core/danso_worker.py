@@ -655,7 +655,7 @@ class DansoRuntime:
                  compact_at_bytes: int | None = None, sandbox: str = "host",
                  system_context_loader: Callable[[str], Awaitable[Path | None]] | None = None,
                  outer_timeout_seconds: float | None = None,
-                 tool_home: str | Path | None = None,
+                 tool_home: str | Path | None = None, mcp_config: Path | None = None,
                  long_task: bool = False, task_stage_requests: int = 16, task_max_requests: int = 1024,
                  task_max_tokens: int = 10_000_000, task_repeat_limit: int = 3,
                  task_pause_after_stage: int | None = None, native_memory_args: Sequence[str] | None = None,
@@ -703,6 +703,7 @@ class DansoRuntime:
         self.native_memory_args = list(native_memory_args or [])
         self.sandbox = sandbox
         self.tool_home = None if tool_home is None else str(tool_home)
+        self.mcp_config = mcp_config
         self.compact_at_bytes = compact_at_bytes
         self.binary = str(Path(binary).resolve(strict=True))
         root = Path(state_directory).absolute()
@@ -1037,6 +1038,8 @@ class DansoSession:
                        '--progress-jsonl' if r.progress_jsonl else '-p']
             if r.tool_home is not None:
                 command += ['--tool-home', r.tool_home]
+            if r.mcp_config is not None:
+                command += ['--mcp-config', str(r.mcp_config)]
             if not resume_task:
                 command += ['--timeout-seconds', str(r.timeout)]
             if r.long_task:

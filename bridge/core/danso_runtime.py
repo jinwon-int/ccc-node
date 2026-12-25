@@ -45,6 +45,7 @@ LONG_TASK_FLAGS = (
     "--task-progress",
 )
 TOOL_HOME_FLAG = "--tool-home"
+MCP_CONFIG_FLAG = "--mcp-config"
 
 
 def _validate_execution_backend(settings: Settings) -> None:
@@ -178,6 +179,20 @@ def _validate_tool_home(settings: Settings) -> Path | None:
     return path
 
 
+def _validate_mcp_config(settings: Settings) -> Path | None:
+    """Path checks only; Danso itself verifies owner, mode and contents."""
+    if settings.danso_mcp_config is None:
+        return None
+    if settings.danso_sandbox != "host":
+        raise ValueError("CCC_DANSO_MCP_CONFIG requires CCC_DANSO_SANDBOX=host")
+    path = Path(settings.danso_mcp_config)
+    if not path.is_absolute() or not path.is_file():
+        raise ValueError("CCC_DANSO_MCP_CONFIG must be the absolute path of an existing file")
+    if path.resolve().is_relative_to(_danso_workspace(settings)):
+        raise ValueError("CCC_DANSO_MCP_CONFIG must be outside the Danso workspace")
+    return path
+
+
 def _danso_workspace(settings: Settings) -> Path:
     """CCC_DANSO_WORKSPACE as an absolute Path, or the configuration error.
 
@@ -263,6 +278,8 @@ def _configuration(settings: Settings) -> tuple[str, Path]:  # noqa: C901 -- pro
         raise ValueError("CLAUDE_PROCESS_TIMEOUT must exceed CCC_DANSO_TIMEOUT_SECONDS by at least 10s")
     if tool_home is not None:
         _validate_tool_home_binary(binary, cwd)
+    if _validate_mcp_config(settings) is not None and not _validate_cli_flags(binary, cwd, (MCP_CONFIG_FLAG,)):
+        raise ValueError("Danso executable does not expose --mcp-config")
     return str(Path(binary).resolve(strict=True)), root
 
 
@@ -567,6 +584,7 @@ def _with_operator_rules(body: str, operator_files: tuple[Path, ...]) -> str:
 def build_danso_runtime(settings: Settings) -> DansoRuntime:
     binary, root = _configuration(settings)
     tool_home = _validate_tool_home(settings)
+    mcp_config = _validate_mcp_config(settings)
     ensure_private_directory(root)
     private_home = root / "home"
     ensure_private_directory(private_home)
@@ -613,6 +631,7 @@ def build_danso_runtime(settings: Settings) -> DansoRuntime:
                         environment=environment, default_effort=settings.danso_effort,
                         sandbox=settings.danso_sandbox,
                         tool_home=str(tool_home) if tool_home is not None else None,
+                        mcp_config=mcp_config,
                         timeout_seconds=(
                             settings.danso_long_task_timeout_seconds
                             if settings.danso_long_task_enabled
