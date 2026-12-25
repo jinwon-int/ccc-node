@@ -384,6 +384,14 @@ class Config(
             "The provider/context HOME remains the private Danso state HOME."
         ),
     )
+    danso_mcp_config: Optional[str] = Field(
+        default=None,
+        alias="CCC_DANSO_MCP_CONFIG",
+        description=(
+            "Optional absolute path of a private (0600) mcpServers JSON file outside the "
+            "workspace. Host-only; gives Danso the mcp_describe and mcp_call tools."
+        ),
+    )
     danso_auth_mode: Literal["api-key", "chatgpt", "zai"] = Field(default="api-key", alias="CCC_DANSO_AUTH_MODE")
     zai_api_key: Optional[str] = Field(
         repr=False, default=None,

@@ -45,7 +45,7 @@ if '--help' in args:
  print(' '.join(['--long-task','--resume-task','--task-stage-requests',
                  '--task-status',
                  '--task-max-requests','--task-max-tokens','--task-repeat-limit',
-                 '--task-pause-after-stage','--task-progress','--tool-home']))
+                 '--task-pause-after-stage','--task-progress','--tool-home','--mcp-config']))
  raise SystemExit(0)
 if '--task-status' in args:
  session=Path(args[args.index('--session')+1])
@@ -215,6 +215,44 @@ def test_tool_home_is_optional_host_only_and_probed_only_when_configured(configu
     old_selected = old_default.model_copy(update={"danso_tool_home": str(tool_home)})
     ready, reason = probe_danso_readiness(old_selected)
     assert not ready and "--tool-home" in reason
+
+
+@pytest.mark.anyio
+async def test_mcp_config_reaches_native_child_only_when_configured(configured, tmp_path):
+    config = tmp_path / "mcp.json"
+    config.write_text("{}")
+    argv_file = Path(configured.danso_workspace) / "argv.json"
+    for settings in (configured, configured.model_copy(update={"danso_mcp_config": str(config)})):
+        runtime = build_danso_runtime(settings)
+        session = await runtime.start_or_resume(SessionRequest(working_directory=settings.danso_workspace))
+        assert [event async for event in session.send_turn("mcp")][-1].kind == "completion"
+        argv = json.loads(argv_file.read_text())
+        if settings is configured:
+            assert "--mcp-config" not in argv
+        else:
+            assert argv[argv.index("--mcp-config") + 1] == str(config)
+
+
+def test_mcp_config_is_host_only_outside_the_workspace_and_probed(configured, tmp_path):
+    config = tmp_path / "mcp.json"
+    config.write_text("{}")
+    selected = configured.model_copy(update={"danso_mcp_config": str(config)})
+    assert probe_danso_readiness(selected) == (True, "")
+
+    inside = Path(configured.danso_workspace) / "mcp.json"
+    inside.write_text("{}")
+    old_binary = tmp_path / "old-danso"
+    old_binary.write_text("#!/bin/sh\nprintf '%s\\n' old-help\n")
+    old_binary.chmod(0o700)
+    for update, expected in (
+        ({"danso_mcp_config": "mcp.json"}, "absolute"),
+        ({"danso_mcp_config": str(tmp_path / "missing.json")}, "existing file"),
+        ({"danso_mcp_config": str(inside)}, "outside"),
+        ({"danso_sandbox": "bubblewrap"}, "host"),
+        ({"danso_cli_path": str(old_binary)}, "--mcp-config"),
+    ):
+        ready, reason = probe_danso_readiness(selected.model_copy(update=update))
+        assert not ready and expected in reason
 
 
 @pytest.mark.anyio

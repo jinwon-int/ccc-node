@@ -134,6 +134,14 @@ The flag changes `HOME` and `PATH` only for native development-tool children
 discovery continue to use the bridge-created private `state/home`, preserving
 audience isolation. Leave this unset for ordinary host runs.
 
+`CCC_DANSO_MCP_CONFIG` is optional and host-only. It names a private
+`mcpServers` JSON file and gives Danso two extra tools, `mcp_describe` and
+`mcp_call` (danso `docs/mcp.md`). The file must be absolute, mode 0600, owned by
+the bridge user and outside the workspace; the native CLI must expose
+`--mcp-config`, otherwise readiness fails before a provider request. Every
+conversation the bridge serves can use the listed servers, so withhold tools
+that spend money or change remote state with the file's `deny` list.
+
 Supply `OPENAI_API_KEY` through the existing private environment/configuration
 channel. This is also the existing Whisper key setting. An explicitly configured
 `DANSO_OPENAI_BASE_URL` changes only Danso's endpoint. Neither setting is inferred
