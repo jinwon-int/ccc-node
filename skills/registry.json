@@ -131,7 +131,7 @@
       "name": "bridge-detached-self-restart",
       "source": "skills/bridge-detached-self-restart",
       "status": "active",
-      "tree_sha256": "6db69449c4550b128ad6ba6736c55277c3c4c97d30432b3ee204ea3a849b9dc1"
+      "tree_sha256": "a28a898135824880967849e8a29cbac3ba352dad9bdf08cfe0c69561da6383f0"
     },
     {
       "audience": "claude",

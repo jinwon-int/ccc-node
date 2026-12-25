@@ -67,6 +67,7 @@ the caller.
      systemctl show <own-service> -p ActiveState,SubState,MainPID,NRestarts
      # + any app-specific health check (health.json, curl localhost, etc.)
      echo "=== done $(date -u +%FT%TZ) ==="
+     systemctl is-active --quiet <own-service>; echo "EXIT=$?"   # last line: ends the step 3 wait
    } >> "$OUT" 2>&1
    EOF
    chmod +x /tmp/self-restart-verify.sh
