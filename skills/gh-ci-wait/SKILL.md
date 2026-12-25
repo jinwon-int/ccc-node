@@ -30,6 +30,14 @@ those; the continuation turn must ask for the usual approvals.
 
 ## Register (inside the turn)
 
+**Danso:** use the command in the AGENTS.md section "Waiting for CI or a merge
+queue", not the `python -m …` lines in this file. Danso tools start with an
+empty environment and no `python`, so those lines fail (rc 127). The options are
+the same, and the same prefix runs `list`, `cancel` and `ack`. If AGENTS.md has
+no such section, do not promise to continue by yourself. If registration fails,
+keep to the polling limits in AGENTS.md: a background watcher dies with the tool
+call.
+
 ```bash
 python -m telegram_bot.core.external_wait_cli register \
   --repo owner/name --pr <number> --head-sha <exact-head-sha> \

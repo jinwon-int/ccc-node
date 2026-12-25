@@ -67,6 +67,7 @@ the caller.
      systemctl show <own-service> -p ActiveState,SubState,MainPID,NRestarts
      # + any app-specific health check (health.json, curl localhost, etc.)
      echo "=== done $(date -u +%FT%TZ) ==="
+     systemctl is-active --quiet <own-service>; echo "EXIT=$?"   # last line: ends the step 3 wait
    } >> "$OUT" 2>&1
    EOF
    chmod +x /tmp/self-restart-verify.sh
@@ -92,6 +93,10 @@ the caller.
      --unit self-restart-<job> --log "$OUT" --summary "self-restart <own-service> for <reason>" \
      --expect 15m
    ```
+   **Danso:** put `env CCC_EXTERNAL_WAIT_HOME=…`, copied from the command in the
+   AGENTS.md section "Waiting for CI or a merge queue", in front of this line.
+   Without it no wait is armed, and no SessionStart sweep runs there to bring the
+   result back.
    `--expect` is the restart+verify window, not the idle-gate wait: it sizes
    the bridge `⏳` wait (`bridge-safe-detached-run` Step 2, #2636). If the
    idle gate may hold the restart for hours, give the whole span (`--expect 2h`)
