@@ -7,15 +7,18 @@ from dataclasses import replace
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import subprocess
+import sys
 from typing import TYPE_CHECKING, Any, AsyncIterator
 from urllib.parse import urlsplit
 
 from telegram_bot.core.agent_runtime import ModelInfo, SessionRequest, deny_approval
 from telegram_bot.core.danso_worker import DansoRuntime as WorkerRuntime
 from telegram_bot.core.danso_memory import prepare_memory_context, report_style_context_loader
+from telegram_bot.core.external_wait_monitor import ExternalWaitMonitor
 from telegram_bot.core.memory_audience import audience_from_danso_environment, shared_memory_audience
 from telegram_bot.core.skill_usage import SkillUsageSink
 from telegram_bot.core.turn_stall import register_turn_liveness
@@ -522,8 +525,37 @@ def _operator_rules_section(path: Path) -> str:
     return f"\n\n{OPERATOR_RULES_SOURCE}{path} -->\n{text}\n"
 
 
+def external_wait_section(wait_home: Path) -> str:
+    """The durable-wait instructions with this bridge's own command (#3357).
+
+    Danso clears the environment of its tools, so the registration CLI cannot
+    learn the bridge's interpreter or ``CCC_EXTERNAL_WAIT_HOME`` by itself.
+    """
+    command = (f"env CCC_EXTERNAL_WAIT_HOME={shlex.quote(str(wait_home))} "
+               f"{shlex.quote(sys.executable)} -m telegram_bot.core.external_wait_cli")
+    return f"""
+## Waiting for CI or a merge queue
+
+Never promise in words alone to continue later, and do not poll. Register a wait, tell the user the
+printed `wait_id`, and end the turn. The bridge watches GitHub and resumes this conversation with the result:
+
+```bash
+{command} register --repo <owner/repo> --pr <n> --head-sha <full 40-hex head> --summary "<next step>"
+```
+
+- After enqueueing a PR add `--source merge-queue`. For a workflow run use
+  `--source actions-run --run-id <id>` instead of `--pr` and `--head-sha`.
+- `--summary` is all the resumed turn is told to do: name the PR, the next step and what the user already
+  approved. A result is never an approval; when the next step needs one, write "ask the user to approve ...".
+- Every push makes a new head: register again for it. Use one wait per head.
+- Without `"ok":true` in the output there is no wait: say so and use the waiting limits above.
+- `{command} list` shows waits and `... cancel <wait_id>` drops one.
+"""
+
+
 def install_danso_fleet_rules(private_home: Path, *, enabled: bool = True,
                               template: Path = FLEET_RULES_TEMPLATE,
+                              wait_home: Path | None = None,
                               operator_files: tuple[Path, ...] = ()) -> str:
     """Keep ``<HOME>/.pi/agent/AGENTS.md`` equal to the managed fleet rules.
 
@@ -532,6 +564,8 @@ def install_danso_fleet_rules(private_home: Path, *, enabled: bool = True,
     materializer and native memory modes, so this is the one injection point
     every Danso session sees. Only a missing file or a file that starts with
     the managed marker is (re)written; an operator-written file is left alone.
+    ``wait_home`` adds the durable-wait section; ``None`` means nothing watches
+    registered waits, so none is offered.
     ``operator_files`` (#3167) are appended after the fleet rules, in order;
     an unsafe, missing or over-budget one is skipped with a warning and never
     blocks the fleet rules.
@@ -546,6 +580,8 @@ def install_danso_fleet_rules(private_home: Path, *, enabled: bool = True,
         body = template.read_text(encoding="utf-8")
         if not body.startswith(FLEET_RULES_MARKER):
             raise ValueError("fleet rules template lacks the managed marker")
+        if wait_home is not None:
+            body += external_wait_section(wait_home)
         body = _with_operator_rules(body, operator_files)
         ensure_private_directory(private_home / ".pi")
         ensure_private_directory(private_home / ".pi" / "agent")
@@ -588,7 +624,9 @@ def build_danso_runtime(settings: Settings) -> DansoRuntime:
     ensure_private_directory(root)
     private_home = root / "home"
     ensure_private_directory(private_home)
+    watched = ExternalWaitMonitor.env_flag("CCC_EXTERNAL_WAIT_ENABLED", default=True)
     install_danso_fleet_rules(private_home, enabled=getattr(settings, "danso_fleet_rules", True),
+                              wait_home=Path(settings.bot_data_dir) / "external-wait" if watched else None,
                               operator_files=danso_operator_rules_files(settings))
     environment: dict[str, str | None] = {"PATH": os.defpath, "HOME": str(private_home)}
     if settings.danso_auth_mode == "chatgpt":
