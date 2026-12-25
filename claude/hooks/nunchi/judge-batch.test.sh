@@ -36,6 +36,9 @@ unset CCC_NUNCHI_AUDIENCE_SCOPED CCC_NUNCHI_AUDIENCE_ROOT CCC_NUNCHI_SCOPED_CHIL
 # own process environment only.
 unset TYPESAFE_API_KEY NUNCHI_JUDGE_MIN_CONFIDENCE
 export TYPESAFE_API_KEY_FILE="$TMP/no-such-key-file"
+# Same for the node's real Claude token file: no stub may ever be handed it.
+unset CLAUDE_CODE_OAUTH_TOKEN
+export NUNCHI_CLAUDE_OAUTH_ENV="$TMP/no-such-oauth-env"
 # #1891: the legacy sections below seed IDENTICAL sibling pairs to drive the
 # judge path. With the g3-duplicate class on (default threshold 0.85) such a
 # pair is a merge candidate and never reaches a judge, so the class is
@@ -978,6 +981,57 @@ out="$(run_batch NUNCHI_JUDGE_APPLY=1 NUNCHI_JUDGE_PROVIDER=claude)"
 ok "claude login failure fails closed to human" '[ "$(review_of "$idk3")" = 1 ]'
 ok "claude login failure is classed body-free in audit" \
   'grep -q '\''"claude:exit-1:not_logged_in"'\'' "$NUNCHI_HOME/judge-audit.jsonl" && ! grep -q "Please run" "$NUNCHI_HOME/judge-audit.jsonl"'
+
+# A setup-token node keeps CLAUDE_CODE_OAUTH_TOKEN in an owner-only env file and
+# the managed cron line carries no credential, so every verdict there failed
+# (one node, 2026-11-22 to 12-25: 445 failures, 0 verdicts in 14 days). The
+# stub plays that CLI: it answers only when the token reaches it.
+cat >"$TMP/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+cat >/dev/null
+printf '%s\n' "${CLAUDE_CODE_OAUTH_TOKEN:-<unset>}" >"$(dirname "$0")/../claude-token"
+[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || exit 1
+printf '%s\n' '{"verdict":"clear","rationale":"duplicate restatement","supersede_proposal":null}'
+STUB
+chmod +x "$TMP/bin/claude"
+oauth_case() { # oauth_case <tag> [extra-env...] -> OAUTH_ID, OAUTH_SEEN, OAUTH_OUT
+  local tag="$1"; shift
+  reset_db
+  rm -f "$TMP/claude-token"
+  # shellcheck disable=SC2034  # read via eval inside ok()
+  OAUTH_ID="$(seed peer-k "토큰 파일 형제 $tag" "$OLD" 1 1 "$tag-a")"
+  seed peer-k "토큰 파일 형제 $tag" "$OLD" 1 0 "$tag-b" >/dev/null
+  # shellcheck disable=SC2034  # read via eval inside ok()
+  OAUTH_OUT="$(run_batch NUNCHI_JUDGE_APPLY=1 NUNCHI_JUDGE_PROVIDER=claude "$@" 2>&1)"
+  # shellcheck disable=SC2034  # read via eval inside ok()
+  OAUTH_SEEN="$(cat "$TMP/claude-token" 2>/dev/null)"
+}
+mkdir -p "$TMP/oauth-home/.config/ccc-node"
+oauth_file="$TMP/oauth-home/.config/ccc-node/claude-oauth.env"
+{
+  printf '# 노드 토큰\n'
+  printf 'touch "%s/oauth-pwned"\n' "$TMP"
+  printf 'export CLAUDE_CODE_OAUTH_TOKEN="fixture-token-1"\n'
+} >"$oauth_file"
+chmod 600 "$oauth_file"
+oauth_case of1
+ok "no token file: the claude judge sees no token and fails closed" \
+  '[ "$(review_of "$OAUTH_ID")" = 1 ] && [ "$OAUTH_SEEN" = "<unset>" ]'
+oauth_case of2 HOME="$TMP/oauth-home" NUNCHI_CLAUDE_OAUTH_ENV=
+ok "the default owner-only token file reaches the claude judge" \
+  '[ "$(review_of "$OAUTH_ID")" = 0 ] && [ "$OAUTH_SEEN" = fixture-token-1 ]'
+ok "the token file is parsed, never executed" '[ ! -e "$TMP/oauth-pwned" ]'
+ok "the token value never reaches output, audit or report" \
+  '! printf "%s" "$OAUTH_OUT" | qgrep fixture-token && ! grep -rq fixture-token "$NUNCHI_HOME/judge-audit.jsonl" "$CCC_STATE_DIR"'
+oauth_case of3 NUNCHI_CLAUDE_OAUTH_ENV="$oauth_file" CLAUDE_CODE_OAUTH_TOKEN=ambient-token
+ok "an already-set CLAUDE_CODE_OAUTH_TOKEN wins over the file" '[ "$OAUTH_SEEN" = ambient-token ]'
+chmod 640 "$oauth_file"
+oauth_case of4 NUNCHI_CLAUDE_OAUTH_ENV="$oauth_file"
+ok "a group-readable token file is ignored" '[ "$OAUTH_SEEN" = "<unset>" ]'
+chmod 600 "$oauth_file"
+ln -s "$oauth_file" "$TMP/oauth-link.env"
+oauth_case of5 NUNCHI_CLAUDE_OAUTH_ENV="$TMP/oauth-link.env"
+ok "a symlinked token file is ignored" '[ "$OAUTH_SEEN" = "<unset>" ]'
 
 # #2248: an otherwise valid Claude verdict with an overlong rationale is kept
 # with the rationale cut to the limit (display text), and the cut is noted.
