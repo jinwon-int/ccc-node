@@ -823,7 +823,8 @@ def _limits(scope="", own=None, since=None, until=None, role=None, rooms=None):
         args += rooms
     sql = ""
     if asked:
-        sql = f" AND rowid IN (SELECT id FROM chunks WHERE {' AND '.join(col for col, _v in asked)})"
+        # "+": a bare rowid makes FTS5 run the MATCH again for every id in the list (a minute on a large store)
+        sql = f" AND +rowid IN (SELECT id FROM chunks WHERE {' AND '.join(col for col, _v in asked)})"
     if own:
         sql += " AND rowid NOT IN (SELECT id FROM chunks WHERE session=? AND COALESCE(ts, '9') > ?)"
         args += own

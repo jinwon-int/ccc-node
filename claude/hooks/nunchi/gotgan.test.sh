@@ -303,6 +303,18 @@ ok "--until counts the whole local day, --since starts at its first moment" '[ "
 ok "a hit shows its local day, the one --since is read with" 'seoul --since 2026-10-02 --until 2026-10-02 | qgrep "claude 2026-10-02"'
 ok "--since takes hours, days and weeks" '[ "$(seoul --since 2h | wc -l)" = 1 ] && [ "$(seoul --since 4d | wc -l)" = 2 ] && [ "$(seoul --since 1w --until 2d | wc -l)" = 1 ]'
 ok "--role narrows to one speaker" '[ "$(seoul --role agent | wc -l)" = 1 ] && [ "$(seoul --role user | wc -l)" = 4 ]'
+ok "a narrowed search runs the word search once, not once per message" 'python3 - "$HERE" <<"PY"
+import sqlite3, sys
+sys.path.insert(0, sys.argv[1])
+import gotgan
+con = sqlite3.connect(":memory:")
+con.execute("CREATE TABLE chunks(id INTEGER PRIMARY KEY, ts TEXT, role TEXT, scope TEXT, session TEXT)")
+con.execute("CREATE VIRTUAL TABLE tok USING fts5(t)")
+for asked in ({"since": "2026"}, {"until": "2026"}, {"role": "user"}, {"scope": "a"}, {"rooms": ["a"]}):
+    sql, args = gotgan._limits(**asked)
+    plan = con.execute(f"EXPLAIN QUERY PLAN SELECT rowid FROM tok WHERE tok MATCH ?{sql} ORDER BY rank LIMIT 5", ["x", *args]).fetchall()
+    assert any("VIRTUAL TABLE" in row[3] for row in plan) and not any("VIRTUAL TABLE" in row[3] and ":=" in row[3] for row in plan), (asked, plan)
+PY'
 ok "a time that cannot be read is refused" '! python3 "$GG" search 목성표식 --since 언젠가 >/dev/null 2>&1'
 num="$(python3 "$GG" search "대화차례 다섯째 망고" -n 1 2>/dev/null | cut -d" " -f1)"
 ok "show prints the messages around a hit, in order" 'out="$(python3 "$GG" show "$num")"; [ "$(grep -oE "[0-9]번" <<<"$out" | tr -d "\n")" = "2번3번4번5번6번7번8번" ] && grep "^▶" <<<"$out" | qgrep "대화차례 4번"'
