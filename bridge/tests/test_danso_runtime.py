@@ -14,6 +14,7 @@ import pytest
 from telegram_bot.core.agent_runtime import SessionRequest
 from telegram_bot.core.danso_runtime import build_danso_runtime, probe_danso_readiness
 from telegram_bot.core.danso_worker import TASK_RESUME_CONTROL
+from telegram_bot.core.external_wait import ExternalWaitRegistry, default_registry_path
 from telegram_bot.core.project_chat import ProjectChatHandler
 from telegram_bot.utils.config import Settings
 from test_project_chat_codex import _settings
@@ -2312,6 +2313,54 @@ def test_build_danso_runtime_installs_managed_fleet_rules(configured, tmp_path):
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
     for directory in (target.parent, target.parent.parent):
         assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+
+
+@pytest.mark.anyio
+async def test_wait_command_from_the_rules_binds_the_running_danso_conversation(configured, tmp_path):
+    # #3357: run the command exactly as the rules file gives it, with the empty
+    # environment and workspace cwd a Danso tool has, while a turn is running.
+    runtime = build_danso_runtime(configured)
+    rules = _rules_path(tmp_path / "private" / "home").read_text(encoding="utf-8")
+    command = next(line for line in rules.splitlines() if " register --repo " in line)
+    for placeholder, value in (("<owner/repo>", "example/project"), ("<n>", "12"),
+                               ("<full 40-hex head>", "a" * 40), ("<next step>", "read the result")):
+        assert placeholder in command
+        command = command.replace(placeholder, value)
+    workspace = Path(configured.danso_workspace)
+    handler = ProjectChatHandler(settings=configured, agent_runtime=runtime)
+    source = Path(__file__).resolve().parents[2] / ".github" / "pythonpath"
+
+    async def register() -> dict:
+        process = await asyncio.create_subprocess_shell(
+            command, cwd=workspace, stdout=asyncio.subprocess.PIPE,
+            env={"HOME": str(tmp_path), "PATH": os.defpath, "PYTHONPATH": str(source)})
+        stdout, _ = await process.communicate()
+        return json.loads(stdout)
+
+    turn = asyncio.create_task(handler.process_message("wait", 7, 9))
+    try:
+        for _ in range(200):
+            if (workspace / "pid").exists():
+                break
+            await asyncio.sleep(.01)
+        registered = await register()
+        assert registered["ok"] is True, registered
+    finally:
+        turn.cancel()
+        await asyncio.gather(turn, return_exceptions=True)
+        await handler.close()
+    waits = ExternalWaitRegistry(default_registry_path(configured.bot_data_dir / "external-wait")).records()
+    assert [(w["user_id"], w["chat_id"], w["pr_number"]) for w in waits] == [(7, 9, 12)]
+    assert (runtime.root / (waits[0]["session_id"] + ".jsonl")).is_file()
+    # Outside a turn there is no conversation to bind.
+    assert (await register())["ok"] is False
+
+
+def test_wait_section_is_left_out_when_nothing_watches_waits(configured, tmp_path, monkeypatch):
+    monkeypatch.setenv("CCC_EXTERNAL_WAIT_ENABLED", "0")
+    build_danso_runtime(configured)
+    rules = _rules_path(tmp_path / "private" / "home").read_text(encoding="utf-8")
+    assert "external_wait_cli" not in rules and "30 minutes" in rules
 
 
 def test_fleet_rules_replace_managed_copy_and_are_idempotent(tmp_path):

@@ -299,8 +299,15 @@ bridge is a separate operational step; source development does not switch a node
 - Completed runs record request and input/output token counters in the local
   usage meter. Cache input is included. Failed runs may have incurred unreported
   usage; counters are not a complete billing statement or account quota.
+- Waiting for GitHub checks, a merge queue or a workflow run works as on the
+  other providers (#3357). Danso tools start with an empty environment, so the
+  bridge writes the exact registration command into the managed rules file
+  (`<state>/home/.pi/agent/AGENTS.md`) at start. The agent registers a wait and
+  ends the turn; the bridge resumes the conversation with the result. A result
+  never approves a merge or a deployment. With `CCC_EXTERNAL_WAIT_ENABLED=0`
+  the command is left out and the bounded polling limits apply.
 - Automatic memory extraction/write-back, asynchronous completion injection,
-  external-wait routing, transcript browsing and `/revert` are unsupported.
+  transcript browsing and `/revert` are unsupported.
   Explicit cross-provider distill overrides also fail at startup.
   CCC memory reading is opt-in with audience-scoped routes (below); curated
   mode fails at startup. Native journal compaction remains independent.

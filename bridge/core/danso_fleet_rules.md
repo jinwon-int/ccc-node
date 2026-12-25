@@ -16,7 +16,8 @@
   (a node without a `relay` ssh alias uses the relay-node alias named in the `gh-pr-flow-danso` skill).
   Then `gh pr merge <n> --repo jinwon-int/<repo> --squash --delete-branch --match-head-commit <sha>`,
   or `gh pr merge <n> --repo jinwon-int/<repo> --match-head-commit <sha>` to enqueue on a merge-queue repo.
-- **Waiting limits:** head CI up to 30 minutes, merge queue up to 30 minutes after enqueue; stop early on
+- **Waiting:** when the section "Waiting for CI or a merge queue" is below, register a wait there instead
+  of polling. Only if registration fails, poll within these limits: head CI up to 30 minutes, merge queue up to 30 minutes after enqueue; stop early on
   a failed check or eviction; at a cap report "enqueued/pending" with PR number and exact head, then end
   the turn. A helper refusal for pending checks or `UNKNOWN` mergeability means wait within the cap;
   any other refusal (actor/author mismatch, head changed, failed check, no eligible reviewer) means stop
