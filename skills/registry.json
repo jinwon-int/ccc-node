@@ -131,7 +131,7 @@
       "name": "bridge-detached-self-restart",
       "source": "skills/bridge-detached-self-restart",
       "status": "active",
-      "tree_sha256": "0e04d37d92588ee98bee3a34d5609d1b4d4f3abb8566a0f751cf2bd727238802"
+      "tree_sha256": "6db69449c4550b128ad6ba6736c55277c3c4c97d30432b3ee204ea3a849b9dc1"
     },
     {
       "audience": "claude",
@@ -142,7 +142,7 @@
       "name": "bridge-safe-detached-run",
       "source": "skills/bridge-safe-detached-run",
       "status": "active",
-      "tree_sha256": "a9cc3a291315b97ad4c721fa134620bb28a38e3c82f0033a501dc10b1ed6d4ff"
+      "tree_sha256": "f9280a4e6502fde037c74a67c6bab6cd301997cf924cf7cabdcc6058e9e9101d"
     },
     {
       "audience": "claude",
@@ -164,7 +164,7 @@
       "name": "bridge-yield-continue",
       "source": "skills/bridge-yield-continue",
       "status": "active",
-      "tree_sha256": "8285f97edd8e4655e46d41a2ff5f6332e899896b546da8b79f89c9f4423ecce3"
+      "tree_sha256": "53bc22460243d470dba8e70ceb38bdcb0382d8fd95fd1a939d2bc7cb18df6aea"
     },
     {
       "audience": "shared",
@@ -307,7 +307,7 @@
       "name": "gh-ci-wait",
       "source": "skills/gh-ci-wait",
       "status": "active",
-      "tree_sha256": "f6103c285c3f744bbe92f347592440a70b3aefb5cd19a3fee8db5a8b3ade3ada"
+      "tree_sha256": "34678616c8bf7b9d293312f02d93aaed3cc0bf1a473a7170640b0ad3eb27172b"
     },
     {
       "audience": "claude",

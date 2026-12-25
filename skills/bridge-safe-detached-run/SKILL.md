@@ -79,6 +79,15 @@ python3 ~/.claude/hooks/lib/detached_jobs.py register \
   --expect 90m            # or --until "05:30" — how long the job should take
 ```
 
+**Danso:** Step 1 works as written, but its tools start with an empty environment
+and no `python`. Put `env CCC_EXTERNAL_WAIT_HOME=…`, copied from the command in
+the AGENTS.md section "Waiting for CI or a merge queue", in front of this
+`register` line; without it no wait is armed (`route-unavailable`). In the
+`python -m telegram_bot.core.…` lines of this file replace `python` with that
+command's whole prefix (`env … <path>/python`). No SessionStart sweep runs
+there: when you come back, read `detached_jobs.py list` yourself. `&`, `nohup`
+and `setsid` children die with the tool call, so they are not a fallback.
+
 Inside a bridge turn `register` also arms a `detached-job` wait (#2605 layer
 3): `⏳ Running detached · <job>` on the conversation's status line and a wake
 when `EXIT=` appears. **That wait has a budget** — the bridge default of 6 h —

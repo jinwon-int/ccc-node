@@ -14,6 +14,11 @@ description: Use when multi-bundle work remains after the current logical unit (
      --prompt "<next bundle, starting state, scope, and completion condition>"
    ```
 
+   **Danso:** its tools have no `python` and no bridge environment, so this line
+   fails as written (rc 127). Replace `python` with the prefix of the command in
+   the AGENTS.md section "Waiting for CI or a merge queue":
+   `env CCC_EXTERNAL_WAIT_HOME=… <path>/python`.
+
    A concrete, self-contained prompt example (synthetic, illustrative — do
    not run it; a fresh turn with no other context must be able to execute
    it):
