@@ -455,7 +455,7 @@ class PromoteAutoApproveTests(unittest.TestCase):
             "kind": "a2a-promote-pr", "pr": "999", "state": "OPEN",
             "url": "https://github.com/jinwon-int/fleet-skills/pull/999",
             "identity_hits": [], "staged_prs": ["140"], "staged_names": ["s1"],
-            "candidates": [f"140:{AA_TREE}"],
+            "candidates": [f"140:{AA_TREE}"], "creation_head": AA_HEAD,
         }
         row.update(extra)
         return row
@@ -609,6 +609,18 @@ class PromoteAutoApproveTests(unittest.TestCase):
         out, _, calls, _ = self.sweep(rows=rows)
         self.assertEqual(out[0]["reasons"], ["staged_names_missing"])
         self.assertNotIn("diff", self.verbs(calls))
+
+    def test_head_other_than_the_generator_commit_blocks(self) -> None:
+        """Only the commit whose tree hashes the generator verified may take
+        the mechanical path; an unrecorded one is treated the same way."""
+        for creation in ("b" * 40, None):
+            with self.subTest(creation=creation):
+                out, written, calls, _ = self.sweep(rows=[self.promote_row(creation_head=creation)])
+                self.assertEqual(out[0]["outcome"], "needs-human-autoapprove-blocked")
+                self.assertEqual(out[0]["reasons"], ["head_not_generator_commit"])
+                self.assertNotIn("diff", self.verbs(calls))
+                self.assertNotIn("bash", self.verbs(calls))
+                self.assertFalse([r for r in written if r["kind"] == "a2a-promote-autoapprove"])
 
     def test_tampered_approval_json_blocks(self) -> None:
         diff = aa_diff(aa_files(tree="e" * 64))  # not a reviewed tree of this batch
@@ -927,7 +939,7 @@ class IdentityReentryTests(unittest.TestCase):
         self.assert_held(out, calls, "line_breaks_ambiguous")
 
     def test_undeterminable_creation_head_stays_human(self) -> None:
-        for row in (self.promote_row(identity_hits=RE_HITS),
+        for row in (self.promote_row(identity_hits=RE_HITS, creation_head=None),
                     self.identity_row(creation_head="not-a-sha")):
             with self.subTest(creation=row.get("creation_head")):
                 out, written, calls = self.sweep(rows=[row])
