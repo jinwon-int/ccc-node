@@ -23,6 +23,7 @@ from telegram_bot.core.agent_runtime import (
     ToolStartedEvent,
     approval_target_kind,
 )
+from telegram_bot.core.danso_capacity import carried_notice
 from telegram_bot.core.heartbeat import tool_label
 from telegram_bot.core.skill_display import MAX_TURN_SKILLS, skill_name
 
@@ -133,6 +134,8 @@ class TurnEventState:
     attempt_recorded: bool = False
     terminal_error: ErrorEvent | None = None
     terminal_result_text: str | None = None
+    # #3365: a notice about the session itself, sent as its own message.
+    session_notice: str | None = None
     active_tools: dict[str, str] = field(default_factory=dict)
     active_tool_ids: set[str] = field(default_factory=set)
     # #2808: any tool started in this turn. A failed turn is only replayed
@@ -307,6 +310,7 @@ class TurnEventState:
                 candidate = payload.get("result")
                 if isinstance(candidate, str) and candidate:
                     self.terminal_result_text = candidate
+                self.session_notice = carried_notice(payload)
             return ResultTransition(event)
         if isinstance(event, DelegatedTaskLifecycleEvent):
             return self._observe_delegated_lifecycle(event, observed_at=observed_at)

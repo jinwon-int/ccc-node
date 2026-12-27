@@ -36,6 +36,7 @@ from weakref import WeakValueDictionary
 
 from telegram_bot.core.answer_menu import ANSWER_NEEDED_ONE
 from telegram_bot.core.bot_ports import ProjectChatPort, SessionManagerPort
+from telegram_bot.core.danso_capacity import JOURNAL_NOTIFIED, SESSION_CAPACITY_CODE
 from telegram_bot.core.dead_session_recovery import parse_conversation_route
 from telegram_bot.core.memory_audience import resolve_memory_audience
 from telegram_bot.core.project_chat_types import ChatResponse
@@ -308,8 +309,10 @@ class DansoRecoveryFlowMixin:
         after the failure response is delivered — never instead of it.
         Non-Danso turns offer nothing; a successful turn only resets the
         #3171 consecutive automatic-resume count. `_offer_danso_recovery`
-        revalidates the binding.
+        revalidates the binding. A turn that carries a session notice (#3365)
+        delivers it here, with or without long tasks.
         """
+        await self._notify_danso_session(response, key, chat_id)
         if not self._danso_recovery_enabled():
             return
         # A newer turn ended: any rate-limit resume still waiting is stale (#3194).
@@ -320,6 +323,10 @@ class DansoRecoveryFlowMixin:
         # '' (not None) marks the post-failure entry even when the response
         # carries no failure code; such a failure never auto-resumes.
         failure_code = str(getattr(response, 'failure_code', None) or '')
+        if failure_code == SESSION_CAPACITY_CODE:
+            # #3365: "continue" would be refused again by the same full journal,
+            # and the failure text already says to start a new conversation.
+            return
         retry_after = None
         if failure_code == 'danso_provider':
             from telegram_bot.core.danso_worker import provider_rate_limit_retry_after
@@ -328,6 +335,23 @@ class DansoRecoveryFlowMixin:
                 failure_code = RATE_LIMIT_FAILURE_CODE
         await self._offer_danso_recovery(
             key, user_id, chat_id, force=True, failure_code=failure_code, retry_after=retry_after)
+
+    async def _notify_danso_session(self, response: ChatResponse, key: Any, chat_id: int) -> None:
+        """Send the turn's session notice once per session (#3365)."""
+        notice = getattr(response, 'session_notice', None)
+        sid = getattr(response, 'session_id', None)
+        if not notice or not sid or not response.success or self._active_provider() != 'danso':
+            return
+        try:
+            current = await self._session_manager.get_session(key)
+            if current.get('session_id') != sid or current.get(JOURNAL_NOTIFIED) == sid:
+                return
+            await self._danso_recovery_notifier().send(chat_id, notice)
+            # Only after delivery: a failed send is tried again next turn.
+            await self._session_manager.patch_session_if(
+                key, expected={'session_id': sid}, updates={JOURNAL_NOTIFIED: sid})
+        except Exception as error:
+            logger.warning('Danso session notice failed: %s', type(error).__name__)
 
     def _danso_auto_resume_decision(
             self, key: Any, current: Mapping[str, Any], snapshot: RecoverySnapshot, *, auto: bool,

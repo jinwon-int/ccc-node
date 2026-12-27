@@ -70,6 +70,9 @@ class ChatResponse:
     # #2833: skills the turn loaded (names only, bounded; see
     # ``core/skill_display.py``). Set on a successful completion only.
     skills: Tuple[str, ...] = ()
+    # #3365: a notice about the session itself (its journal is filling up),
+    # delivered once per session as its own message, never inside the answer.
+    session_notice: Optional[str] = None
 
 
 @dataclass
