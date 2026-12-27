@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 
 import pytest
@@ -552,15 +553,33 @@ def test_staged_draft_installs_into_codex_skills(tmp_path: Path) -> None:
         "CCC_PUSH_SPOOL": str(tmp_path / "spool"),
         "CCC_NODE": "testnode",
     }
-    proc = subprocess.run(
-        ["bash", str(AUTOINSTALL), "run"],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert proc.returncode == 0, proc.stderr
     installed = codex_skills / "codex-release-check" / "SKILL.md"
-    assert installed.exists(), proc.stdout
+
+    def autoinstall() -> str:
+        proc = subprocess.run(
+            ["bash", str(AUTOINSTALL), "run"], env=env, capture_output=True, text=True, timeout=60
+        )
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout
+
+    # A new Codex skill waits for the reviewer like any other draft (#3366).
+    out = autoinstall()
+    assert json.loads(out)["unscreened"] == 1, out
+    assert not installed.exists()
+
+    handler = tmp_path / "handler.sh"
+    handler.write_text(
+        "#!/bin/sh\ncat >/dev/null\nprintf '{\"output\":{\"verdict\":\"approve\",\"findings\":[]}}'\n"
+    )
+    handler.chmod(0o700)
+    screened = subprocess.run(
+        [sys.executable, str(AUTOINSTALL.with_name("prescreen.py")), "run"],
+        env={**env, "CCC_SKILL_PRESCREEN_HANDLER": str(handler)},
+        capture_output=True, text=True, timeout=60,
+    )
+    assert json.loads(screened.stdout)["kept"]["approve"] == 1, screened.stdout + screened.stderr
+
+    out = autoinstall()
+    assert installed.exists(), out
     # Discoverable: valid frontmatter at the Codex personal-skills path.
     assert installed.read_text().startswith("---")
