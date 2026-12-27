@@ -23,6 +23,7 @@ from telegram_bot.core.agent_runtime import (
     StreamActivityEvent,
     TaskProgressEvent,
 )
+from telegram_bot.core.danso_capacity import SESSION_CAPACITY_CODE
 from telegram_bot.core.danso_worker import (
     TASK_RESUME_CONTROL,
     terminal_stall_floor_seconds,
@@ -1990,6 +1991,16 @@ class ProjectChatProcessMixin:
                     failure_class="danso_task_paused",
                     failure_code=terminal_error.code,
                 )
+            if terminal_error.code == SESSION_CAPACITY_CODE:
+                # #3365: a retry cannot help; the text says what to do instead.
+                return ChatResponse(
+                    content=f"📦 {terminal_error.message}",
+                    success=False,
+                    error=terminal_error.message,
+                    session_id=session.session_id,
+                    failure_class=SESSION_CAPACITY_CODE,
+                    failure_code=terminal_error.code,
+                )
             # #2808: Cloudflare's 403 block page is a transient edge block.
             # Mark it retryable only when the turn produced nothing yet — no
             # answer text, no interim text, no tool call — so the bounded
@@ -2106,6 +2117,7 @@ class ProjectChatProcessMixin:
             session_id=session.session_id,
             streamed=streamed,
             skills=tuple(turn_state.skills_used),
+            session_notice=turn_state.session_notice,
         )
 
     async def _handle_turn_timeout(

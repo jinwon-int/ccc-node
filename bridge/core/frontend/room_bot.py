@@ -72,6 +72,7 @@ from telegram_bot.core.approval_contract import (
     opaque_ref,
 )
 from telegram_bot.core.answer_menu import ANSWER_NEEDED_ONE, MAX_CARD_ITEMS, menu_reply_number
+from telegram_bot.core.danso_capacity import SESSION_CAPACITY_CODE
 from telegram_bot.core.danso_recovery_flow import (
     OFFER,
     RATE_LIMIT_FAILURE_CODE,
@@ -185,11 +186,14 @@ STATUS_MIN_INTERVAL_S = 5.0  # match Telegram CCC_HEARTBEAT_* defaults (15 -> 10
 _HEALTH_INTERVAL_S = 10.0  # match bot_lifecycle._WORKLOAD_INTERVAL
 _AGENT_ERROR_LABEL_MAX = 160
 # Turn outcomes that are not agent failures (drain, input validation, a turn
-# folded into another, a paused Danso task, an expired recovery choice).
+# folded into another, a paused Danso task, a full Danso session journal, an
+# expired recovery choice).
 _NON_AGENT_ERRORS = frozenset(
     {"bridge_draining", "danso_input", "danso_task_resume_unavailable", "coalesced_turn"}
 )
-_NON_AGENT_FAILURE_CLASSES = frozenset({"danso_task_paused", "coalesced-turn"})
+_NON_AGENT_FAILURE_CLASSES = frozenset(
+    {"danso_task_paused", SESSION_CAPACITY_CODE, "coalesced-turn"}
+)
 # #1959: room-sink approval outcome -> Telegram's audit reason / decision.
 _APPROVAL_AUDIT_REASONS = {"allow": "owner_allow", "deny": "owner_deny", "timeout": "timeout"}
 _APPROVAL_AUDIT_DECISIONS = {

@@ -23,6 +23,9 @@ from telegram_bot.core.agent_runtime import (
     AgentEvent, ApprovalHandler, CompletionEvent, ErrorEvent, MessageCompletedEvent, ModelInfo,
     ResultEvent, SessionRequest, TaskProgressEvent, TextDeltaEvent, deny_approval,
 )
+from telegram_bot.core.danso_capacity import (
+    SESSION_CAPACITY_CODE, SESSION_NOTICE_KEY, capacity_message, journal_notice,
+)
 from telegram_bot.core.danso_progress import read_progress
 from telegram_bot.core.danso_skill_usage import DansoSkillReads
 from telegram_bot.core.skill_usage import SkillUsageSink
@@ -625,6 +628,9 @@ def _failure(stderr: bytes, code: int) -> ErrorEvent:
             category = candidate
         except (ValueError, TypeError, RecursionError):
             pass
+    full = capacity_message(text, category, code, _unique_object)
+    if full is not None:
+        return ErrorEvent(code=SESSION_CAPACITY_CODE, message=full)
     counts = ''
     try:
         usage = _usage(text, allow_zero=True)
@@ -1259,12 +1265,17 @@ class DansoSession:
                    for prefix in (b'DANSO_ERROR=', b'DANSO_TRANSPORT=', b'DANSO_PROVIDER=', b'DANSO_HTTP=')):
                 raise ValueError('failure diagnostic on successful exit')
             text = (stdout.finish() if use_jsonl else stdout).decode('utf-8').strip()
-            usage = _usage(stderr_bytes.decode('utf-8'))
+            diagnostics = stderr_bytes.decode('utf-8')
+            usage = _usage(diagnostics)
             if not text:
                 raise ValueError('empty result')
             events.append(TextDeltaEvent(text=text))
             events.append(MessageCompletedEvent())
-            events.append(ResultEvent(result={'text': text, 'usage': usage}))
+            result: dict[str, Any] = {'text': text, 'usage': usage}
+            notice = journal_notice(diagnostics, _unique_object)
+            if notice is not None:
+                result[SESSION_NOTICE_KEY] = notice
+            events.append(ResultEvent(result=result))
             events.append(CompletionEvent(stop_reason='stop'))
 
     async def _cleanup(self, readers: list[asyncio.Task[Any]]) -> None:

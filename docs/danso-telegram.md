@@ -577,6 +577,20 @@ dispatch **once**. Any other failure code, a changed journal, a lost binding, or
 a second failure falls through to the ordinary menu. User-chosen continues never
 retry.
 
+A **full session journal** is a separate failure (#3365). Danso keeps every
+session in one journal of at most 16 MiB and stops a turn before it fills up;
+its body-free `DANSO_SESSION` line then says `reason=session_capacity`. The
+bridge reports that as `danso_session_capacity` instead of `danso_session`: the
+user reads that this conversation is full and that `/new` starts another one
+(the old journal is kept), and no recovery menu, delayed retry or automatic
+resume follows, because the same journal would refuse again. A held lock
+(`reason=session_in_use`) and a Danso without that line keep `danso_session` and
+the retry above. Before that point, once a run's `DANSO_JOURNAL` line reports
+`warning=true` (12 MiB), the bridge sends one early notice per session with the
+fill percentage. It works with long tasks off, is sent again only for a new
+session or after a failed delivery, and a malformed line is ignored. The bridge
+never compacts, trims or rotates a journal by itself.
+
 The intended operator flow is therefore *pause → restart → automatic resume*:
 `/task_pause` (or SIGUSR1) ends the turn with `danso_task_paused`, which offers
 the menu immediately; the restart scan then resumes that same journal without
