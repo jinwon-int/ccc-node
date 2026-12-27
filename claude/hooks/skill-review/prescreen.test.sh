@@ -69,7 +69,7 @@ draft "20260904-000000-dddd-soft"    "soft-reject"     "2026-09-04T00:00:00Z"
 draft "20260905-000000-eeee-fail"    "fail-skill"      "2026-09-05T00:00:00Z"
 draft "20260906-000000-ffff-dup"     "already-there"   "2026-09-06T00:00:00Z"
 draft "20260907-000000-gggg-dup2"    "good-skill"      "2026-09-07T00:00:00Z"
-# decided + proposal entries must be ignored
+# decided entries and proposals that do not apply must be ignored
 draft "20260801-000000-hhhh-done.approved-20260803000000" "done" "2026-08-01T00:00:00Z"
 draft "20260801-000000-iiii-prop" "prop" "2026-08-01T00:00:00Z"; : > "$PENDING/20260801-000000-iiii-prop/proposal.json"
 # installed skill that collides with the "dup" draft
@@ -83,7 +83,7 @@ out="$(run_ps run --dry-run --now "$NOW")"; rc=$?
 ok "dry-run exits 0" '[ "$rc" = 0 ]'
 ok "dry-run status" 'printf "%s" "$out" | jq -e ".status == \"dry-run\" and .dry_run == true" >/dev/null'
 ok "dry-run lists the 7 undecided drafts oldest first" '[ "$(printf "%s" "$out" | jq -r ".would_review | length")" = 7 ] && [ "$(printf "%s" "$out" | jq -r ".would_review[0].name")" = "good-skill" ]'
-ok "dry-run skips decided and proposal entries" 'printf "%s" "$out" | jq -e ".skipped.decided == 1 and .skipped[\"incremental-proposal\"] == 1" >/dev/null'
+ok "dry-run skips decided entries and a proposal that does not apply" 'printf "%s" "$out" | jq -e ".skipped.decided == 1 and .skipped[\"proposal-not-applicable\"] == 1" >/dev/null'
 ok "dry-run called no handler" '[ ! -s "$CALLS" ]'
 ok "dry-run wrote no prescreen.json" '! ls "$PENDING"/*/prescreen.json >/dev/null 2>&1'
 

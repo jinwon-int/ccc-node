@@ -3702,6 +3702,36 @@ def _apply_incremental_plan(
     }
 
 
+def _command_preview_proposal(context: Context, proposal_path: Path) -> dict[str, Any]:
+    """The file a proposal would write, for the pre-screen reviewer (#3366).
+
+    Built by the same plan the apply step uses, so the reviewer judges the
+    exact bytes that would land. Writes no skill, marker or ledger row.
+    """
+    envelope = _incremental_proposal(proposal_path, context)
+    proposal = envelope["proposal"]
+    assert isinstance(proposal, dict)
+    action = proposal["action"]
+    if action == "create":
+        name, relative = proposal["name"], "SKILL.md"
+        payload = proposal["skill_md"].encode("utf-8")
+    elif action in {"patch", "write_file"}:
+        with _MutationLock(context):
+            plan = _build_incremental_plan(context, envelope, automatic=False)
+        name, relative, payload = plan.name, plan.relative, plan.new_payload
+    else:
+        raise ContractError("incremental_apply_action_unsupported")
+    return {
+        "ok": True,
+        "command": "preview-proposal",
+        "action": action,
+        "name": name,
+        "relative_target": relative,
+        "skill_dir": None if action == "create" else str(context.skills_dir / name),
+        "content": payload.decode("utf-8"),
+    }
+
+
 def _command_apply_proposal(
     context: Context,
     proposal_path: Path,
@@ -3781,6 +3811,8 @@ def _parser() -> argparse.ArgumentParser:
     guard_parser.add_argument("--proposal", type=Path, required=True)
     validate_parser = subparsers.add_parser("validate-proposal")
     validate_parser.add_argument("--proposal", type=Path, required=True)
+    preview_parser = subparsers.add_parser("preview-proposal")
+    preview_parser.add_argument("--proposal", type=Path, required=True)
     apply_parser = subparsers.add_parser("apply-proposal")
     apply_parser.add_argument("--proposal", type=Path, required=True)
     apply_parser.add_argument("--dry-run", action="store_true")
@@ -3842,6 +3874,10 @@ def _dispatch_command(
             dry_run=args.dry_run,
             automatic=args.automatic,
             daily_cap=args.daily_cap,
+        ),
+        "preview-proposal": lambda: _command_preview_proposal(
+            context,
+            args.proposal,
         ),
         "validate-proposal": lambda: _command_validate_incremental_proposal(
             context,
