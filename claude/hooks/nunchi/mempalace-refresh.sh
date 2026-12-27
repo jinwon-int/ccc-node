@@ -257,18 +257,7 @@ ef_cmd=()  # mempalace_ef.py under MemPalace's own interpreter, once that is kno
 ef_py="$script_dir/mempalace_ef.py"
 if [ -f "$ef_py" ]; then
   mp_python="$(head -n 1 "$mp" 2>/dev/null | sed -n 's/^#![[:space:]]*\([^[:space:]]*\)[[:space:]]*$/\1/p')"
-  if grep -qxF '# ccc-node:termux-mempalace-wrapper:v1' "$mp" 2>/dev/null; then
-    # A phone: the managed wrapper starts MemPalace inside its container. Run the
-    # wrapper's own text with only its last word, the guest program, replaced
-    # (#3282), so container, bind and environment cannot drift from the wrapper.
-    # The hooks live under $HOME, which the wrapper binds at the same path.
-    guest="$(cat "$mp")"
-    guest_end='/opt/ccc-mempalace/venv/bin/mempalace "$@"'
-    case "$guest" in
-      *" $guest_end")
-        ef_cmd=(bash -c "${guest%"$guest_end"}/opt/ccc-mempalace/venv/bin/python -I \"\$@\"" mempalace "$ef_py") ;;
-    esac
-  elif [ -n "$mp_python" ] && [ -f "$mp_python" ] && [ -x "$mp_python" ]; then
+  if [ -n "$mp_python" ] && [ -f "$mp_python" ] && [ -x "$mp_python" ]; then
     ef_cmd=("$mp_python" -I "$ef_py")
     ef_rc=0
     "${ef_cmd[@]}" --check-enabled </dev/null || ef_rc=$?
