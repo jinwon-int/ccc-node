@@ -28,9 +28,11 @@ bridge events and ledger rows. The logger receives a synthetic skill path.
 The bridge resolves the logger from the host `CLAUDE_SETTINGS_PATH` directory
 (or explicit `CCC_SKILL_USAGE_LOGGER`), separately from Danso's private `HOME`.
 Logger variables and host credentials are not added to the native child
-environment. Audience-scoped sessions route to their validated
-`CCC_STATE_DIR/skill-usage`; invalid scope never falls back to the owner ledger.
-Scoped rows remain outside the owner curator's input.
+environment. A session with a validated `private` memory audience writes to the
+node ledger, like an unscoped one, so its loads reach the curator, the usage
+report and the promotion gate (#3374). `shared` sessions write to their
+validated `CCC_STATE_DIR/skill-usage`, which those readers do not use. Invalid
+scope never falls back to the node ledger.
 
 Codex and Danso share the bounded logger implementation: at most four children
 per runtime, a four-second child timeout, no waiting queue, and process-group

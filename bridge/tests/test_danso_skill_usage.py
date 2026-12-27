@@ -180,7 +180,8 @@ async def test_audience_wiring_preserves_host_logger_and_shared_budget(configure
         "codex_memory_materializer_path": str(ROOT / "scripts/ccc_codex_memory.py"),
     })
     runtime = build_danso_runtime(settings)
-    for scope, kind in (("private-" + "a"*32, "private"), ("shared", "shared")):
+    node_ledger = host / ".claude/state/skill-usage/usage.jsonl"
+    for scope, kind in (("shared", "shared"), ("private-" + "a"*32, "private")):
         audience = MemoryAudience(kind, scope, Path(settings.bridge_memory_audience_root))
         session = await runtime.start_or_resume(SessionRequest(working_directory=settings.danso_workspace,
             memory_environment=audience.danso_environment(settings)))
@@ -188,14 +189,17 @@ async def test_audience_wiring_preserves_host_logger_and_shared_budget(configure
         assert sink._tasks is runtime.skill_usage_sink._tasks
         sink.record("example-skill")
         await sink.drain()
-        ledger = Path(audience.hook_environment(settings)["CCC_STATE_DIR"]) / "skill-usage/usage.jsonl"
+        scoped_ledger = Path(audience.hook_environment(settings)["CCC_STATE_DIR"]) / "skill-usage/usage.jsonl"
+        # #3374: a private route counts in the ledger every reader uses.
+        ledger, other = ((node_ledger, scoped_ledger) if kind == "private" else (scoped_ledger, node_ledger))
         assert json.loads(ledger.read_text())["runtime"] == "danso"
-    assert not (host / ".claude/state/skill-usage/usage.jsonl").exists()
+        assert not other.exists()
 
 
 @pytest.mark.anyio
-async def test_invalid_scope_and_missing_logger_disable_capture(tmp_path):
-    sink = SkillUsageSink({"HOME": str(tmp_path), "PATH": os.defpath,
+@pytest.mark.parametrize("kind", [{}, {"CCC_MEMORY_AUDIENCE": "private"}])
+async def test_invalid_scope_and_missing_logger_disable_capture(tmp_path, kind):
+    sink = SkillUsageSink({"HOME": str(tmp_path), "PATH": os.defpath, **kind,
         "CCC_MEMORY_AUDIENCE_SCOPED": "1", "CCC_SKILL_USAGE_LOGGER": str(ROOT / "claude/hooks/skill-usage-log.sh")}, runtime="danso")
     sink.record("example-skill")
     await sink.drain()

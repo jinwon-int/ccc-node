@@ -116,6 +116,12 @@ class SinkTests(unittest.IsolatedAsyncioTestCase):
             await sink.drain()
             self.assertTrue((scoped / "skill-usage/usage.jsonl").is_file())
             self.assertEqual(len(ledger.read_text().splitlines()), 1)
+            private = SkillUsageSink(env).for_session({"CCC_MEMORY_AUDIENCE_SCOPED": "1",
+                "CCC_MEMORY_AUDIENCE": "private", "CCC_STATE_DIR": str(scoped)})
+            pair(CodexSkillReads(private), item())
+            await private.drain()
+            self.assertEqual(len(ledger.read_text().splitlines()), 2)
+            self.assertEqual(len((scoped / "skill-usage/usage.jsonl").read_text().splitlines()), 1)
 
     async def test_invalid_scope_never_falls_back_to_owner(self):
         with tempfile.TemporaryDirectory() as raw:
