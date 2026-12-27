@@ -968,10 +968,11 @@ print('completed')
     task = asyncio.create_task(collect())
     marker = runtime.root / 'status-pid'
     for _ in range(200):
-        if marker.exists():
+        # The child creates the file before it writes the pid.
+        if marker.exists() and marker.read_text():
             break
         await asyncio.sleep(.01)
-    assert marker.exists()
+    assert marker.read_text()
     await session.interrupt()
     events = await asyncio.wait_for(task, timeout=2)
     assert len(events) == 1 and events[0].code == 'danso_cancelled'
