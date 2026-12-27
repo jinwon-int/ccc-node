@@ -71,6 +71,14 @@ MCP off), commits the run file and checks it with the same CI command. `--push`
 pushes only when the PR author is the local account; otherwise hand the run file
 to the author (pushing to another account's PR leaves nobody able to approve it).
 
+Two operator nodes record, and a run from either one counts, so an overlay PR
+does not wait for one node. Run the helper from the lock's `agentOlympics`
+commit; its `pinned   effort …` line confirms that the run records the effort and
+the output-token cap. When the two nodes' `claude --version` differ, the second
+node repeats the cross-node A/A before its run is used. A second node is not a
+second try: the one re-record allowed after a `fail` is per PR, not per node.
+Full rules: agent-olympics `docs/fleet-eval.md` "Recording nodes".
+
 ## Raising the lock
 
 The bundle and the lock move together. On an operator node with an
