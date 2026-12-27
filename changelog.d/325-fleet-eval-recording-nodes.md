@@ -1,0 +1,1 @@
+- `eval/README.md`: two operator nodes record fleet-eval runs; adds the rules for which helper commit to use, differing CLI versions, and re-records (agent-olympics#325).
