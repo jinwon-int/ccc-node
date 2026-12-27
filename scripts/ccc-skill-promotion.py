@@ -6263,6 +6263,10 @@ def _autoapprove_scan(config: Config, row: dict[str, object], pr: str, head: str
     } if isinstance(staged_names, list) else set()
     if not names:
         return ["staged_names_missing"]
+    if not row.get("identity_hits") and str(row.get("creation_head") or "").lower() != head:
+        # The generator verified the tree hashes at its own commit. A batch
+        # with identity hits has its own check for later edits (#2394).
+        return ["head_not_generator_commit"]
     try:
         diff = _run(["gh", "pr", "diff", pr, "--repo", config.repo, "--color", "never"])
         text = diff.stdout.decode("utf-8")
@@ -6912,6 +6916,42 @@ def _promotable(
     return out
 
 
+def _files_tree_sha256(files: dict[str, bytes]) -> str:
+    """Candidate tree hash over `relative path -> content` (the envelope,
+    intake manifest and fleet-skills validator all use this exact shape)."""
+    digest = hashlib.sha256()
+    for relative in sorted(files):
+        digest.update(relative.encode())
+        digest.update(b"\0")
+        digest.update(hashlib.sha256(files[relative]).hexdigest().encode())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+_RECEIPT_CONTEXT = "a2a/receipts"
+
+
+def _receipt_gate_state(config: Config, work: Path) -> str:
+    """`a2a/receipts` state of the intake commit `_promote_stage` just fetched.
+
+    Reads FETCH_HEAD, so the status belongs to the same commit the files came
+    from. One of success | pending | missing (the receipts workflow has not
+    reported yet) | closed (failure/error) | unreadable.
+    """
+    try:
+        head = _run(["git", "rev-parse", "FETCH_HEAD"], cwd=work).stdout.decode("utf-8").strip().lower()
+        if not _HEAD_SHA_RE.fullmatch(head):
+            return "unreadable"
+        response = _run(["gh", "api", f"repos/{config.repo}/commits/{head}/status?per_page=100"])
+        statuses = json.loads(response.stdout.decode("utf-8"))["statuses"]
+        states = [str(row["state"]) for row in statuses if row["context"] == _RECEIPT_CONTEXT]
+    except (PromotionError, KeyError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
+        return "unreadable"
+    if not states:
+        return "missing"
+    return states[0] if states[0] in {"success", "pending"} else "closed"
+
+
 def _promote_stage(
     work: Path, item: dict[str, str], *, audience: str
 ) -> tuple[Path, str]:
@@ -6919,7 +6959,8 @@ def _promote_stage(
 
     The content is read from the intake branch rather than rebuilt: the
     `approve` verdict is bound to that exact tree, and `approval.json` claims
-    the same hash, so anything else would promote something nobody reviewed.
+    the same hash. The hash is recomputed over the fetched files before the
+    first write, so the recorded hash always describes the staged files.
     """
     candidate_id = f"{item['name']}-{item['tree_sha256'][:12]}"
     source = f"intake/{item['node']}/{item['provider']}/{candidate_id}/skill"
@@ -6936,7 +6977,13 @@ def _promote_stage(
     primary_path = f"{source}/SKILL.md"
     if primary_path not in paths:
         raise PromotionError("promote_source_missing")
-    primary_blob = _run(["git", "show", f"FETCH_HEAD:{primary_path}"], cwd=work).stdout
+    blobs = {
+        path[len(source) + 1:]: _run(["git", "show", f"FETCH_HEAD:{path}"], cwd=work).stdout
+        for path in paths
+    }
+    if _files_tree_sha256(blobs) != item["tree_sha256"]:
+        raise PromotionError("promote_tree_mismatch")
+    primary_blob = blobs["SKILL.md"]
     description = _frontmatter(primary_blob, item["name"], require_yaml_safe=True)
     _require_description_trigger(description)
     target = work / "approved" / audience / item["name"]
@@ -6944,15 +6991,11 @@ def _promote_stage(
         if (work / "approved" / prefix / item["name"]).exists():
             raise PromotionError("central_name_exists")
     target.mkdir(parents=True)
-    primary = ""
-    for path in paths:
-        blob = _run(["git", "show", f"FETCH_HEAD:{path}"], cwd=work)
-        relative = path[len(source) + 1:]
+    for relative, blob in blobs.items():
         destination = target / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(blob.stdout)
-        if relative == "SKILL.md":
-            primary = blob.stdout.decode("utf-8", "replace")
+        destination.write_bytes(blob)
+    primary = primary_blob.decode("utf-8", "replace")
     (target / "approval.json").write_text(
         json.dumps(
             {
@@ -7140,6 +7183,13 @@ def _supersede_promote_prs(
     return results
 
 
+def _unstage(target: Path) -> None:
+    if target.is_dir():
+        shutil.rmtree(target)
+    else:
+        target.unlink(missing_ok=True)
+
+
 def _promote_stage_batch(
     config: Config,
     rows: list[dict[str, object]],
@@ -7151,22 +7201,31 @@ def _promote_stage_batch(
     staged: list[dict[str, object]],
     errors: list[dict[str, str]],
     held: list[dict[str, object]],
+    waiting: list[dict[str, str]],
 ) -> None:
     """Stage each pending candidate into `work`; with #2435 S4 on, a candidate
     whose `SKILL.md` names the fleet is un-staged and recorded as an identity
-    hold instead of turning the whole batch into a human draft."""
+    hold instead of turning the whole batch into a human draft.
+
+    A candidate stages only when the `a2a/receipts` status on its intake
+    commit is `success` (fleet-skills `policies/REVIEW.md`). The receipts
+    workflow runs after the publisher posts the receipt, so "not reported yet"
+    is `waiting` for the next run, not an error."""
     for item in pending:
         try:
             target, primary = _promote_stage(work, item, audience=_PROMOTE_DEFAULT_AUDIENCE)
         except PromotionError as error:
             errors.append({"pr": item["pr"], "name": item["name"], "code": error.code})
             continue
+        receipt = _receipt_gate_state(config, work)
+        if receipt != "success":
+            _unstage(target)
+            (waiting if receipt in {"missing", "pending"} else errors).append(
+                {"pr": item["pr"], "name": item["name"], "code": f"receipt_gate_{receipt}"})
+            continue
         hits = _promote_identity_hits(primary, nodes)
         if generalize and hits:
-            if target.is_dir():
-                shutil.rmtree(target)
-            else:
-                target.unlink(missing_ok=True)
+            _unstage(target)
             hold = {"ts": _utc_now(), "kind": _IDENTITY_HOLD_KIND, "pr": item["pr"],
                     "name": item["name"], "node": item["node"],
                     "tree_sha256": item["tree_sha256"], "hits": hits[:_IDENTITY_MAX_FINDINGS]}
@@ -7305,6 +7364,7 @@ def _promote(config: Config, *, dry_run: bool, limit: int) -> dict[str, object]:
     staged: list[dict[str, object]] = []
     errors: list[dict[str, str]] = []
     held: list[dict[str, object]] = []
+    waiting: list[dict[str, str]] = []
     with tempfile.TemporaryDirectory(
         prefix="skill-promote-", dir=config.promotion_state_dir
     ) as raw:
@@ -7313,10 +7373,11 @@ def _promote(config: Config, *, dry_run: bool, limit: int) -> dict[str, object]:
               config.remote, str(work)])
         _run(["git", "checkout", "-b", branch], cwd=work)
         _promote_stage_batch(config, rows, work, pending, nodes, generalize=generalize,
-                             staged=staged, errors=errors, held=held)
+                             staged=staged, errors=errors, held=held, waiting=waiting)
         if not staged:
             return {"ok": not errors, "mode": "promote", "staged": [], "errors": errors,
-                    "identity_held": held, "outcome": "nothing-staged"}
+                    "identity_held": held, "receipt_waiting": waiting,
+                    "outcome": "nothing-staged"}
         _run(
             ["git", "-c", f"user.name=ccc-node skill promoter ({config.node})",
              "-c", "user.email=ccc-node-skill-promoter@users.noreply.github.com",
@@ -7427,7 +7488,8 @@ def _promote(config: Config, *, dry_run: bool, limit: int) -> dict[str, object]:
     )
     return {"ok": not errors, "mode": "promote", "branch": branch, "url": url,
             "staged": staged, "errors": errors, "superseded": superseded,
-            **({"identity_held": held} if held else {})}
+            **({"identity_held": held} if held else {}),
+            **({"receipt_waiting": waiting} if waiting else {})}
 
 
 def _receipt_retries(rows: list[dict[str, object]]) -> list[dict[str, object]]:

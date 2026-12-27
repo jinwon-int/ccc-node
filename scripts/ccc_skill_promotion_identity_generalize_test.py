@@ -249,10 +249,11 @@ class PromoteHoldsFlaggedCandidates(unittest.TestCase):
             written: list[dict] = []
             rows: list[dict] = []
             with patch.object(promotion, "_promote_stage", side_effect=stage), \
+                 patch.object(promotion, "_receipt_gate_state", return_value="success"), \
                  patch.object(promotion, "_run", return_value=None), \
                  patch.object(promotion, "_append_ledger", side_effect=lambda c, r: written.append(r)):
                 promotion._promote_stage_batch(config(), rows, work, items, ["nodea", "nodeb"], generalize=True,
-                                               staged=staged, errors=errors, held=held)
+                                               staged=staged, errors=errors, held=held, waiting=[])
             self.assertEqual([row["pr"] for row in staged], ["540"])
             self.assertEqual(held, [{"pr": PR, "name": NAME, "hits": 1}])
             self.assertEqual(written[0]["kind"], "a2a-identity-hold")

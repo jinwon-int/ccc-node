@@ -194,6 +194,7 @@ class PromoteFlowTests(unittest.TestCase):
              patch.object(promotion, "_promoted_source_trees",
                           return_value=promoted or {}), \
              patch.object(promotion, "_promote_worker_nodes", return_value=["gwakga"]), \
+             patch.object(promotion, "_receipt_gate_state", return_value="success"), \
              patch.object(promotion, "_promote_stage",
                           side_effect=lambda work, item, *, audience: (
                               work / "approved" / audience / item["name"],
@@ -362,6 +363,7 @@ class PromoteDedupeTests(unittest.TestCase):
         with patch.object(promotion, "_ledger_rows", return_value=rows), \
              patch.object(promotion, "_promoted_source_trees", return_value={}), \
              patch.object(promotion, "_promote_worker_nodes", return_value=[]), \
+             patch.object(promotion, "_receipt_gate_state", return_value="success"), \
              patch.object(promotion, "_promote_stage",
                           side_effect=lambda work, item, *, audience: (
                               work / "approved" / audience / item["name"], "clean")), \
@@ -601,6 +603,7 @@ class PromoteCreateRecoveryTests(unittest.TestCase):
         with patch.object(promotion, "_ledger_rows", return_value=lineage("140", TREE_A)), \
              patch.object(promotion, "_promoted_source_trees", return_value={}), \
              patch.object(promotion, "_promote_worker_nodes", return_value=["nodeb"]), \
+             patch.object(promotion, "_receipt_gate_state", return_value="success"), \
              patch.object(promotion, "_promote_stage",
                           side_effect=lambda work, item, *, audience: (
                               work / "approved" / audience / item["name"], "generic")), \

@@ -236,11 +236,12 @@ class PromotionTriggerGateTests(unittest.TestCase):
     def test_approved_legacy_intake_is_blocked_before_copy(self):
         from unittest.mock import patch
         name = "demo-skill"
-        item = {"name": name, "node": "node-a", "provider": "claude",
-                "tree_sha256": "a" * 64, "branch": "intake/demo"}
-        source = f"intake/node-a/claude/{name}-{'a' * 12}/skill/SKILL.md"
         content = skill_md(name, "Audit adapters against a canonical implementation.")
         content += b"\n## When to Use\nUse when checking adapter changes.\n"
+        tree = promotion._files_tree_sha256({"SKILL.md": content})
+        item = {"name": name, "node": "node-a", "provider": "claude",
+                "tree_sha256": tree, "branch": "intake/demo"}
+        source = f"intake/node-a/claude/{name}-{tree[:12]}/skill/SKILL.md"
         def run(args, **kwargs):
             if args[:2] == ["git", "ls-tree"]:
                 return SimpleNamespace(stdout=(source + "\n").encode())

@@ -733,6 +733,12 @@ Each proposal writes exactly one candidate under
 intake PRs are private and intentionally non-mergeable. An independent reviewer
 must generalize and sanitize the candidate, then create a clean PR from current
 private `main` under `approved/shared`, `approved/claude`, or `approved/codex`.
+Automatic promotion copies a candidate only when the tree hash recomputed over
+the fetched intake files equals the reviewed hash (`promote_tree_mismatch`
+otherwise) and the `a2a/receipts` status on that same intake commit is
+`success`. A gate that has not reported yet is listed under `receipt_waiting`
+and retried on the next run; `receipt_gate_closed` and `receipt_gate_unreadable`
+are errors for that candidate only (#3366).
 No path automatically copies generated content into public ccc-node. If the
 same branch and PR already exist, the next sweep reuses it and acknowledges the
 local envelope. `CCC_AUTONOMY=dry-run` previews staging/collection and
@@ -935,7 +941,9 @@ ssh_target_set, blocker}` — presence only, never the target or path.
   as reviewer at PR creation (the relay helper refuses non-requested
   reviewers); the sweep re-requests it if missing. Off keeps the `gh pr create`
   call unchanged.
-- **Gates, on the exact head:** no creation-time identity hits — unless
+- **Gates, on the exact head:** the head is the recorded `creation_head`
+  (`head_not_generator_commit` otherwise, #3366), with one exception below;
+  no creation-time identity hits — unless
   (#2394, owner decision 2026-10-20) the only change since the recorded
   `creation_head` is a linear, in-place edit of exactly the flagged lines of
   the flagged SKILL.md (same line numbers, no lines added or removed, no other
