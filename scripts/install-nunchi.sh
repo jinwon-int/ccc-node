@@ -12,6 +12,9 @@
 #   install-nunchi.sh --apply --claude --audience-scoped /absolute/audience/root
 #                                            # routed per session via the bridge's
 #                                            # session_id->audience sidecar (#1921)
+#   install-nunchi.sh --apply --danso --audience-scoped /absolute/audience/root
+#                                            # mirrors the bridge's own extractions
+#                                            # into each room's store (#3372)
 #   install-nunchi.sh --apply --judge    # + daily review-queue judge batch (#1204)
 #   install-nunchi.sh --apply --judge-apply  # judge batch in APPLY mode — MUTATES
 #                                            # the fact store; implies --judge and
@@ -207,7 +210,7 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || { echo "--danso-state-dir requires an absolute path" >&2; exit 2; }
       DANSO_STATE_DIR_PIN="$2"; shift ;;
     --help|-h)
-      sed -n '2,57p' "$0"; exit 0 ;;
+      sed -n '2,60p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -596,6 +599,16 @@ write_vector_url_file() {  # <url|""> — read by gotgan_vectors.py; absent file
   mv -f -- "$tmp" "$file"
 }
 
+write_audience_root_file() {  # <root|""> — read by nunchi.py inside a danso session (#3372)
+  local value="$1" file="$NUNCHI_DIR/audience-root" tmp
+  if [ -z "$value" ]; then rm -f -- "$file"; return 0; fi
+  mkdir -p "$NUNCHI_DIR"
+  tmp="$(mktemp "$NUNCHI_DIR/.audience-root.XXXXXX")"
+  chmod 600 "$tmp"
+  printf '%s' "$value" > "$tmp"
+  mv -f -- "$tmp" "$file"
+}
+
 strip_gotgan_shadow() {  # retire the hand-installed shadow lane the managed line replaces
   local tmp n
   n="$("$CRONTAB" -l 2>/dev/null | grep -c 'nunchi:gotgan-shadow' || true)"
@@ -640,9 +653,9 @@ gotgan_record_args() {  # append this install's gotgan choices to record_argv
   fi
 }
 
-# #3339 — the conversation store without the fact lanes. A node whose bridge
-# runs danso keeps nunchi off (#3251: its Claude sessions are A2A work without a
-# room), yet its own conversations belong in gotgan. One managed cron line.
+# #3339 — the conversation store without the fact lanes, for a node that keeps
+# nunchi off. One managed cron line. A danso bridge that extracts facts can have
+# both: --danso --audience-scoped ROOT --verbatim-backend gotgan (#3372).
 apply_gotgan_only() {  # <provider> <transcript-dir>
   gotgan_preflight "$2"
   retire_legacy
@@ -652,6 +665,7 @@ apply_gotgan_only() {  # <provider> <transcript-dir>
   append_gotgan_line "$1" "$2" "CCC_NUNCHI_GOTGAN_ONLY=1 "
   write_backend_file "$VERBATIM_BACKEND"
   write_vector_url_file "$GOTGAN_VECTOR_URL_PIN"
+  write_audience_root_file ""
   set_sessionstart_hook remove
   record_argv=(--apply "--$1" --verbatim-backend gotgan --gotgan-only)
   gotgan_record_args "$1"
@@ -1156,6 +1170,13 @@ case "$ACTION" in
     if [ "$gotgan_ready" = 1 ]; then append_gotgan_line "$resolved_provider" "$sweep_dir" "$scoped_env"; fi
     write_backend_file "$VERBATIM_BACKEND"
     write_vector_url_file "$GOTGAN_VECTOR_URL_PIN"
+    # Danso hands its tools no NUNCHI_DB; this file is how a recall in a danso
+    # session finds the store of its own room (#3372).
+    if [ "$resolved_provider" = danso ] && [ "$AUDIENCE_SCOPED" = 1 ]; then
+      write_audience_root_file "$AUDIENCE_ROOT"
+    else
+      write_audience_root_file ""
+    fi
     # Bench must score the backend the node actually reads at SessionStart;
     # stamping the env keeps the weekly sheet comparable to the hook path.
     backend_env=""
@@ -1298,6 +1319,7 @@ case "$ACTION" in
     write_mode off
     write_backend_file mempalace   # drop the per-node choice with the lanes
     write_vector_url_file ""
+    write_audience_root_file ""
     strip_cron
     warn_ghost_markers remove  # reports only cross-account residue at this point
     set_sessionstart_hook remove

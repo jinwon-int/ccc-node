@@ -45,8 +45,15 @@ STATUS="${CCC_NUNCHI_INGEST_STATUS:-$NUNCHI_HOME/ingest.status.json}"
 # Explicit override first, then the bridge layout. bot_data_dir defaults to
 # PROJECT_ROOT/.telegram_bot and the bridge serves $HOME on these nodes; an
 # operator whose PROJECT_ROOT differs points CCC_BRIDGE_DISTILL_JOURNAL at it,
-# and the absent-source notice below is what surfaces a wrong guess.
-JOURNAL="${CCC_BRIDGE_DISTILL_JOURNAL:-${BOT_DATA_DIR:-${PROJECT_ROOT:-$HOME}/.telegram_bot}/danso-distill-journal}"
+# and the absent-source notice below is what surfaces a wrong guess. A scoped
+# install knows more: its audience root sits in the bridge's data dir by
+# default, next to this journal (#3372).
+BOT_DATA="${BOT_DATA_DIR:-}"
+if [ -z "$BOT_DATA" ] && [ "${CCC_NUNCHI_AUDIENCE_SCOPED:-0}" = 1 ] && [ -n "${CCC_NUNCHI_AUDIENCE_ROOT:-}" ]; then
+  beside="$(dirname -- "$CCC_NUNCHI_AUDIENCE_ROOT")"
+  if [ -d "$beside/danso-distill-journal" ]; then BOT_DATA="$beside"; fi
+fi
+JOURNAL="${CCC_BRIDGE_DISTILL_JOURNAL:-${BOT_DATA:-${PROJECT_ROOT:-$HOME}/.telegram_bot}/danso-distill-journal}"
 mkdir -p "$NUNCHI_HOME"
 touch "$SEEN"
 

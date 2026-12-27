@@ -504,8 +504,11 @@ out="$(env "${common_env[@]}" bash "$ROOT/scripts/install-nunchi.sh" \
   --apply --danso --audience-scoped "$audience_root" 2>&1)"; rc=$?
 ok "danso scoped mirror is installed without a mixed-audience refresh" \
   '[ "$rc" = 0 ] && grep -q "danso-feed.sh" "$cron_store" && grep -q "CCC_NUNCHI_AUDIENCE_SCOPED=1" "$cron_store" && ! grep -q "mempalace-refresh.sh" "$cron_store"'
+ok "danso scoped install leaves the audience root for recall in a danso session (#3372)" \
+  '[ "$(cat "$nunchi_home/audience-root")" = "$audience_root" ] && [ "$(stat -c %a "$nunchi_home/audience-root")" = 600 ]'
 out="$(env "${common_env[@]}" bash "$ROOT/scripts/install-nunchi.sh" \
   --apply --claude --audience-scoped "$audience_root" 2>&1)"; rc=$?
+ok "another lane takes it away again" '[ ! -e "$nunchi_home/audience-root" ]'
 ok "claude + audience-scoped is accepted" \
   '[ "$rc" = 0 ] && grep -q "provider=claude, feed=ingest-cron.sh" <<<"$out"'
 ok "claude scoped feed cron carries the audience flag and root" \

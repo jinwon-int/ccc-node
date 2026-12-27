@@ -543,10 +543,25 @@ def _count_claude_sidecars(root: Path | None) -> tuple[int, int]:
     return count, valid
 
 
+def _nunchi_lane_scoped(cron: str) -> bool:
+    return re.search(r"\bCCC_NUNCHI_AUDIENCE_SCOPED=1\b", cron) is not None
+
+
 def _claude_scoped_nunchi_lane(cron: str, configured: str, runtime: str) -> bool:
     """True for an audience-scoped nunchi cron on a Claude lane or runtime (#1921)."""
-    scoped = re.search(r"\bCCC_NUNCHI_AUDIENCE_SCOPED=1\b", cron) is not None
-    return scoped and "claude" in {configured, runtime}
+    return _nunchi_lane_scoped(cron) and "claude" in {configured, runtime}
+
+
+def _danso_lane_fix(root: str | None) -> str:
+    """How a Danso bridge gets facts instead of a lane that cannot fill (#3372)."""
+    return (
+        "replace it with scripts/install-nunchi.sh --apply --danso --audience-scoped "
+        f"{root or '<absolute-memory-audience-root>'} (it mirrors what the bridge extracts, "
+        "so CCC_MEMORY_DISTILL_PROVIDER=danso must be on; --verbatim-backend gotgan "
+        "--danso-state-dir <dir> keeps conversation search), or remove it with --remove; "
+        "quarantine the node-wide store (docs/memory.md 'Re-scoping a non-scoped lane'); "
+        "audience-less worker sessions are not collected (#3251)"
+    )
 
 
 def _gotgan_only_lane(cron: str, nunchi_home: Path) -> tuple[str, str, Path] | None:
@@ -6618,7 +6633,10 @@ class Doctor:
         # design (#1921: ~/.claude/projects is not audience-routable), so a
         # missing binary/status is not a finding there; its health is the
         # sidecar row below plus the ingest tick.
-        no_sweep_lane = claude_scoped and configured == "claude"
+        # The scoped Danso mirror has none either: its state tree is one input
+        # for all rooms, and its verbatim store is gotgan (#3372).
+        danso_scoped = configured == "danso" and _nunchi_lane_scoped(cron)
+        no_sweep_lane = danso_scoped or (claude_scoped and configured == "claude")
 
         # Last body-free collection state (mirrors _status_collection).
         nunchi_home = Path(os.environ.get("NUNCHI_HOME", Path.home() / ".nunchi"))
@@ -6797,14 +6815,17 @@ class Doctor:
             # On a bridge serving another provider (a Danso bridge whose Claude
             # runs only as an A2A worker) none will ever appear, and the worker
             # sessions carry no audience — re-applying or "serving one Claude
-            # turn" cannot fix it. docs/memory.md: such lanes are removed.
+            # turn" cannot fix it. docs/memory.md: such lanes are replaced by
+            # the bridge's own (Danso, #3372) or removed.
             self.add(
                 "경고",
                 item,
                 f"DEFECT: the bridge runs '{runtime}', which never writes Claude "
                 "session->audience sidecars — the audience-scoped Claude lane is "
                 "structurally 0 (worker sessions carry no audience and are skipped)",
-                "remove the lane with scripts/install-nunchi.sh --remove and quarantine "
+                _danso_lane_fix(self._bridge_memory_audience_root() or root)
+                if runtime == "danso"
+                else "remove the lane with scripts/install-nunchi.sh --remove and quarantine "
                 "the node-wide store (docs/memory.md 'Re-scoping a non-scoped lane'); "
                 "audience-less worker sessions are not collected (#3251)",
             )
@@ -6885,18 +6906,20 @@ class Doctor:
             return
         root = self._bridge_memory_audience_root()
         runtime = self._lane_runtime_provider()
-        if configured in {"claude", "piri"} and runtime != configured:
+        if runtime == "danso" and configured != "danso":
+            fix = f"the bridge runs 'danso', so a {configured} lane never fills: " + _danso_lane_fix(root)
+        elif configured in {"claude", "piri", "danso"} and runtime != configured:
             # #3251: a scoped claude/piri lane is fed only by that provider's own
             # bridge turns (Claude: per-turn sidecars; Piri: per-scope
-            # transcripts). On a bridge serving another provider — a Danso
-            # bridge with Claude A2A workers — re-scoping leaves collection at 0.
+            # transcripts; Danso: the bridge's distill journal). On a bridge
+            # serving another provider re-scoping leaves collection at 0.
             fix = (
                 f"the bridge runs '{runtime}', so a scoped {configured} lane never fills: "
                 "remove it with scripts/install-nunchi.sh --remove and quarantine the "
                 "node-wide store (docs/memory.md 'Re-scoping a non-scoped lane'); "
                 "audience-less worker sessions are not collected (#3251)"
             )
-        elif configured in {"claude", "piri"}:
+        elif configured in {"claude", "piri", "danso"}:
             fix = (
                 f"re-run scripts/install-nunchi.sh --apply --{configured} --audience-scoped "
                 f"{root}; then quarantine the node-wide store and re-route ingested jobs "

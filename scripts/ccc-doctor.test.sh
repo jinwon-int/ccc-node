@@ -1116,13 +1116,13 @@ ok "cron audience root that differs from the bridge root is a DEFECT naming the 
 # (no audience, no sidecar). Re-applying or "serve one Claude turn" is wrong
 # advice there — docs/memory.md removes such a lane.
 nc="$(run_map danso "$claude_scoped_cron")"
-ok "scoped claude lane on a danso bridge is a DEFECT that recommends --remove, not a bridge update" \
-  'jq -e ".klass == \"경고\" and (.status | contains(\"bridge runs '"'"'danso'"'"'\") and contains(\"structurally 0\")) and (.action | contains(\"install-nunchi.sh --remove\") and (contains(\"serve one Claude turn\") | not))" <<<"$nc" >/dev/null'
+ok "scoped claude lane on a danso bridge is a DEFECT that recommends the danso lane, not a bridge update" \
+  'jq -e ".klass == \"경고\" and (.status | contains(\"bridge runs '"'"'danso'"'"'\") and contains(\"structurally 0\")) and (.action | contains(\"--apply --danso --audience-scoped $map_aud \") and (contains(\"serve one Claude turn\") | not))" <<<"$nc" >/dev/null'
 mkdir -p "$TMP/map-env"
 printf 'CCC_AGENT_PROVIDER=danso\0CCC_BRIDGE_MEMORY_MODE=audience-scoped\0' > "$TMP/map-env/bridge-danso"
 nc="$(CCC_DOCTOR_BRIDGE_ENVIRON_FILE="$TMP/map-env/bridge-danso" run_map_env claude "$claude_scoped_cron")"
 ok "the running bridge's provider (danso) wins over the doctor env (claude) for the audience-map row" \
-  'jq -e ".klass == \"경고\" and (.action | contains(\"install-nunchi.sh --remove\"))" <<<"$nc" >/dev/null'
+  'jq -e ".klass == \"경고\" and (.action | contains(\"--apply --danso --audience-scoped\"))" <<<"$nc" >/dev/null'
 nc="$(run_map codex "$codex_cron")"
 ok "non-claude, non-scoped lanes get no audience-map row" \
   'jq -e ".klass == \"none\"" <<<"$nc" >/dev/null'
@@ -1171,10 +1171,20 @@ ok "audience-scoped bridge with a non-scoped claude lane is a DEFECT naming the 
 ok "the claude-bridge re-scope advice still names --audience-scoped" \
   'jq -e ".action | contains(\"--claude --audience-scoped\")" <<<"$nc" >/dev/null'
 # #3251: the same non-scoped claude lane on a Danso bridge must not be told to
-# re-apply --claude --audience-scoped (collection would drop to 0) — remove it.
+# re-apply --claude --audience-scoped (collection would drop to 0) — the lane
+# that fills there is the bridge's own (#3372).
 nc="$(run_scope danso "$claude_cron" audience-scoped)"
-ok "non-scoped claude lane on a danso bridge: DEFECT that recommends --remove, not --audience-scoped" \
-  'jq -e ".klass == \"경고\" and (.status | contains(\"DEFECT\")) and (.action | contains(\"install-nunchi.sh --remove\") and (contains(\"--audience-scoped\") | not))" <<<"$nc" >/dev/null'
+ok "non-scoped claude lane on a danso bridge: DEFECT that recommends the danso lane, not a scoped claude one" \
+  'jq -e ".klass == \"경고\" and (.status | contains(\"DEFECT\")) and (.action | contains(\"--apply --danso --audience-scoped $map_aud \") and (contains(\"--claude\") | not))" <<<"$nc" >/dev/null'
+nc="$(run_scope danso "$danso_cron" audience-scoped)"
+ok "non-scoped danso lane on a danso bridge is told to re-apply scoped (#3372)" \
+  'jq -e ".klass == \"경고\" and (.action | contains(\"--apply --danso --audience-scoped $map_aud;\"))" <<<"$nc" >/dev/null'
+nc="$(run_scope claude "$danso_cron" audience-scoped)"
+ok "non-scoped danso lane on a claude bridge is told to go" \
+  'jq -e ".action | contains(\"install-nunchi.sh --remove\") and (contains(\"--audience-scoped\") | not)" <<<"$nc" >/dev/null'
+nc="$(run_nc danso "*/10 * * * * CCC_NUNCHI_AUDIENCE_SCOPED=1 CCC_NUNCHI_AUDIENCE_ROOT=$map_aud bash /h/.claude/hooks/nunchi/danso-feed.sh >> /log 2>&1 # nunchi:#816" "" "" "/usr/bin:/bin" "$fresh_ingest")"
+ok "the scoped danso lane is not faulted for the MemPalace sweep it never had (#3372)" \
+  'jq -e ".klass == \"정상\"" <<<"$nc" >/dev/null'
 nc="$(run_scope codex "$codex_cron" audience-scoped)"
 ok "audience-scoped bridge with a non-scoped codex lane is a DEFECT too" \
   'jq -e ".klass == \"경고\" and (.status | contains(\"DEFECT\") and contains(\"codex\"))" <<<"$nc" >/dev/null'

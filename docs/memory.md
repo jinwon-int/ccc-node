@@ -125,14 +125,39 @@ fix — not as a silent `ingested: 0`. To actually collect facts, set
 `CCC_MEMORY_DISTILL_PROVIDER=danso` with a non-zero
 `CCC_USAGE_BUDGET_TOKENS_DANSO` and `CCC_BRIDGE_MEMORY_MODE=audience-scoped`.
 Point `CCC_BRIDGE_DISTILL_JOURNAL` at the journal directory when the bridge's
-`PROJECT_ROOT` is not `$HOME`. MemPalace has no verified `danso` wing, so the
-daily refresh takes the generic `sweep` and is skipped entirely unless
-`CCC_DANSO_STATE_DIR` is set.
+`PROJECT_ROOT` is not `$HOME`; a scoped install also finds it next to its
+audience root, where a bridge with its own data dir keeps both. MemPalace has no
+verified `danso` wing, so the daily refresh takes the generic `sweep` and is
+skipped entirely unless `CCC_DANSO_STATE_DIR` is set.
+
+#### Facts and conversations together (#3372)
+
+A Danso bridge with `CCC_BRIDGE_MEMORY_MODE=audience-scoped` runs both stores
+with one install:
+
+```bash
+install-nunchi.sh --apply --danso --audience-scoped /absolute/audience/root \
+  --verbatim-backend gotgan --danso-state-dir /absolute/state/dir
+```
+
+- The feed puts each extraction into the store of its own room,
+  `<audience-root>/<scope>/nunchi/facts.db`.
+- Danso starts its tools with `PATH` and `HOME` only. `nunchi.py` therefore finds
+  its room the way gotgan does: from the session journal in the command line of
+  the danso process above it. The installer leaves the audience root in
+  `~/.nunchi/audience-root` for this; `--remove` and an install without
+  `--danso --audience-scoped` delete the file. `NUNCHI_DB` and `NUNCHI_HOME` win
+  over it.
+- In such a session `recall`, `why`, `dialectic` and the other commands use the
+  store of that room only. A room without facts gets an empty answer and a line
+  on stderr, never the node-wide store.
+- This keeps rooms apart in the answers. It is no access control: a tool that
+  runs on the host can open the files themselves.
 
 ### gotgan on a Danso node (#3339)
 
-gotgan reads Danso conversations. A node that keeps nunchi off, as a node with a
-Danso bridge does (#3251), installs the conversation store alone:
+gotgan reads Danso conversations. A node that keeps nunchi off installs the
+conversation store alone:
 
 ```bash
 install-nunchi.sh --apply --danso --gotgan-only --danso-state-dir /absolute/state/dir
@@ -226,7 +251,8 @@ audience root holds no sidecar that parses as a valid record (the tick also
 carries `skipped: no-audience-sidecar`), when the cron's audience root differs
 from the bridge's (`CCC_BRIDGE_MEMORY_AUDIENCE_ROOT`, default
 `<bot-data-dir>/memory-audiences`), and when the runtime is Claude but the
-scoped lane is still another provider's. Codex and Danso remain refused with
+scoped lane is still another provider's. Danso's scoped lane is described under
+"Facts and conversations together" above. Codex remains refused with
 `--audience-scoped`.
 
 #### Re-scoping a non-scoped lane
@@ -241,15 +267,16 @@ it: the node-wide `~/.nunchi/ingested-files` seen list carries over, so jobs
 already ingested are never re-routed, and the mixed facts stay in the
 node-wide store. With fresh approval for the live node:
 
-1. **Re-apply scoped.** Claude/Piri: `scripts/install-nunchi.sh --apply
-   --<claude|piri> --audience-scoped <bridge audience root>` (the root the
-   doctor row names). Codex/Danso have no scoped lane: `scripts/install-nunchi.sh
+1. **Re-apply scoped.** Claude/Piri/Danso: `scripts/install-nunchi.sh --apply
+   --<claude|piri|danso> --audience-scoped <bridge audience root>` (the root the
+   doctor row names). Codex has no scoped lane: `scripts/install-nunchi.sh
    --remove` instead.
-   A Claude/Piri lane on a bridge that serves **another** provider — e.g. a
-   Danso bridge whose Claude runs only as an A2A worker — is removed too, not
-   re-scoped: a scoped Claude lane fills only from sidecars a Claude bridge turn
-   writes, and worker sessions carry no audience, so re-scoping leaves
-   collection at 0. Those worker sessions are not collected (#3251).
+   Install the lane of the provider the **bridge** serves. A Claude lane on a
+   Danso bridge whose Claude runs only as an A2A worker is replaced by the Danso
+   lane (#3372) or removed, not re-scoped: a scoped Claude lane fills only from
+   sidecars a Claude bridge turn writes, and worker sessions carry no audience,
+   so re-scoping leaves collection at 0. Those worker sessions are not collected
+   (#3251).
 2. **Quarantine the node-wide store.** Move `facts.db`, `snapshot.md` and the
    lane's seen list (`ingested-files`; `piri-seen` on a Piri lane) from
    `~/.nunchi` into an owner-only (0700) quarantine
@@ -261,7 +288,9 @@ node-wide store. With fresh approval for the live node:
    session has a valid sidecar are routed into exactly one scope; older jobs
    without one stay `unmapped` and are skipped (fail-closed), as for any scoped
    lane. Piri: the scoped feed reads each scope's own transcripts with its own
-   `<scope>/nunchi/piri-seen`, so nothing else needs re-routing.
+   `<scope>/nunchi/piri-seen`, so nothing else needs re-routing. Danso: the
+   scoped mirror keeps its own receipts and takes up to 20 finished jobs per
+   tick, so the jobs still on disk follow within a few ticks.
 4. **Verify.** `ccc-doctor` shows no `nunchi audience scope` row, and the next
    `ingest.status.json` tick reports `audience_scoped: true`.
 
