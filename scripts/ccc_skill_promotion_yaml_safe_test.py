@@ -253,5 +253,19 @@ class PromotionTriggerGateTests(unittest.TestCase):
             self.assertFalse((Path(tmp) / "approved").exists())
 
 
+
+class HiddenCharacterScanTests(unittest.TestCase):
+    """#3366: the promotion scan refuses text a reviewer cannot see."""
+
+    def test_hidden_character_is_refused_by_code_only(self):
+        for char in ("\u200b", "\u202e", "\U000e0041"):
+            with self.subTest(char=ascii(char)), self.assertRaises(promotion.PromotionError) as caught:
+                promotion._scan_text(f"Read the file.{char}\n".encode())
+            self.assertEqual(caught.exception.code, "hidden_character")
+
+    def test_korean_text_and_emoji_pass(self):
+        promotion._scan_text("파일을 읽는다 → 확인 ⚠️ \U0001f469\u200d\U0001f4bb\n".encode())
+
+
 if __name__ == "__main__":
     unittest.main()

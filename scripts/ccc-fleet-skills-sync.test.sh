@@ -185,6 +185,9 @@ ok "two failed applies record ok=false with a streak of 2 and the failure code" 
 env "${streak_env[@]}" GH_SYNC_PRIVATE=false python3 "$SYNC" plan --ref "$REF" >/dev/null 2>&1
 ok "a failed plan does not extend the apply streak" \
   'jq -e ".consecutive_failures == 2" "$STREAK_HOME/.claude/state/fleet-skills/last-run.json" >/dev/null'
+out="$(env "${streak_env[@]}" python3 "$SYNC" record-ref-failure)"; rc=$?
+ok "a run without a commit joins the same streak (#3366)" \
+  '[ "$rc" = 2 ] && jq -e ".code == \"ref_lookup_failed\"" >/dev/null <<<"$out" && jq -e ".ok == false and .code == \"ref_lookup_failed\" and .commit == \"\" and .consecutive_failures == 3" "$STREAK_HOME/.claude/state/fleet-skills/last-run.json" >/dev/null'
 env "${streak_env[@]}" python3 "$SYNC" apply --ref "$REF" >/dev/null 2>&1
 ok "a successful apply resets the streak" \
   'jq -e ".ok == true and .code == null and .consecutive_failures == 0 and .changed == 2" "$STREAK_HOME/.claude/state/fleet-skills/last-run.json" >/dev/null'
@@ -192,6 +195,16 @@ ok "a successful apply resets the streak" \
 out="$(env "${base_env[@]}" GH_SYNC_PRIVATE=false python3 "$SYNC" plan --ref "$REF")"; rc=$?
 ok "public repository is refused before clone or install" \
   '[ "$rc" = 2 ] && jq -e ".code == \"target_repo_not_private\"" >/dev/null <<<"$out"'
+
+# #3366: text a reviewer cannot see stops the plan before any install.
+HIDDEN_SEED="$TMP/hidden-seed"; HIDDEN_REMOTE="$TMP/hidden-remote.git"
+cp -r "$SEED" "$HIDDEN_SEED"
+printf '4. Compare\342\200\213 the result.\n' >> "$HIDDEN_SEED/approved/shared/release-checklist/SKILL.md"
+git -C "$HIDDEN_SEED" -c user.name=test -c user.email=test@example.invalid commit -qam hidden
+git clone -q --bare "$HIDDEN_SEED" "$HIDDEN_REMOTE"
+out="$(env "${base_env[@]}" "CCC_FLEET_SKILLS_REMOTE=$HIDDEN_REMOTE" python3 "$SYNC" plan --ref "$(git -C "$HIDDEN_SEED" rev-parse HEAD)")"; rc=$?
+ok "a hidden character in an approved skill is refused (#3366)" \
+  '[ "$rc" = 2 ] && jq -e ".code == \"source_hidden_character\"" >/dev/null <<<"$out"'
 
 out="$(env "${base_env[@]}" python3 "$SYNC" plan --ref main)"; rc=$?
 ok "floating main ref is refused" \

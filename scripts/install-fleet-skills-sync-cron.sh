@@ -143,14 +143,16 @@ DANSO_ENV=""
 [ -n "$CRON_DANSO_STATE_DIR" ] && DANSO_ENV="CCC_DANSO_STATE_DIR=\"$CRON_DANSO_STATE_DIR\" "
 
 # The body is single-quoted for `bash -lc`; \$S is resolved at fire time, not
-# at install time, so the entry never pins a stale ref. An empty ls-remote
-# (offline) short-circuits instead of handing the sync an empty --ref.
+# at install time, so the entry never pins a stale ref. The lookup is tried
+# three times, 30 s apart; if it stays empty (offline) the sync is not handed
+# an empty --ref — the run is recorded as `ref_lookup_failed` in last-run.json,
+# so ccc_doctor counts it in the same streak as a failed apply (#3366).
 #
 # #2011 A: after the sync (which may install or remove skills) the skill-listing
 # budget policy re-derives which skills keep their listing description. It runs
 # whether or not the sync succeeded (usage ages even on an offline day), and
 # the entry still exits with the SYNC's status so a failed sync stays visible.
-CRON_LINE="$SCHEDULE bash -lc 'S=\$(git ls-remote \"$REPO_URL\" \"$REPO_BRANCH\" | cut -f1); [ -n \"\$S\" ] && ${DANSO_ENV}CCC_CLAUDE_DIR=\"$CLAUDE_DIR\" python3 \"$SYNC\" apply --ref \"\$S\"; rc=\$?; [ -f \"$POLICY\" ] && CCC_CLAUDE_DIR=\"$CLAUDE_DIR\" python3 \"$POLICY\" apply --quiet; exit \$rc' >> \"$LOG\" 2>&1  $MARKER gen=$GEN"
+CRON_LINE="$SCHEDULE bash -lc 'for T in 1 2 3; do S=\$(git ls-remote \"$REPO_URL\" \"$REPO_BRANCH\" | cut -f1); [ -n \"\$S\" ] && break; [ \"\$T\" = 3 ] || sleep 30; done; if [ -n \"\$S\" ]; then ${DANSO_ENV}CCC_CLAUDE_DIR=\"$CLAUDE_DIR\" python3 \"$SYNC\" apply --ref \"\$S\"; else CCC_CLAUDE_DIR=\"$CLAUDE_DIR\" python3 \"$SYNC\" record-ref-failure; fi; rc=\$?; [ -f \"$POLICY\" ] && CCC_CLAUDE_DIR=\"$CLAUDE_DIR\" python3 \"$POLICY\" apply --quiet; exit \$rc' >> \"$LOG\" 2>&1  $MARKER gen=$GEN"
 
 if [ "$APPLY" = 1 ] && [ "$REMOVE" != 1 ]; then
   # Same redirect-first failure mode as the sibling installers: the cron line

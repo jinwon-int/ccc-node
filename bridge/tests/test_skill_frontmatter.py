@@ -447,3 +447,33 @@ def test_pyyaml_is_imported_on_first_render_only():
     available, loaded, in_modules = result.stdout.split()
     # The first render loads PyYAML exactly when this interpreter has it.
     assert available == loaded == in_modules
+
+
+# --- characters a reader cannot see (#3366) ----------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a\u200bb", "a\u200cb", "a\u200eb", "a\u202eb", "a\u2060b", "a\u2066b", "\ufeffa",
+        "a\u00adb", "a\u3164b", "a\ufe00b", "a\U000e0041b", "a\U000e0100b", "a\x1b[8mb", "a\x08b",
+        "a\u200db", "a\u200d\U0001f4bb", "\U0001f469\u200d",
+    ],
+)
+def test_hidden_characters_are_found(text):
+    assert sf.HIDDEN_CHAR_RE.search(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "plain\ttext\r\nnext line\n",
+        "\ud55c\uad6d\uc5b4 \u300c\uc778\uc6a9\u300d \u2014 \u2192 \u00b7 \u2026",
+        "\u26a0\ufe0f \u2714\ufe0e",
+        "\U0001f469\u200d\U0001f4bb",
+        "\u2764\ufe0f\u200d\U0001f525",
+        "written as an escape: \\u200b",
+    ],
+)
+def test_visible_text_and_composed_emoji_pass(text):
+    assert not sf.HIDDEN_CHAR_RE.search(text)

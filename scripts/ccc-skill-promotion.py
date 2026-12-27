@@ -1390,6 +1390,8 @@ def _scan_text(payload: bytes) -> None:
         text = payload.decode("utf-8")
     except UnicodeDecodeError:
         raise PromotionError("source_not_utf8") from None
+    if _skill_frontmatter.HIDDEN_CHAR_RE.search(text):
+        raise PromotionError("hidden_character")
     for label, pattern in _CREDENTIAL_PATTERNS:
         haystack = _token_haystack(text) if label == "possible-token" else text
         if pattern.search(haystack):
