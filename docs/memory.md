@@ -328,8 +328,7 @@ scripts/install-nunchi.sh --claude                              # dry run: print
 
 Neither switch is stored in the record. Replaying the record (self-update) drops
 nothing, so it is never refused. A missing, unreadable or malformed record
-blocks nothing. `--remove` is not guarded. `install-termux-mempalace.sh` re-applies
-nunchi with `--keep-optins`.
+blocks nothing. `--remove` is not guarded.
 
 ### Piri global snapshot materializer (ccc-piri)
 
@@ -473,30 +472,6 @@ explicit policy override. A node whose only verbatim store is gotgan
 (`--verbatim-backend gotgan`) has no MemPalace refresh on purpose: the probe and
 the doctor judge its `gotgan-refresh.sh` line and last run instead, and flag a
 leftover MemPalace line as `refresh-unexpected`.
-
-Termux nodes can opt into the verbatim layer through a dedicated Linux ARM64
-PRoot container instead of attempting unsupported native Android wheels:
-
-```bash
-scripts/install-termux-mempalace.sh --preview --codex
-scripts/install-termux-mempalace.sh --apply --codex
-scripts/install-termux-mempalace.sh --status --json
-```
-
-The installer creates `ccc-mempalace` from Debian 12, pins MemPalace 3.12.0 (`CCC_TERMUX_MEMPALACE_VERSION`),
-uses `sqlite_exact` with CPU MiniLM and one embedding thread, and installs an
-argv-preserving `~/.local/bin/mempalace` wrapper. A managed container whose
-venv is already on that pin may catch up a dependency lock that differs only
-in the `mempalace==` line, and a container whose venv is on a listed previous pin (`upgradable_from`, currently 3.10.0 and 3.11.0) with that same mempalace-only lock delta is upgraded in place — the guest pip installs the new pin from the managed freeze, `pip freeze` must reproduce it, and exactly one `mempalace-<version>.dist-info` must remain. A lock that is byte-identical to a freeze this checkout shipped earlier (found in the git history of `scripts/termux-mempalace-requirements.txt`, e.g. before a Dependabot security bump) also counts as managed when its `mempalace==` line names the installed dist-info: a previous-pin venv upgrades in place and a venv already on the pin reinstalls the current freeze (#2509). Without readable git history that path is off. The guest setup syncs the venv to the freeze: `pip install -r` never removes a package the freeze dropped, so anything `pip freeze` reports that the freeze no longer lists is uninstalled (never `pip` itself) before the byte-exact check (#2512). If the guest setup fails, the installer says so, records `guest-setup-failed` in its metadata and exits 2 instead of a silent `set -e` exit; a rerun resumes an interrupted upgrade only when the venv is already on the new pin, the lock is still a managed freeze of a listed previous pin, and the input lock left by that attempt is this checkout's freeze. Any other lock or version drift still fails closed. It refuses an empty or
-ambiguous transcript source and performs an initial provider-aware refresh
-before declaring the installation ready. The refresh also exits 0 without running when another refresh holds its lock, nunchi mode is off, or it degrades, so the installer reads the refresh's own status record and reports `initial refresh completed` only for a refresh that started during this install; otherwise it names the cause and records `initial_refresh` (`ok`, `skipped-busy`, `skipped-mode-off`, `degraded`, `unverified`) in its metadata, whose `state` stays `ready` because the wiring is (#2511). A failed refresh rolls live wiring
-back to Termux's `peer_facts-only` behavior while preserving the container for
-diagnosis. `--disable` removes only the managed refresh path and wrapper entry;
-the nunchi facts DB, container, palace, and dependency lock are retained. This
-script intentionally has no destructive container/palace removal mode. The
-standard `ccc-memory-check.sh --json` probe recognizes the owner-only Termux
-metadata and reports the `sqlite_exact` drawer count and integrity without
-reading or returning transcript bodies.
 
 The launcher runs `materialize` before the real Codex CLI and finishes with `exec`, preserving argv, cwd, stdio, exit status, and signals. A refresh error may use a structurally valid private last snapshot; if `status` is not ready, launch fails closed with exit 78. Configure the underlying binary with `CCC_CODEX_REAL_CLI_PATH` (default `codex`), while `CCC_CODEX_CLI_PATH` points to the installed `ccc-codex` wrapper.
 
