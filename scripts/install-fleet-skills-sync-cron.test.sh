@@ -51,10 +51,10 @@ ok "installed line carries default schedule" 'grep -qF "0 5 * * *" "$FAKE_CRON"'
 ok "installed line loads login PATH via bash -lc" 'grep -qF "bash -lc" "$FAKE_CRON"'
 ok "installed line resolves the exact ref at fire time" 'grep -qF "git ls-remote \"https://github.com/jinwon-int/fleet-skills.git\" \"main\" | cut -f1" "$FAKE_CRON"'
 ok "installed line applies the resolved ref" 'grep -qF "ccc-fleet-skills-sync.py\" apply --ref \"\$S\"" "$FAKE_CRON"'
-ok "installed line guards an empty ref (offline)" 'grep -qF "[ -n \"\$S\" ] &&" "$FAKE_CRON"'
+ok "installed line applies only a resolved ref (offline)" 'grep -qF "if [ -n \"\$S\" ]; then CCC_CLAUDE_DIR=" "$FAKE_CRON"'
 ok "installed line pins CCC_CLAUDE_DIR for the sync" 'grep -qF "CCC_CLAUDE_DIR=\"$CCC_CLAUDE_DIR\" python3" "$FAKE_CRON"'
 ok "installed line runs the skill-listing policy after the sync (#2011)" \
-  'grep -qF "apply --ref \"\$S\"; rc=\$?; [ -f \"$CCC_CLAUDE_DIR/hooks/ccc-skill-listing-policy.py\" ] && CCC_CLAUDE_DIR=\"$CCC_CLAUDE_DIR\" python3 \"$CCC_CLAUDE_DIR/hooks/ccc-skill-listing-policy.py\" apply --quiet; exit \$rc" "$FAKE_CRON"'
+  'grep -qF "record-ref-failure; fi; rc=\$?; [ -f \"$CCC_CLAUDE_DIR/hooks/ccc-skill-listing-policy.py\" ] && CCC_CLAUDE_DIR=\"$CCC_CLAUDE_DIR\" python3 \"$CCC_CLAUDE_DIR/hooks/ccc-skill-listing-policy.py\" apply --quiet; exit \$rc" "$FAKE_CRON"'
 
 # Fire-time behavior of the rendered body (#2011): the policy runs even when the
 # sync fails, and the entry still reports the SYNC's exit status.
@@ -73,6 +73,26 @@ PATH="$fire_dir/bin:$PATH" bash -c "$fire_body" >/dev/null 2>&1
 fire_rc=$?
 ok "fired entry runs sync then policy" '[ "$(tr "\n" " " < "$fire_dir/calls" 2>/dev/null)" = "sync policy " ]'
 ok "fired entry keeps the sync exit status" '[ "$fire_rc" = 3 ]'
+
+# #3366: the lookup is retried, and a run that never gets a SHA is recorded.
+printf 'import sys\nopen(%s, "a").write(" ".join(sys.argv[1:]) + "\\n")\nsys.exit(2 if sys.argv[1] == "record-ref-failure" else 0)\n' "'$fire_dir/calls'" > "$fire_dir/sync.py"
+printf '#!/usr/bin/env bash\necho "sleep $1" >> "%s"\n' "$fire_dir/calls" > "$fire_dir/bin/sleep"
+cat > "$fire_dir/bin/git" <<GITEOF
+#!/usr/bin/env bash
+echo lookup >> "$fire_dir/calls"
+[ "\$(grep -c lookup "$fire_dir/calls")" -ge "\${GIT_OK_AT:-99}" ] || exit 128
+printf '0123456789012345678901234567890123456789\trefs/heads/main\n'
+GITEOF
+chmod +x "$fire_dir/bin/sleep" "$fire_dir/bin/git"
+fire() { : > "$fire_dir/calls"; PATH="$fire_dir/bin:$PATH" bash -c "$fire_body" >/dev/null 2>&1; }
+GIT_OK_AT=2 fire; fire_rc=$?
+ok "a lookup that recovers is applied, with no failure recorded" \
+  '[ "$fire_rc" = 0 ] && [ "$(tr "\n" "," < "$fire_dir/calls")" = "lookup,sleep 30,lookup,apply --ref 0123456789012345678901234567890123456789,policy," ]'
+GIT_OK_AT=99 fire
+# shellcheck disable=SC2034  # fire_rc is read via eval inside ok()
+fire_rc=$?
+ok "a lookup that never succeeds is recorded after three tries" \
+  '[ "$fire_rc" = 2 ] && [ "$(tr "\n" "," < "$fire_dir/calls")" = "lookup,sleep 30,lookup,sleep 30,lookup,record-ref-failure,policy," ]'
 
 # generation stamp (#1081)
 # shellcheck source=/dev/null

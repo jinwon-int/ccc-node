@@ -27,7 +27,8 @@ the file passes :func:`strict_frontmatter_fields` and 1 (printing the gate
 code) when it does not; 2 means the file could not be read.
 
 The module also owns the one skill-name rule (#3137): :data:`SKILL_NAME_RE`,
-:data:`SKILL_NAME_MAX_LEN` and :func:`is_valid_skill_name`.
+:data:`SKILL_NAME_MAX_LEN` and :func:`is_valid_skill_name`; and the one rule for
+characters a reader cannot see (#3366): :data:`HIDDEN_CHAR_RE`.
 """
 
 from __future__ import annotations
@@ -78,6 +79,21 @@ def is_valid_skill_name(name: object) -> bool:
 
 # First characters that start a YAML token other than a plain scalar
 # (YAML 1.1/1.2 indicators, plus the reserved backtick and "@").
+# Characters that do not show on screen but that a model still reads (#3366):
+# control codes, zero-width and bidirectional marks, Hangul fillers, unusual
+# variation selectors and the tag block. A skill has no use for them, so a
+# reviewer always sees everything the text says. Allowed: tab and line breaks,
+# the emoji/text variation selectors U+FE0E/U+FE0F, and a zero-width joiner
+# between two non-ASCII characters (composed emoji). fleet-skills
+# `scripts/validate.py` carries the same pattern — keep the two in step.
+HIDDEN_CHAR_RE = re.compile(
+    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f"
+    "\u00ad\u115f\u1160\u180e\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u206f"
+    "\u3164\ufe00-\ufe0d\ufeff\uffa0\U000e0000-\U000e0fff]"
+    "|(?<![^\x00-\x7f])\u200d|\u200d(?![^\x00-\x7f])"
+)
+
+
 _INDICATORS = frozenset("-?:,[]{}#&*!|>'\"%@`")
 # Values a YAML 1.1 resolver (PyYAML) turns into something other than a str.
 _RESOLVED_RE = re.compile(

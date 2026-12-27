@@ -156,12 +156,18 @@ def json_line(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def config(args: argparse.Namespace) -> Config:
+def default_dirs() -> tuple[Path, Path, Path]:
+    """(home, claude dir, fleet-skills state dir) from the env contract."""
     home = Path(os.environ.get("HOME", "/root")).absolute()
     claude_dir = Path(os.environ.get("CCC_CLAUDE_DIR", home / ".claude")).absolute()
     state_dir = Path(
         os.environ.get("CCC_FLEET_SKILLS_STATE_DIR", claude_dir / "state" / "fleet-skills")
     ).absolute()
+    return home, claude_dir, state_dir
+
+
+def config(args: argparse.Namespace) -> Config:
+    home, claude_dir, state_dir = default_dirs()
     repo = os.environ.get("CCC_FLEET_SKILLS_REPO", "jinwon-int/fleet-skills")
     if not REPO_RE.fullmatch(repo):
         raise SyncError("repo_invalid")
@@ -339,6 +345,8 @@ def scan(payload: bytes) -> str:
         text = payload.decode("utf-8")
     except UnicodeDecodeError:
         raise SyncError("source_not_utf8") from None
+    if _skill_frontmatter.HIDDEN_CHAR_RE.search(text):
+        raise SyncError("source_hidden_character")
     if any(pattern.search(text) for pattern in SECRET_PATTERNS):
         raise SyncError("source_sensitive")
     if HOME_PATH_RE.search(text):
@@ -1136,10 +1144,14 @@ def parser() -> argparse.ArgumentParser:
     for name in ("plan", "apply"):
         command = sub.add_parser(name)
         command.add_argument("--ref", required=True, help="exact 40-character commit SHA")
+    sub.add_parser(
+        "record-ref-failure",
+        help="record a scheduled run that could not look up the commit to apply (#3366)",
+    )
     return value
 
 
-def record_last_run(cfg: Config, result: dict[str, object]) -> None:
+def record_last_run(state_dir: Path, ref: str, result: dict[str, object]) -> None:
     """Leave an owner-only receipt of this apply for ccc_doctor (best effort).
 
     Never raises and never changes the exit code: the receipt is diagnostic
@@ -1149,9 +1161,9 @@ def record_last_run(cfg: Config, result: dict[str, object]) -> None:
     not reset or extend the cron's streak.
     """
     try:
-        if cfg.state_dir.is_symlink() or not cfg.state_dir.is_dir():
+        if state_dir.is_symlink() or not state_dir.is_dir():
             return
-        path = cfg.state_dir / LAST_RUN_NAME
+        path = state_dir / LAST_RUN_NAME
         streak = 0
         try:
             if path.is_file() and not path.is_symlink() and path.stat().st_size <= 16 * 1024:
@@ -1167,13 +1179,13 @@ def record_last_run(cfg: Config, result: dict[str, object]) -> None:
             "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "ok": ok,
             "mode": "apply",
-            "commit": cfg.ref,
+            "commit": ref,
             "code": None if ok else str(result.get("code") or "unknown"),
             "changed": result.get("changed") if ok else None,
             "skipped_user_owned": list(skipped)[:64] if isinstance(skipped, list) else [],
             "consecutive_failures": 0 if ok else streak + 1,
         }
-        descriptor, raw = tempfile.mkstemp(prefix=".last-run-", dir=cfg.state_dir)
+        descriptor, raw = tempfile.mkstemp(prefix=".last-run-", dir=state_dir)
         temporary = Path(raw)
         try:
             os.fchmod(descriptor, 0o600)
@@ -1191,6 +1203,13 @@ def main(argv: list[str] | None = None) -> int:
     apply = False
     try:
         args = parser().parse_args(argv)
+        if args.command == "record-ref-failure":
+            # The schedule has no SHA to apply, so there is no Config. Same
+            # receipt as a failed apply: the doctor streak covers both.
+            result = {"ok": False, "code": "ref_lookup_failed"}
+            record_last_run(default_dirs()[2], "", result)
+            print(json_line(result))
+            return 2
         apply = args.command == "apply"
         cfg = config(args)
         result = execute(cfg, apply=apply)
@@ -1199,7 +1218,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, TypeError, ValueError, RecursionError):
         result = {"ok": False, "code": "internal_error"}
     if cfg is not None and apply:
-        record_last_run(cfg, result)
+        record_last_run(cfg.state_dir, cfg.ref, result)
     print(json_line(result))
     return 0 if result.get("ok") else 2
 

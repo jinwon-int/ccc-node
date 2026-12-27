@@ -16,6 +16,7 @@ _MODULE = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MODULE)
 
 FrontmatterError = _MODULE.FrontmatterError
+HIDDEN_CHAR_RE = _MODULE.HIDDEN_CHAR_RE
 SKILL_NAME_MAX_LEN = _MODULE.SKILL_NAME_MAX_LEN
 SKILL_NAME_RE = _MODULE.SKILL_NAME_RE
 collapse = _MODULE.collapse
