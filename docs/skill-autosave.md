@@ -129,6 +129,13 @@ no-replace publish sequence. A non-cooperating same-owner rename can cause a
 brief unavailable/conflict state, but its entry is preserved rather than
 silently overwritten; recovery then fails closed for operator resolution.
 
+In auto mode a proposal takes the same reviewer gate as a new draft (#3366).
+The pre-screen shows the reviewer the whole skill as it would read after the
+change (`ownership.py preview-proposal`, the plan the apply step uses) and names
+the changed file in `provenance.update`. `approve` applies, `revise`/`reject`
+moves the proposal to the restorable archive, and an unscreened one waits. A
+proposal whose target has changed since is reported as blocked.
+
 Review and apply a v2 draft without copying files by hand:
 
 ```bash

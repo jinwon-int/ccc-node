@@ -544,6 +544,32 @@ archive_prescreened() { # <draft-id> <verdict>
   [ "$(jq -r '.status // empty' <<<"$out" 2>/dev/null)" = "archived" ]
 }
 
+# Reviewer gate for one draft or proposal (#2631, #3366). Returns 0 when it may
+# proceed to the machine gates: approve, or the gate is switched off. Otherwise
+# it has already dealt with the draft and the caller moves on: revise/reject
+# leave the queue into a restorable archive, not-yet-screened waits. Call it
+# directly, never in a substitution — it updates do_run's counters.
+prescreen_gate() { # <draft-dir> <draft-id>
+  local ps_verdict ps_status
+  [ "$REQUIRE_PRESCREEN" = 1 ] || return 0
+  ps_verdict="$(prescreen_verdict "$1")"
+  case "$ps_verdict" in
+    approve) return 0 ;;
+    revise|reject)
+      if ps_status="$(archive_prescreened "$2" "$ps_verdict")"; then
+        ps_archived+=("$(jq -nc --arg id "$2" --arg verdict "$ps_verdict" '{id:$id, verdict:$verdict}')")
+        log "archived id=$2 reason=prescreen-$ps_verdict trigger=$TRIGGER"
+      else
+        failed=$((failed + 1))
+        log "archive-failed id=$2 verdict=$ps_verdict status=$ps_status trigger=$TRIGGER"
+      fi ;;
+    *)
+      unscreened=$((unscreened + 1))
+      log "deferred id=$2 reason=unscreened prescreen=$ps_verdict trigger=$TRIGGER" ;;
+  esac
+  return 1
+}
+
 mark_blocked() { # <draft-dir> <reason> ; echoes "new" when first seen with this reason
   local reason="$2" marker="$1/autosave-block.json" prev=""
   [ -f "$marker" ] && prev="$(jq -r '.reason // empty' "$marker" 2>/dev/null)"
@@ -628,7 +654,7 @@ do_run() {
   local base_provider="$SKILL_PROVIDER" base_skills_dir="$SKILLS_DIR"
   local -a draft_providers=()
   local -a installed=() blocked=() newly_blocked=() would_install=() ps_archived=()
-  local deferred=0 failed=0 unscreened=0 today_used legacy_used incremental_used incremental_cap ps_verdict ps_status
+  local deferred=0 failed=0 unscreened=0 today_used legacy_used incremental_used incremental_cap
   work="$(mktemp -d 2>/dev/null)" || work="$STATE_DIR/.autoinstall-work.$$"
   mkdir -p "$work" 2>/dev/null
   trap 'rm -rf "$work" 2>/dev/null; rm -f "$LOCKDIR" 2>/dev/null' RETURN
@@ -701,28 +727,9 @@ do_run() {
     esac
     proposal_file="$dir/proposal.json"
     f="$dir/SKILL.md"
-    # #2631 reviewer gate (SKILL.md drafts; incremental proposals keep their
-    # own validator): approve proceeds to the machine gates below, revise/reject
-    # leave the queue into a restorable archive, not-yet-screened waits.
-    if [ "$REQUIRE_PRESCREEN" = 1 ] && [ ! -f "$proposal_file" ]; then
-      ps_verdict="$(prescreen_verdict "$dir")"
-      case "$ps_verdict" in
-        approve) ;;
-        revise|reject)
-          if ps_status="$(archive_prescreened "$id" "$ps_verdict")"; then
-            ps_archived+=("$(jq -nc --arg id "$id" --arg verdict "$ps_verdict" '{id:$id, verdict:$verdict}')")
-            log "archived id=$id reason=prescreen-$ps_verdict trigger=$TRIGGER"
-          else
-            failed=$((failed + 1))
-            log "archive-failed id=$id verdict=$ps_verdict status=$ps_status trigger=$TRIGGER"
-          fi
-          continue ;;
-        *)
-          unscreened=$((unscreened + 1))
-          log "deferred id=$id reason=unscreened prescreen=$ps_verdict trigger=$TRIGGER"
-          continue ;;
-      esac
-    fi
+    # #2631 reviewer gate. Proposals take the same gate below (#3366), once
+    # their own validator has accepted them.
+    if [ ! -f "$proposal_file" ] && ! prescreen_gate "$dir" "$id"; then continue; fi
     if [ -f "$proposal_file" ]; then
       if [ -e "$f" ]; then
         record_block "$dir" "$id" "proposal mixed-payload"; continue
@@ -734,6 +741,20 @@ do_run() {
         record_block "$dir" "$id" "$verdict"; continue
       fi
       action="$(jq -r '.action // empty' <<<"$validation_json" 2>/dev/null)"
+      case "$action" in
+        create)
+          prescreen_gate "$dir" "$id" || continue ;;
+        patch|write_file)
+          # A proposal that no longer applies is reported as blocked, not left
+          # waiting for a review it cannot get.
+          apply_json="$(ownership_cmd apply-proposal --proposal "$proposal_file" --dry-run 2>/dev/null)"
+          apply_rc=$?
+          if [ "$apply_rc" -ne 0 ]; then
+            verdict="$(jq -r '.code // "proposal-dry-run-failed"' <<<"$apply_json" 2>/dev/null)"
+            record_block "$dir" "$id" "$verdict"; continue
+          fi
+          prescreen_gate "$dir" "$id" || continue ;;
+      esac
       case "$action" in
         create)
           f="$work/$id.SKILL.md"
@@ -748,12 +769,6 @@ do_run() {
             continue
           fi
           if [ "$AUTONOMY_DRY" = 1 ]; then
-            apply_json="$(ownership_cmd apply-proposal --proposal "$proposal_file" --dry-run 2>/dev/null)"
-            apply_rc=$?
-            if [ "$apply_rc" -ne 0 ]; then
-              verdict="$(jq -r '.code // "proposal-dry-run-failed"' <<<"$apply_json" 2>/dev/null)"
-              record_block "$dir" "$id" "$verdict"; continue
-            fi
             name="$(jq -r '.proposal.target_skill' "$proposal_file" 2>/dev/null)"
             would_install+=("$name:$action")
             log "dry-run id=$id name=$name action=$action reason=autonomy-dry-run trigger=$TRIGGER"

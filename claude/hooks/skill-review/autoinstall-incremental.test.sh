@@ -174,6 +174,75 @@ out="$(run_auto env CCC_SKILL_AUTOSAVE_MODE=auto bash "$AUTO" run)"
 ok "mixed legacy and v2 payload fails closed" \
   'jq -e ".blocked[0].reason == \"proposal mixed-payload\"" >/dev/null <<<"$out" && [ -d "$PENDING/mixed-draft" ]'
 
+# --- #3366: proposals take the same reviewer gate as new drafts --------------------
+rm -rf "$PENDING/mixed-draft" "$PENDING/z-patch"
+NEXUS="$TMP/nexus"; mkdir -p "$NEXUS/docs"
+{ echo "## Worker procedure"; for i in $(seq 1 12); do echo "Step $i: apply the rubric areas in order and emit the verdict JSON only."; done; echo "## Receipt projection"; } > "$NEXUS/docs/skills-intake-review.md"
+export PACKETS="$TMP/packets"; mkdir -p "$PACKETS"
+cat > "$TMP/handler.sh" <<'SH'
+#!/usr/bin/env bash
+task="$(cat)"
+name="$(jq -r '.payload.skillName' <<<"$task")"
+printf '%s' "$task" > "$PACKETS/$name.json"
+printf '%s\n' "$name" >> "$PACKETS/calls"
+verdict=approve
+jq -e '.payload.skillFiles | any(.content | contains("weak step"))' >/dev/null <<<"$task" && verdict=revise
+jq -nc --arg v "$verdict" --arg n "$name" '{output:{verdict:$v, findings:[], skillName:$n}}'
+SH
+chmod +x "$TMP/handler.sh"
+screen() {
+  : > "$PACKETS/calls"
+  run_auto env CLAUDE_SKILLS_DIR="$SKILLS" CCC_SKILL_PRESCREEN_NEXUS_DIR="$NEXUS" \
+    CCC_SKILL_PRESCREEN_HANDLER="$TMP/handler.sh" python3 "$HERE/prescreen.py" run
+}
+gated() {
+  run_auto env CCC_SKILL_AUTOSAVE_MODE=auto CCC_SKILL_AUTOSAVE_DAILY_CAP=50 \
+    CCC_SKILL_AUTOINSTALL_REQUIRE_PRESCREEN=1 bash "$AUTO" run
+}
+stage_create() { # draft name proposal-id
+  mkdir -m 700 "$PENDING/$1"
+  jq -nc --arg id "$3" --arg name "$2" '{
+      schema_version:2, proposal_id:$id,
+      provenance:{provider:"codex", source_thread_hash:("e"*64), trigger:"checkpoint", distilled_at:"2026-07-27T00:00:00Z"},
+      proposal:{action:"create", name:$name, summary:"One new workflow.", reason:"A repeated workflow.",
+        evidence_excerpt:"repeated workflow",
+        skill_md:("---\nname: "+$name+"\ndescription: Use when a proposed create needs an independent review first.\n---\n\n# "+$name+"\n\n## Procedure\n1. Read.\n2. Verify.\n3. Record.\n4. Confirm.\n5. Finish.\n")}
+    }' > "$PENDING/$1/proposal.json"
+  jq -nc --arg id "$1" --arg name "$2" '{id:$id,name:$name,status:"pending",session_id:("e"*64)}' > "$PENDING/$1/meta.json"
+  chmod 600 "$PENDING/$1/proposal.json" "$PENDING/$1/meta.json"
+}
+make_skill gated-skill
+make_skill weak-skill
+make_skill drift-skill
+mkdir -m 700 "$SKILLS/gated-skill/scripts"
+printf 'echo existing\n' > "$SKILLS/gated-skill/scripts/check.sh"; chmod 600 "$SKILLS/gated-skill/scripts/check.sh"
+stage_patch g-patch gated-skill "1. Read." "1. Read the reviewed step." "$(printf '1%.0s' {1..64})"
+stage_patch g-weak weak-skill "1. Read." "1. Read the weak step." "$(printf '2%.0s' {1..64})"
+stage_patch g-drift drift-skill "1. Read." "1. Read later." "$(printf '3%.0s' {1..64})"
+stage_create g-create proposed-skill "$(printf '4%.0s' {1..64})"
+printf '6. Changed since the proposal.\n' >> "$SKILLS/drift-skill/SKILL.md"
+out="$(gated)"
+ok "unscreened proposals wait and change nothing" \
+  'jq -e ".installed == [] and .unscreened == 3" >/dev/null <<<"$out" && grep -qx "1. Read." "$SKILLS/gated-skill/SKILL.md" && [ ! -e "$SKILLS/proposed-skill" ] && [ -d "$PENDING/g-patch" ]'
+ok "a proposal that no longer applies is reported as blocked, not left waiting" \
+  'jq -e ".blocked | length == 1 and .[0].id == \"g-drift\"" >/dev/null <<<"$out"'
+out="$(screen)"
+ok "the reviewer gets every proposal that applies" \
+  '[ "$(sort "$PACKETS/calls" | tr "\n" " ")" = "gated-skill proposed-skill weak-skill " ] && jq -e ".skipped[\"proposal-not-applicable\"] == 1 and .errors == 0" >/dev/null <<<"$out"'
+ok "the packet is the whole skill after the change, named as an update" \
+  'jq -e ".payload | (.skillFiles | map(.path)) == [\"SKILL.md\", \"scripts/check.sh\"] and (.skillFiles[0].content | contains(\"Read the reviewed step\")) and .provenance.update == {installed_skill:\"gated-skill\", changed_file:\"SKILL.md\", action:\"patch\"} and ([.inventorySnapshot[].name] | index(\"gated-skill\") == null and index(\"weak-skill\") != null)" "$PACKETS/gated-skill.json" >/dev/null'
+ok "a create proposal is reviewed as a new skill" \
+  'jq -e "(.payload.skillFiles | map(.path)) == [\"SKILL.md\"] and (.payload.provenance | has(\"update\") | not)" "$PACKETS/proposed-skill.json" >/dev/null'
+ok "screening changes no skill" 'grep -qx "1. Read." "$SKILLS/gated-skill/SKILL.md" && [ ! -e "$SKILLS/proposed-skill" ]'
+screen >/dev/null
+ok "a screened proposal is not reviewed twice" '[ ! -s "$PACKETS/calls" ]'
+# shellcheck disable=SC2034  # out is read via eval inside ok()
+out="$(gated)"
+ok "approved proposals install" \
+  'jq -e "(.installed | sort) == [\"gated-skill:patch\", \"proposed-skill\"]" >/dev/null <<<"$out" && grep -q "Read the reviewed step" "$SKILLS/gated-skill/SKILL.md" && [ -f "$SKILLS/proposed-skill/SKILL.md" ]'
+ok "a revise proposal moves to the restorable archive" \
+  'grep -qx "1. Read." "$SKILLS/weak-skill/SKILL.md" && [ ! -e "$PENDING/g-weak" ] && ls -d "$STATE"/skill-autosave-archive/autoinstall-revise-*/g-weak >/dev/null'
+
 echo "----"
 echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

@@ -350,7 +350,9 @@ def archive(
         result["status"] = "prefix-not-restorable"
         return result
     entry = state / "pending-skills" / name
-    if classify(entry) is not None:
+    # A pre-screened incremental proposal leaves the queue the same way (#3366);
+    # the age-based expiry above still never touches one.
+    if classify(entry) not in (None, "incremental-proposal"):
         result["status"] = "not-an-undecided-draft"
         return result
     try:

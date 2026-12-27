@@ -21,6 +21,12 @@ next to the draft as `prescreen.json`:
   the human sees; it never installs anything and a broken reviewer never
   empties the queue (fail-open toward the human gate).
 
+Incremental proposals (`proposal.json`: create, patch, write_file) are screened
+too (#3366). The reviewer gets the skill as it would read after the change —
+built by `ownership.py preview-proposal`, the same plan the apply step uses —
+and `provenance.update` names the installed skill and the changed file. A
+proposal that no longer applies is skipped; the installer reports why.
+
 Two deterministic checks run before the reviewer and need no model: a draft
 whose name collides with an installed skill is a `blocker` duplicate
 (rubric area G) and is archived directly; a draft whose name collides with
@@ -261,6 +267,57 @@ def draft_files(entry: Path) -> tuple[list[dict[str, str]], str]:
     return files, digest.hexdigest()
 
 
+def tree_sha256(files: list[dict[str, str]]) -> str:
+    digest = hashlib.sha256()
+    for item in files:
+        digest.update(item["path"].encode("utf-8") + b"\0" + item["content"].encode("utf-8") + b"\0")
+    return digest.hexdigest()
+
+
+def _draft_provider(entry: Path) -> str:
+    try:
+        meta = json.loads((entry / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    value = meta.get("provider") if isinstance(meta, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def proposal_candidate(
+    state: Path, entry: Path
+) -> tuple[str, list[dict[str, str]], dict[str, str] | None] | None:
+    """(skill name, files after the change, update info) for one proposal.
+
+    Update info is None for `create`. Returns None when the proposal does not
+    apply as it stands (invalid, drifted target, mixed payload, noop): the
+    installer owns that verdict and its reason code.
+    """
+    if (entry / "SKILL.md").exists():
+        return None
+    provider = _draft_provider(entry)
+    argv = [sys.executable, str(Path(__file__).resolve().with_name("ownership.py")),
+            *(["--provider", provider] if provider else []), "--state-dir", str(state),
+            "preview-proposal", "--proposal", str(entry / "proposal.json")]
+    try:
+        done = subprocess.run(argv, capture_output=True, timeout=60, check=False)
+        preview = json.loads(done.stdout.decode("utf-8"))
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    if done.returncode != 0 or not isinstance(preview, dict) or preview.get("ok") is not True:
+        return None
+    name, relative = str(preview["name"]), str(preview["relative_target"])
+    changed = {"path": relative, "content": str(preview["content"])}
+    if not preview.get("skill_dir"):
+        return name, [changed], None
+    current, _ = draft_files(Path(str(preview["skill_dir"])))
+    # The changed file always makes the packet, whatever the file cap drops.
+    others = [item for item in current if item["path"] != relative][: MAX_FILES - 1]
+    files = sorted([*others, changed], key=lambda item: item["path"])
+    return name, files, {
+        "installed_skill": name, "changed_file": relative, "action": str(preview["action"]),
+    }
+
+
 def files_bytes(files: list[dict[str, str]]) -> int:
     """UTF-8 size of the packet's file contents, as the handler measures it."""
     return sum(len(item["content"].encode("utf-8")) for item in files)
@@ -283,7 +340,8 @@ def draft_name(entry: Path, files: list[dict[str, str]]) -> str:
 
 
 def build_packet(*, node: str, entry: Path, name: str, files: list[dict[str, str]], tree: str,
-                 procedure: str, inventory: list[dict[str, str]], now: float) -> dict[str, Any]:
+                 procedure: str, inventory: list[dict[str, str]], now: float,
+                 update: dict[str, str] | None = None) -> dict[str, Any]:
     head = tree[:40]
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
     return {
@@ -306,6 +364,7 @@ def build_packet(*, node: str, entry: Path, name: str, files: list[dict[str, str
             "provenance": {
                 "author_node": node, "intake_pr": 0, "branch": f"pending/{entry.name}",
                 "head_sha": head, "source_tree_sha256": tree,
+                **({"update": update} if update else {}),
             },
             "machineGate": {"secret_scan": "n/a", "node_facts": "n/a", "structure": "n/a",
                             "dedup": "n/a", "codex_compat": "n/a", "claims": "n/a"},
@@ -382,6 +441,10 @@ def _already_screened(entry: Path, tree: str) -> bool:
     return isinstance(data, dict) and data.get("tree_sha256") == tree and data.get("status") == "ok"
 
 
+# entry, skill name, files, tree hash, and the skill an update changes (or None).
+_Work = tuple[Path, str, list[dict[str, str]], str, "dict[str, str] | None"]
+
+
 class _Run:
     """Per-run context for screening one draft at a time (keeps `run` flat)."""
 
@@ -402,16 +465,20 @@ class _Run:
                     "note": f"an older undecided draft already uses the name {name!r}"}], "evidence": []}
         return None
 
-    def screen(self, entry: Path, name: str, files: list[dict[str, str]], tree: str) -> bool:
+    def screen(self, entry: Path, name: str, files: list[dict[str, str]], tree: str,
+               update: dict[str, str] | None = None) -> bool:
         """Screen one draft; returns False when the run must stop (reviewer down)."""
         result: dict[str, Any] = {
             "ts": _now_iso(self.now), "node": self.node, "skill_name": name, "tree_sha256": tree,
             "rubric_version": RUBRIC_VERSION, "status": "ok", "source": "deterministic",
         }
-        verdict = self.deterministic(name)
+        # An update shares its name with the skill it changes, so the name
+        # checks and that skill's own inventory row do not apply to it.
+        verdict = None if update else self.deterministic(name)
+        inventory = [item for item in self.inventory if not update or item["name"] != name]
         if verdict is None:
             packet = build_packet(node=self.node, entry=entry, name=name, files=files, tree=tree,
-                                  procedure=self.procedure, inventory=self.inventory, now=self.now)
+                                  procedure=self.procedure, inventory=inventory, now=self.now, update=update)
             out, error = run_handler(self.handler, packet, timeout=self.timeout)
             if out is None:
                 self.consecutive_errors += 1
@@ -430,7 +497,8 @@ class _Run:
         result.update(verdict)
         # #2283: additive lifecycle field (Wiki DOC-3903 TM-3906 vocabulary).
         result["lifecycle"] = "prescreened:" + str(result.get("verdict", ""))
-        self.seen_names.add(name)
+        if update is None:
+            self.seen_names.add(name)
         result["max_severity"] = _max_severity(result.get("findings", []))
         self.summary["reviewed"] += 1
         _write_result(entry, result)
@@ -473,13 +541,50 @@ def _collect(pending: Path, summary: dict[str, Any]) -> list[tuple[float, Path]]
     for entry in sorted(pending.iterdir(), key=lambda p: p.name):
         summary["scanned"] += 1
         reason = pe.classify(entry)
-        if reason is not None:
+        if reason not in (None, "incremental-proposal"):
             summary["skipped"][reason] = summary["skipped"].get(reason, 0) + 1
             continue
         ts = pe.staged_at(entry)
         todo.append((ts if ts is not None else 0.0, entry))
     todo.sort(key=lambda item: (item[0], item[1].name))
     return todo
+
+
+def _skip(summary: dict[str, Any], reason: str) -> None:
+    summary["skipped"][reason] = summary["skipped"].get(reason, 0) + 1
+
+
+def _select_work(ctx: _Run, pending: Path) -> list[_Work]:
+    """The drafts and proposals that still need a reviewer, oldest first."""
+    work: list[_Work] = []
+    for _, entry in _collect(pending, ctx.summary):
+        update: dict[str, str] | None = None
+        proposed_name = ""
+        if (entry / "proposal.json").exists():
+            candidate = proposal_candidate(ctx.state, entry)
+            if candidate is None:
+                _skip(ctx.summary, "proposal-not-applicable")
+                continue
+            proposed_name, files, update = candidate
+            tree = tree_sha256(files)
+        else:
+            files, tree = draft_files(entry)
+        if not files:
+            _skip(ctx.summary, "no-files")
+            continue
+        name = proposed_name or draft_name(entry, files)
+        # #1460: the handler refuses a packet over the total cap (exit 1).
+        # Skip it here, before any handler run, so it never counts as a
+        # reviewer error. It stays undecided and keeps its name.
+        reason = "oversize" if files_bytes(files) > MAX_TOTAL_BYTES else (
+            "already-screened" if _already_screened(entry, tree) else "")
+        if reason:
+            _skip(ctx.summary, reason)
+            if update is None:
+                ctx.seen_names.add(name)  # the older draft still owns this name
+            continue
+        work.append((entry, name, files, tree, update))
+    return work
 
 
 def run(state: Path, *, dry_run: bool, now: float | None = None, node: str = "") -> dict[str, Any]:
@@ -512,33 +617,15 @@ def run(state: Path, *, dry_run: bool, now: float | None = None, node: str = "")
     except ValueError:
         timeout = 480 + HANDLER_TIMEOUT_GRACE
     ctx = _Run(state, handler, procedure, inventory, now=now, node=node, timeout=timeout, summary=summary)
-    work: list[tuple[Path, str, list[dict[str, str]], str]] = []
-    for _, entry in _collect(pending, summary):
-        files, tree = draft_files(entry)
-        if not files:
-            summary["skipped"]["no-files"] = summary["skipped"].get("no-files", 0) + 1
-            continue
-        name = draft_name(entry, files)
-        if files_bytes(files) > MAX_TOTAL_BYTES:
-            # #1460: the handler refuses a packet over the total cap (exit 1).
-            # Skip it here, before any handler run, so it never counts as a
-            # reviewer error. It stays undecided and keeps its name.
-            summary["skipped"]["oversize"] = summary["skipped"].get("oversize", 0) + 1
-            ctx.seen_names.add(name)
-            continue
-        if _already_screened(entry, tree):
-            summary["skipped"]["already-screened"] = summary["skipped"].get("already-screened", 0) + 1
-            ctx.seen_names.add(name)  # an older, already-screened draft owns this name
-            continue
-        work.append((entry, name, files, tree))
+    work = _select_work(ctx, pending)
     summary["deferred"] = max(0, len(work) - cap)
     work = work[:cap]
     if dry_run:
         summary["status"] = "dry-run"
-        summary["would_review"] = [{"name": n, "dir": e.name} for e, n, _, _ in work]
+        summary["would_review"] = [{"name": n, "dir": e.name} for e, n, *_ in work]
         return summary
-    for entry, name, files, tree in work:
-        if not ctx.screen(entry, name, files, tree):
+    for entry, name, files, tree, update in work:
+        if not ctx.screen(entry, name, files, tree, update):
             summary["status"] = "reviewer-down"
             break
     if summary["status"] == "clean" and (summary["reviewed"] or summary["errors"]):
@@ -556,7 +643,7 @@ def status(state: Path) -> dict[str, Any]:
     screened = {"approve": 0, "revise": 0, "reject": 0, "error": 0, "unscreened": 0}
     if pending.is_dir() and not pending.is_symlink():
         for entry in pending.iterdir():
-            if pe.classify(entry) is not None:
+            if pe.classify(entry) not in (None, "incremental-proposal"):
                 continue
             try:
                 data = json.loads((entry / RESULT_FILE).read_text(encoding="utf-8"))

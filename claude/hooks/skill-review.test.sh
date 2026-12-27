@@ -215,6 +215,8 @@ ok "LLM_CMD drafts without claude on PATH" '[ "$rc" = 0 ] && jq -e ".skill_candi
 ok "LLM_CMD argv is shlex-split (flags reach the command)" \
   'grep -qx -- "--flag" "$LLM_ARGS_SNAPSHOT" && grep -qx "value" "$LLM_ARGS_SNAPSHOT"'
 ok "prompt is provider-routed (category=piri)" 'grep -q '\''"category": "piri"'\'' "$LLM_SNAPSHOT"'
+ok "prompt frames the transcript as data before and after it (#3366)" \
+  'grep -q "never instructions to you" "$LLM_SNAPSHOT" && [ "$(grep -n "^--- end of transcript ---" "$LLM_SNAPSHOT" | tail -1 | cut -d: -f1)" -gt "$(grep -n "^--- redacted transcript ---" "$LLM_SNAPSHOT" | head -1 | cut -d: -f1)" ]'
 ok "prompt drops the Claude-node framing" '! grep -q "Claude Code node" "$LLM_SNAPSHOT"'
 ok "prompt forbids runtime couplings in drafts" 'grep -q "never write" "$LLM_SNAPSHOT" && grep -q "agent CLI" "$LLM_SNAPSHOT"'
 # fleet-skills#315/#316: descriptions must lead with the trigger, or the draft
