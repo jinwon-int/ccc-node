@@ -170,8 +170,44 @@ except ImportError:
     sys.modules["ccc_secure_fs"] = ccc_secure_fs
     _SECURE_FS_SPEC.loader.exec_module(ccc_secure_fs)
 
-DB = os.environ.get("NUNCHI_DB", os.path.expanduser("~/.nunchi/facts.db"))
-SNAPSHOT = os.environ.get("NUNCHI_SNAPSHOT", os.path.expanduser("~/.nunchi/snapshot.md"))
+_ROOM_SCOPE = re.compile(r"shared|private-[0-9a-f]{32}")
+AUDIENCE_ROOT_FILE = "audience-root"   # ~/.nunchi/<file>, written by install-nunchi.sh
+
+
+def _danso_room_store(home):
+    """The fact store folder of the danso room this process runs in, or None (#3372).
+
+    Danso starts its tools with PATH and HOME only, so a tool call cannot be
+    told its room by NUNCHI_DB the way the feed and the loader are. The session
+    journal names the room and the installer leaves the audience root in
+    ``~/.nunchi/audience-root``. None means "not a danso room": the node's own
+    store applies. A room this cannot name gets a folder that does not exist,
+    never the node's store.
+    """
+    if "NUNCHI_DB" in os.environ or "NUNCHI_HOME" in os.environ:
+        return None
+    try:
+        with open(os.path.join(home, AUDIENCE_ROOT_FILE), encoding="utf-8") as fh:
+            root = fh.read().strip()
+    except OSError:
+        return None
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import gotgan
+    journal = gotgan._danso_journal()
+    if gotgan._rooms(journal) is None:
+        return None
+    scope = journal.parent.name
+    if not os.path.isabs(root) or not _ROOM_SCOPE.fullmatch(scope):
+        return os.path.join(home, "no-such-room")
+    return os.path.join(root, scope, "nunchi")
+
+
+_HOME = os.path.expanduser("~/.nunchi")
+ROOM_STORE = _danso_room_store(_HOME)
+DB = os.environ.get("NUNCHI_DB", os.path.join(ROOM_STORE or _HOME, "facts.db"))
+SNAPSHOT = os.environ.get("NUNCHI_SNAPSHOT", os.path.join(ROOM_STORE or _HOME, "snapshot.md"))
 USER_PEER = "seo-jin-on"
 OBSERVER = "family-assistant"  # TM-1249 unified distill author peer
 
@@ -355,9 +391,19 @@ def _apply_journal_mode(c):
             time.sleep(_JOURNAL_MODE_BACKOFF_S * (attempt + 1))
 
 
+def _room_without_store():
+    """A danso room the feed has not stored anything for yet (#3372)."""
+    return ROOM_STORE is not None and not os.path.isfile(DB)
+
+
 def db():
-    os.makedirs(os.path.dirname(DB), exist_ok=True)
-    c = sqlite3.connect(DB, timeout=_SQLITE_TIMEOUT_S)
+    if _room_without_store():
+        # Only the feed creates a room's store (0700, after its route checks).
+        print("nunchi: no facts stored for this room yet", file=sys.stderr)
+        c = sqlite3.connect(":memory:")
+    else:
+        os.makedirs(os.path.dirname(DB), exist_ok=True)
+        c = sqlite3.connect(DB, timeout=_SQLITE_TIMEOUT_S)
     c.execute(f"PRAGMA busy_timeout={int(_SQLITE_TIMEOUT_S * 1000)}")
     _apply_journal_mode(c)
     c.executescript(SCHEMA)
@@ -2283,6 +2329,8 @@ def _record_backend_outcome(primary, winner, attempts):
         "winner": winner,
         "attempts": attempts,
     }
+    if _room_without_store():
+        return
     try:
         os.makedirs(os.path.dirname(BACKEND_HEALTH) or ".", exist_ok=True)
         # #1478 — the read-modify-write is serialized on a sidecar flock so
@@ -2586,8 +2634,8 @@ def gotgan_verbatim(query, n=3):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import gotgan
         # Audience isolation is by DB file: a scoped child runs with its own
-        # NUNCHI_HOME (the same redirect MemPalace gets via HOME), so no
-        # scope filter is layered on top here.
+        # NUNCHI_HOME (the same redirect MemPalace gets via HOME). Under a danso
+        # session gotgan.search itself keeps to that session's room (#3339).
         hits = gotgan.search(query, max(n, GOTGAN_HITS), width=GOTGAN_EXCERPT)
         return "\n".join(gotgan.format_lines(hits)[:40])
     except Exception:
@@ -4896,6 +4944,8 @@ if __name__ == "__main__":
     def flag(name, default=None):
         return args[args.index(name) + 1] if name in args else default
 
+    if cmd in ("init", "ingest", "snapshot") and _room_without_store():
+        sys.exit("nunchi: no facts stored for this room yet — only the danso feed creates its store")
     if cmd == "init":
         db()
         print(f"db ready: {DB}")

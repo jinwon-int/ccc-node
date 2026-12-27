@@ -507,6 +507,37 @@ other="$(dg search "나방 비밀" -n 1 | sed -E "s/^#([0-9]+) .*/\1/")"
 ok "show opens no message of another room" 'grep -q "나방" <<<"$(dg show "$other")" && out="$(dsearch "$JA" show "$other")"; [ $? = 1 ] && [ -z "$out" ]'
 ok "a danso session without rooms is not limited" '[ "$(dsearch "$D/glm-journals/new.jsonl" search 물레방아 -n 20 | wc -l)" = 6 ]'
 
+# ---- 6g''. nunchi facts in a danso session come from that room's store (#3372) ------
+DH="$TMP/danso-facts-home"; AUD="$TMP/danso-aud"; NF="$HERE/nunchi.py"; RC="private-$(printf 'c%.0s' {1..32})"
+mkdir -p "$DH/.nunchi" "$AUD/$RA" "$AUD/$RB" "$AUD/$RC" "$AUD/shared"
+for room in "$RA:가방" "$RB:나방" "shared:공용방" "node:공통창고"; do
+  store="$AUD/${room%%:*}/nunchi"; [ "${room%%:*}" = node ] && store="$DH/.nunchi"
+  mkdir -p "$store"
+  printf '{"session_id":"s","distilled_at":"2026-12-20T00:00:00Z","honcho":[{"kind":"fact","subject":"node","text":"물레방아 점검은 %s 담당이다."}]}' "${room##*:}" \
+    | HOME="$DH" NUNCHI_DB="$store/facts.db" python3 "$NF" ingest - >/dev/null
+done
+mkdir -p "$TMP/danso-bin"
+cat > "$TMP/danso-bin/claude" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$PROMPT_FILE"; echo "기록 없음"
+SH
+chmod +x "$TMP/danso-bin/claude"
+# nunchi.py <args> below a danso process whose session journal is $1, with PATH and HOME only
+dfacts() { as_danso "$1" env -i PATH="$TMP/danso-bin:$PATH" HOME="$DH" ${FACTS_DB:+NUNCHI_DB="$FACTS_DB"} PROMPT_FILE="$TMP/danso-prompt" GOTGAN_DB="$DDB" NUNCHI_PIRI=0 CCC_NUNCHI_VERBATIM_BACKEND=gotgan \
+  python3 -c 'import subprocess,sys; sys.exit(subprocess.run([sys.executable, *sys.argv[1:sys.argv.index("--session")]]).returncode)' "$NF" "${@:2}"; }
+JB="$D/glm-journals-audience/$RB/x.jsonl"; JS="$D/journals-audience/shared/x.jsonl"; JC="$D/glm-journals-audience/$RC/x.jsonl"
+ok "without an audience root a danso session reads the node store as before" 'out="$(dfacts "$JA" recall 물레방아)"; grep -q "공통창고" <<<"$out" && ! grep -qE "가방|나방|공용방" <<<"$out"'
+printf '%s' "$AUD" > "$DH/.nunchi/audience-root"
+ok "recall in a private danso room reads that room only" 'out="$(dfacts "$JA" recall 물레방아)"; grep -q "가방" <<<"$out" && ! grep -qE "나방|공용방|공통창고" <<<"$out" && out="$(dfacts "$JB" recall 물레방아)" && grep -q "나방" <<<"$out" && ! grep -qE "가방|공용방|공통창고" <<<"$out"'
+ok "recall in a shared danso room reads the shared store only" 'out="$(dfacts "$JS" recall 물레방아)"; grep -q "공용방" <<<"$out" && ! grep -qE "가방|나방|공통창고" <<<"$out"'
+ok "a room without a store answers empty, says so, and creates nothing" 'out="$(dfacts "$JC" recall 물레방아 2>"$TMP/danso.err")"; ! grep -qE "가방|나방|공용방|공통창고" <<<"$out" && grep -q "no facts stored for this room" "$TMP/danso.err" && [ ! -e "$AUD/$RC/nunchi" ]'
+ok "nor does a write there" '! dfacts "$JC" snapshot >/dev/null 2>&1 && ! dfacts "$JC" init >/dev/null 2>&1 && [ ! -e "$AUD/$RC/nunchi" ]'
+ok "a room name nunchi does not know is not the node store" '! grep -q "공통창고" <<<"$(dfacts "$D/journals-audience/not-a-scope/x.jsonl" recall 물레방아 2>/dev/null)" && [ ! -e "$DH/.nunchi/no-such-room" ]'
+ok "NUNCHI_DB wins over the room" 'grep -q "나방" <<<"$(FACTS_DB="$AUD/$RB/nunchi/facts.db" dfacts "$JA" recall 물레방아)"'
+ok "outside danso the audience root changes nothing" 'grep -q "공통창고" <<<"$(env -u NUNCHI_DB -u NUNCHI_HOME HOME="$DH" python3 "$NF" recall 물레방아)"'
+dfacts "$JA" dialectic "물레방아 이야기" >/dev/null 2>&1
+ok "dialectic in a danso room quotes facts and talk of that room only" 'grep -q "점검은 가방" "$TMP/danso-prompt" && grep -q "가방 다른" "$TMP/danso-prompt" && ! grep -qE "나방|공용방|공통창고" "$TMP/danso-prompt"'
+
 # ---- 6h. gotgan-eval.py: the known-item measurement prints numbers only ----------
 python3 - "$TMP/facts.db" <<'PY'
 import json, sqlite3, sys

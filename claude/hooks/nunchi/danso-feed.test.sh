@@ -126,6 +126,22 @@ ok "absent journal reported as a skip reason" \
 ok "absent journal names the fix on stderr" \
   "grep -q 'CCC_MEMORY_DISTILL_PROVIDER=danso' '$TMP/missing.err'"
 
+# --- 5b. a scoped install finds the journal beside its audience root (#3372) --
+# The bridge of such a node keeps its data outside ~/.telegram_bot, and cron
+# knows only the audience root.
+SBOT="$TMP/bot"; SHOME="$TMP/nunchi-scoped"; SCOPE="private-$(printf 'a%.0s' {1..32})"
+mkdir -p "$SBOT/danso-distill-journal" "$SBOT/memory-audiences/$SCOPE" "$SHOME" "$TMP/empty-home"
+chmod 700 "$SBOT/danso-distill-journal" "$SBOT/memory-audiences" "$SBOT/memory-audiences/$SCOPE" "$SHOME"
+jq --arg s "$SCOPE" '. + {memory_audience: "private", memory_scope: $s}' "$JOURNAL/job-danso-1.json" > "$SBOT/danso-distill-journal/job-danso-1.json"
+chmod 600 "$SBOT/danso-distill-journal/job-danso-1.json"
+scoped_feed() { env -u BOT_DATA_DIR -u PROJECT_ROOT -u CCC_BRIDGE_DISTILL_JOURNAL HOME="$TMP/empty-home" CCC_STATE_DIR="$STATE" \
+  NUNCHI_HOME="$SHOME" CCC_NUNCHI_AUDIENCE_SCOPED=1 CCC_NUNCHI_AUDIENCE_ROOT="$SBOT/memory-audiences" "$@" bash "$FEED"; }
+scoped_feed BOT_DATA_DIR="$TMP/elsewhere" >/dev/null 2>&1
+ok "BOT_DATA_DIR still decides when it is set" "jq -e '.skipped == \"distill-journal-missing\"' '$SHOME/ingest.status.json' >/dev/null"
+scoped_feed >/dev/null 2>"$TMP/scoped.err"
+ok "the scoped feed reads the journal beside its audience root" "jq -e '.ingested == 1 and (has(\"skipped\") | not)' '$SHOME/ingest.status.json' >/dev/null"
+ok "the fact landed in the room's own store" "[ -f '$SBOT/memory-audiences/$SCOPE/nunchi/facts.db' ] && [ ! -e '$TMP/empty-home/.nunchi/facts.db' ]"
+
 # --- 6. disabled mode is a hard no-op --------------------------------------
 OFFHOME="$TMP/nunchi-off"; mkdir -p "$OFFHOME"
 env CCC_STATE_DIR="$STATE" CCC_NUNCHI_MODE=off NUNCHI_HOME="$OFFHOME" \
