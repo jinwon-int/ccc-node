@@ -16,7 +16,7 @@ _MAX_CHILDREN = 4
 _TIMEOUT_SECONDS = 4.0
 _ENV_KEYS = {
     "HOME", "PATH", "CCC_CLAUDE_DIR", "CCC_SKILL_USAGE_LOGGER",
-    "CCC_MEMORY_AUDIENCE_SCOPED", "CCC_STATE_DIR",
+    "CCC_MEMORY_AUDIENCE_SCOPED", "CCC_MEMORY_AUDIENCE", "CCC_STATE_DIR",
 }
 _SKILL_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 
@@ -24,8 +24,11 @@ _SKILL_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 class SkillUsageSink:
     """Bounded best-effort adapter to the installed common logger.
 
-    Scoped audiences write only below their own state root. Invalid scope
-    configuration disables logging rather than falling back to the owner ledger.
+    A private audience writes to the node ledger, as Claude and Piri do in the
+    same route: every reader (curator, usage report, promotion gate) looks only
+    there. Any other scoped audience writes below its own state root. Invalid
+    scope configuration disables logging rather than falling back to the node
+    ledger.
     Neither raw paths, commands, tool output nor conversation IDs enter stdin.
     """
 
@@ -43,7 +46,7 @@ class SkillUsageSink:
             state = Path(env.get("CCC_STATE_DIR") or ".")
             if not state.is_absolute() or state.name != "state":
                 self._enabled = False
-            else:
+            elif env.get("CCC_MEMORY_AUDIENCE") != "private":
                 claude = state.parent
         self._environment = {
             "HOME": str(home),

@@ -29,9 +29,10 @@ it does not silently select another logger.
 
 Owner-mode writes go to `$CCC_CLAUDE_DIR/state/skill-usage/usage.jsonl` (default
 `~/.claude/state/skill-usage/usage.jsonl`), using the common logger's lock and
-0600 ledger. For audience-scoped sessions, writes go under that audience's
-`CCC_STATE_DIR/skill-usage`; invalid scope coordinates disable capture. Scoped
-records are not combined into the owner's curator input.
+0600 ledger. Sessions with a `private` memory audience write there too (#3374).
+`shared` sessions write under that audience's `CCC_STATE_DIR/skill-usage`, which
+is not combined into the curator's input; invalid scope coordinates disable
+capture.
 
 Logging is best effort and never awaited on the conversation event path. Each
 runtime permits at most four logger processes, with no overflow queue and a
