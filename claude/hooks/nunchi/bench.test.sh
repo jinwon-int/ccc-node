@@ -1114,5 +1114,13 @@ ok "an out-of-range value, a symlinked file or a non-number means one pass (#288
 ok "repeat passes leave no temporary files behind (#2885)" \
   '[ -z "$(find "$TMP/repeat-tmp" -mindepth 1 -print -quit)" ]'
 
+# #2885 - the shipped Q-set runs on every node, but fact ids belong to one node's
+# store: ids written from another store pointed at unrelated facts on the rest.
+real_qset="$ROOT/claude/hooks/nunchi/bench-qset.tsv"
+ok "every shipped Q-set row has six columns (#2885)" \
+  '[ -z "$(awk -F"\t" "NF && NF != 6" "$real_qset")" ]'
+ok "shipped Q-set evidence never cites a node-local fact id (#2885)" \
+  '[ -z "$(cut -f6 "$real_qset" | grep -E "(^|[^[:alnum:]_])id [0-9]+")" ]'
+
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]
