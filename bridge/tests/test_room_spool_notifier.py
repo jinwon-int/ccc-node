@@ -788,3 +788,50 @@ async def test_notice_only_leaves_the_spool_before_the_send(tmp_path: Path) -> N
     _record(tmp_path, "a.json", _leave())
     await notifier._drain("owner", tmp_path / "spool" / "sent")
     assert seen == [False] and not path.exists()
+
+
+# --- a question to the owner (agent-cron ``ownerRoom``) -------------------------
+
+QUESTION = {"event": "AgentCronQuestion", "text": "## 답이 필요합니다\n\n**[답변 필요]** 하나만 선택\n1. 가\n2. 나",
+            "tier": "notice", "ownerRoom": True, "dedup": "q1"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("relay_mode", [True, False])
+async def test_owner_question_goes_to_the_owner_room_as_is(tmp_path: Path, relay_mode: bool) -> None:
+    t, enqueued = _transport({FAMILY: "mention", DIRECT: "direct"})
+    noted: list[tuple[str, str]] = []
+    t.note_question = lambda room, _id, text: noted.append((room, text))  # type: ignore[attr-defined]
+    # An empty direct-event list must not send a question to the fleet room either.
+    settings = _direct_settings(tmp_path, "") if relay_mode else _settings(tmp_path)
+    notifier = MatrixSpoolNotifier(settings, t)
+    relay = _FakeRelay()
+    notifier._relay = relay
+    _record(tmp_path, "q.json", QUESTION)
+    _record(tmp_path, "r.json", {"event": "AgentCronRun", "text": "끝남", "tier": "info", "dedup": "r1"})
+    sent = tmp_path / "spool" / "sent"
+    sent.mkdir(parents=True, exist_ok=True)
+    await notifier._drain("" if relay_mode else DIRECT, sent)
+    assert enqueued[0] == (DIRECT, QUESTION["text"])
+    assert noted == [(DIRECT, QUESTION["text"])], "only the question joins the open-question ledger"
+    assert len(relay.posted) == (1 if relay_mode else 0)
+    assert len(enqueued) == (1 if relay_mode else 2)
+
+
+@pytest.mark.anyio
+async def test_owner_question_without_an_owner_room_is_relayed_not_lost(tmp_path: Path) -> None:
+    t, enqueued = _transport({})
+    notifier = MatrixSpoolNotifier(_direct_settings(tmp_path, ""), t)
+    relay = _FakeRelay()
+    notifier._relay = relay
+    _record(tmp_path, "q.json", QUESTION)
+    sent = tmp_path / "spool" / "sent"
+    sent.mkdir(parents=True, exist_ok=True)
+    await notifier._drain("", sent)
+    assert enqueued == [] and len(relay.posted) == 1
+
+
+def test_owner_room_flag_must_be_exactly_true(tmp_path: Path) -> None:
+    n = MatrixSpoolNotifier(_direct_settings(tmp_path, ""), None)
+    assert n._is_direct({"ownerRoom": True})
+    assert not any(n._is_direct({"ownerRoom": v}) for v in ("true", 1, None, False))

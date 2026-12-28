@@ -120,6 +120,11 @@ from agent_cron_repository import (  # noqa: E402
     load_doc as load_store,
     write_doc as write_store,
 )
+from agent_cron_question import (  # noqa: E402
+    QUESTION_EVENT,
+    load_scanner,
+    question_text,
+)
 import ccc_secure_fs as _secure_fs  # noqa: E402
 
 script_root = Path(__file__).resolve().parents[1]
@@ -141,6 +146,7 @@ if _redaction_source.is_file():
         # A scheduled run may continue, but owner notification must fail closed
         # below when redaction cannot be guaranteed.
         _canonical_redaction = None
+_scan_question = load_scanner(script_root)
 store = Path(
     os.environ.get('CCC_AGENT_CRON_STORE')
     or Path.home() / '.claude' / 'state' / 'agent-cron' / 'tasks.json'
@@ -1881,6 +1887,18 @@ def canonical_notify(value):
     return NOTIFY_ALIASES.get(notify, notify)
 
 
+def owner_question(task_id, status, recipient, headless):
+    """Text of the question a successful run leaves for the owner, else ``None``.
+
+    A non-success run keeps its ordinary notice: that one is delivered at once
+    and its failure must stay visible to the fleet room.
+    """
+    if status != 'success' or recipient != 'owner':
+        return None
+    raw = str((headless or {}).get('stdout') or '')
+    return question_text(redact_for_owner(raw, len(raw) + 1024), task_id, _scan_question)
+
+
 # ccc-side-effect: agent_cron.spool_notify
 def write_owner_spool(task, task_id, run_id, scheduled_at, status, headless, at):
     # `at` is when the run finished (#3076): it becomes the notice's `ts`, the
@@ -1921,6 +1939,7 @@ def write_owner_spool(task, task_id, run_id, scheduled_at, status, headless, at)
             text += f"\n[body cut at {OWNER_BODY_STREAM_LIMIT} chars per stream; local full copy not saved: {type(e).__name__}]"
             full_output = {'fullOutputError': short_text(str(e), 600)}
     ts = fmt_dt(at) or _secure_fs.utc_now_iso()
+    question = owner_question(task_id, status, recipient, headless)
     payload = {
         'version': 1,
         'ts': ts,
@@ -1949,6 +1968,10 @@ def write_owner_spool(task, task_id, run_id, scheduled_at, status, headless, at)
     }
     if chat_id is not None:
         payload['chatId'] = chat_id
+    if question is not None:
+        # `ownerRoom`: the bridge posts it in this node's owner room as is. `notice` only
+        # matters where there is no such room and the record falls back to the relay.
+        payload.update({'event': QUESTION_EVENT, 'text': question, 'tier': 'notice', 'ownerRoom': True})
     try:
         spool.mkdir(parents=True, exist_ok=True)
         name = f"{safe_name(ts)}-{safe_name(task_id)}-{safe_name(run_id)}.json"

@@ -2197,6 +2197,24 @@ async def test_question_ledger_failure_never_touches_the_turn(tmp_path: Path) ->
         await _stop(served)
 
 
+def test_note_question_opens_a_ledger_row_unless_notices_are_dropped(tmp_path: Path) -> None:
+    ledger_path = tmp_path / "question-ledger.json"
+    transport = HandeTransport(
+        _config(), FakeRunner(), socket_path=tmp_path / "h.sock", question_ledger_path=ledger_path
+    )
+    room = next(iter(transport.rooms))
+    card = "**[답변 필요]** 하나만 선택\n1. 가\n2. 나"
+    transport.notice_frames = False
+    transport.note_question(room, "n1", card)
+    assert not ledger_path.exists()
+    transport.notice_frames = True
+    transport.note_question(room, "n2", card)
+    transport.note_question(room, "n3", "질문이 없는 글")
+    assert transport.question_ledger is not None
+    rows = transport.question_ledger.load()
+    assert [(row["turn_id"], row["kind"], row["count"], row["state"]) for row in rows] == [("n2", "choice", 2, "open")]
+
+
 def test_question_ledger_is_off_without_a_path(tmp_path: Path) -> None:
     transport = HandeTransport(_config(), FakeRunner(), socket_path=tmp_path / "s.sock")
     assert transport.question_ledger is None

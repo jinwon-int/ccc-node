@@ -183,6 +183,15 @@ consecutive-failure alarm is unchanged.
 
 Default `action`; any other value fails validation.
 
+**Questions to the owner.** When a successful `owner` run's report holds a
+question (a `[답변 필요]` block or a `[직접 답변]` line), the run writes an
+`AgentCronQuestion` record instead of the `info` notice. The bridge posts it in
+the node's own owner room, without a header, and the question stays open there
+until it is answered. The `info` notice would wait for the 09:00 digest in the
+fleet room, where the next question closes an unanswered card. The report is
+kept up to 3,500 characters; a longer one loses its middle, never the card. A
+non-success run and the `*-on-failure` and chat modes are unchanged, so a task
+that may ask something needs `--notify owner`.
 
 - `none` (default) — no spool writes.
 - `owner` — every run writes a short redacted owner-only spool entry.
@@ -870,6 +879,7 @@ outcome rather than something to wait out.
 - `scripts/agent_cron_repository.py` owns validated load and private atomic writes.
 - `scripts/agent_cron_lib.py` owns pure schedule and retry calculations.
 - `scripts/agent_cron_alarm.py` owns pure failure classification and alarm transitions.
+- `scripts/agent_cron_question.py` owns finding an owner question in a report and its record text.
 - `scripts/agent_cron.py` is an import-safe CLI composition root. Dispatch only runs
   through `main()`; importing it does not parse commands, print, or mutate the
   filesystem or process environment.

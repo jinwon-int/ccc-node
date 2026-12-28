@@ -62,6 +62,14 @@ def _record_room(data: dict) -> Optional[str]:
     return room
 
 
+def _for_owner_room(data: dict) -> bool:
+    """True for a record its writer addressed to this node's owner room (a question to the owner).
+
+    The writer does not know the room's name, so it cannot use ``room``.
+    """
+    return data.get("ownerRoom") is True
+
+
 def _record_expiry(data: dict) -> Optional[float]:
     """The record's ``expires`` (ISO 8601 with an offset) as epoch seconds, else None."""
     raw = data.get("expires")
@@ -162,9 +170,12 @@ class MatrixSpoolNotifier:
 
     def _is_direct(self, data: dict) -> bool:
         # A record that names a room is personal by construction (it was written
-        # for that room), so in relay mode it never goes to the fleet room.
+        # for that room), so in relay mode it never goes to the fleet room. The same
+        # holds for a question to the owner: the fleet room closes an unanswered one.
         return self.relay_mode and (
-            str(data.get("event") or "") in self.direct_events or _record_room(data) is not None
+            str(data.get("event") or "") in self.direct_events
+            or _record_room(data) is not None
+            or _for_owner_room(data)
         )
 
     def _held_for_owner(self, p: Path, data: dict) -> bool:
@@ -321,7 +332,9 @@ class MatrixSpoolNotifier:
                 outcome = await self._deliver_relay(p, data)
             else:
                 named = self._named_room(data)
-                outcome = await self._deliver_room(named or room, data, raw=named is not None)
+                outcome = await self._deliver_room(
+                    named or room, data, raw=named is not None or _for_owner_room(data)
+                )
             if outcome == "stop":
                 return  # keep file; stop this cycle to preserve order
             if outcome == "sent":
@@ -403,12 +416,17 @@ class MatrixSpoolNotifier:
     async def _deliver_room(self, room: str, data: dict, raw: bool = False) -> str:
         """Owner-room delivery as the agent (pre-#2182 behaviour).
 
-        ``raw`` (a record that named its room) posts the text without the
-        ``🔔 ccc-node [event]`` header — the room is that writer's own channel.
+        ``raw`` (a record that named its room, or a question to the owner) posts
+        the text without the ``🔔 ccc-node [event]`` header — the room is that
+        writer's own channel, and a question reads like the agent's own.
         """
         try:
             text = (data.get("text") or "").strip() if raw else PushNotifier._format(data)
-            self._transport.enqueue_notice(room, text)
+            notice_id = self._transport.enqueue_notice(room, text)
+            if _for_owner_room(data):
+                note = getattr(self._transport, "note_question", None)
+                if note is not None:
+                    note(room, str(notice_id), text)
         except ValueError as e:
             # A room this process may never write (not-allowed/too long)
             # stays failing forever — archive instead of looping on it.
@@ -446,7 +464,7 @@ class MatrixSpoolNotifier:
                 data.get("event"),
             )
             return await self._deliver_relay(p, data)
-        outcome = await self._deliver_room(room, data)
+        outcome = await self._deliver_room(room, data, raw=_for_owner_room(data))
         return "defer" if outcome == "stop" else outcome
 
     async def _deliver_relay(self, p: Path, data: dict) -> str:
