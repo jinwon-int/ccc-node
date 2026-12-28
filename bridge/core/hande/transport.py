@@ -1350,6 +1350,12 @@ class HandeTransport:
             self._ledger_errors += 1
             logger.warning("hande: question ledger %s failed: %s", method, type(error).__name__)
 
+    def note_question(self, room_id: str, notice_id: str, text: str) -> None:
+        """Record the question of a notice, so a session knows it is waiting for an answer."""
+
+        if self.notice_frames:  # off = the notice was dropped, nobody can answer it
+            self._ledger("on_agent_text", room_id, notice_id, text)
+
     async def _stop_self_job(self) -> None:
         turn = self._active
         if turn is None or not turn.self_job:
