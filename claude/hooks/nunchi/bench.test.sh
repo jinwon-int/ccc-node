@@ -1120,7 +1120,7 @@ real_qset="$ROOT/claude/hooks/nunchi/bench-qset.tsv"
 ok "every shipped Q-set row has six columns (#2885)" \
   '[ -z "$(awk -F"\t" "NF && NF != 6" "$real_qset")" ]'
 ok "shipped Q-set evidence never cites a node-local fact id (#2885)" \
-  '! cut -f6 "$real_qset" | grep -qE "(^|[^[:alnum:]_])id [0-9]+"'
+  '[ -z "$(cut -f6 "$real_qset" | grep -E "(^|[^[:alnum:]_])id [0-9]+")" ]'
 
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]
