@@ -15,6 +15,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fleet_alerts_outbox as outbox  # noqa: E402
@@ -841,6 +842,41 @@ class PolicyTest(_Base):
         self.assertEqual(policy.make_renotify(self.queue, t0 + 60 * 60), [])      # NEW chain stopped
         self.assertEqual(policy.make_renotify(self.queue, t0 + 30 * 60 + 16 * 60), [])  # RECOVERED never re-notified
         self.assertEqual(policy.make_renotify(self.queue, t0 + 8 * 3600), [])
+
+    def _body(self, txn: str) -> str:
+        with outbox.database(self.queue) as conn:
+            return conn.execute("SELECT body FROM alerts WHERE txn=?", (txn,)).fetchone()[0]
+
+    def _open(self, key: str, node: str = "node-a", tier: str = "action") -> str:
+        txn, _ = rx.queue_payload(self.queue, _payload(node, text=f"NEW\n@fleet-alert opens={key}", tier=tier, record=f"{node}-{key}-{tier}.json"))
+        return outbox.alert_id_of(self.queue, txn)
+
+    def test_resolving_alert_names_the_open_cards_it_closes(self) -> None:
+        a, b, other = self._open("k:1"), self._open("k:2", tier="critical"), self._open("k:1", node="node-b")
+        notice, answered = self._open("k:1", tier="notice"), self._open("k:3")
+        self.assertEqual(reply.record_reply(self.queue, "ok", answered, channel="cli", who="owner")["outcome"], "recorded")
+        text = "RECOVERED\n" + "\n".join(f"@fleet-alert resolves=k:{n}" for n in (1, 2, 3, 9))
+        txn, _ = rx.queue_payload(self.queue, _payload(text=text, tier="action", record="rec.json"))
+        body, own = self._body(txn), outbox.alert_id_of(self.queue, txn)
+        # the whole line, above the block that must stay the end of the text
+        self.assertTrue(body.endswith(f"RECOVERED\n해결된 알림: #{a}, #{b}\n\n{outbox.reply_choices(own)}"), body)
+        for absent in (other, notice, answered):
+            self.assertNotIn(absent, body)
+        again, _ = rx.queue_payload(self.queue, _payload(text=text, tier="action", record="rec2.json"))
+        self.assertNotIn("해결된 알림", self._body(again))  # already resolved
+
+    def test_resolved_line_is_left_out_of_info_rows_and_never_costs_an_alert(self) -> None:
+        self._open("k:1")
+        info, _ = rx.queue_payload(self.queue, _payload(text="RECOVERED\n@fleet-alert resolves=k:1", tier="info", record="i.json"))
+        self.assertNotIn("해결된 알림", self._body(info))
+        for n in range(16):
+            self._open(f"m:{n}")
+        big = "x" * (outbox.MAX_BODY_BYTES - 600)
+        text = big + "".join(f"\n@fleet-alert resolves=m:{n}" for n in range(16))
+        with mock.patch.object(outbox, "BODY_WITH_ID_SLACK_BYTES", -500):
+            txn, _ = rx.queue_payload(self.queue, _payload(text=text, tier="action", record="big.json"))
+        self.assertIn(big, self._body(txn))
+        self.assertNotIn("해결된 알림", self._body(txn))
 
     def test_resolves_is_node_scoped_and_key_exact(self) -> None:
         key = "fw:node-a:hande:20261105T083652Z"

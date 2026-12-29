@@ -205,6 +205,28 @@ def extract_conditions(text: str) -> tuple[str, list[str], list[str]]:
     return (shown if shown.strip() else str(text or "")), opens, resolves
 
 
+# One line the owner's app reads to close the ok/hold cards of alerts a later alert resolved
+# (family-messenger AGENT-CHOICES-V1 §11.2 — the whole line, ``#<id>`` joined with ``, ``).
+RESOLVED_LINE_PREFIX = "해결된 알림: "
+
+
+def resolved_line(root: os.PathLike | str, node: str, resolves: list[str]) -> str:
+    """The line naming this node's still-open, unanswered action/critical alerts that ``resolves`` closes ("" if none).
+
+    Same match as :func:`record_conditions`, read before the resolving alert is queued. Answered alerts
+    and tiers without an ok/hold card are left out: there is no open card to close.
+    """
+    ids: list[str] = []
+    with database(root) as conn:
+        for key in resolves[:MAX_CONDITIONS]:
+            ids += [row[0] for row in conn.execute(
+                "SELECT a.alert_id FROM conditions c JOIN alerts a ON a.txn=c.txn"
+                " WHERE c.node=? AND c.key=? AND c.role='opens' AND a.tier IN ('action','critical') AND a.alert_id IS NOT NULL"
+                " AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.txn=c.txn AND r.kind IN ('reply','resolved'))"
+                " ORDER BY a.created", (node[:64], key))]
+    return RESOLVED_LINE_PREFIX + ", ".join(f"#{i}" for i in dict.fromkeys(ids)) if ids else ""
+
+
 def record_conditions(
     root: os.PathLike | str, txn: str, node: str, opens: list[str], resolves: list[str],
     *, now: Optional[float] = None,

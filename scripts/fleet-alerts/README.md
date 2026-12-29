@@ -169,6 +169,12 @@ matching RECOVERED resolves it) and agent-cron alarms (`ac:task|node|dead:<id
 digest>:<alertedAt>`, the "cleared" notice resolves it). Keys are split with
 `:` because the owner spool masks any 24+ char run of `[A-Za-z0-9_./+=-]`.
 
+When a non-info alert resolves action/critical alerts the owner has not
+answered yet, its text gets one more line, `해결된 알림: #<id>, #<id>`
+(above its own ok/hold block). 「한데」 reads that line and closes those cards
+(family-messenger#1269). An info alert reaches the room only inside the daily
+digest, so it does not carry the line and those cards stay open until answered.
+
 **Replies (stage 3).** The owner answers an alert by writing exactly
 `ok <id>` or `hold <id>` in either room. Action/critical alerts and their
 re-notify rows end with a `[답변 필요] 하나만 선택` block (`1. ok <id>` /
