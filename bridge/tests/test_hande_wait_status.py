@@ -284,3 +284,102 @@ async def test_route_without_room_is_skipped() -> None:
     host.registry.recs = [_wait(603, chat=99)]
     await host._hande_wait_status_tick()
     assert host._transport.sent == []
+
+
+# -- background work only (#3382) -------------------------------------------------------
+
+
+class _ProjectChat:
+    """The ``background_workload_for_route`` seam: one task on the "agent" route."""
+
+    def __init__(self) -> None:
+        self.running = 1
+        self.age = 60.0
+        self.finished: list[float] = []
+
+    def background_workload_for_route(self, user_id: int, chat_id: int) -> Any:
+        if (user_id, chat_id) != (7, 70) or not (self.running or self.finished):
+            return None
+        return self.running, self.age, list(self.finished)
+
+
+def _background_host() -> tuple[_Host, _ProjectChat]:
+    host = _Host()
+    host._project_chat = chat = _ProjectChat()  # type: ignore[attr-defined]
+    return host, chat
+
+
+async def _pass_interval(host: _Host) -> None:
+    state = host._hande_wait_state()
+    for key, (sent_at, text_hash) in list(state.items()):
+        state[key] = (sent_at - 121, text_hash)
+    await host._hande_wait_status_tick()
+
+
+async def test_background_only_wait_is_resent_until_it_finishes() -> None:
+    """The registry has no record for it, so the loop never re-sent the line
+    and the apps dropped it after 5 minutes while the task still ran."""
+    host, chat = _background_host()
+    await host._wait_status_turn_closed({"user": 7, "chat": 70})
+    await host._hande_wait_status_tick()
+    assert len(host._transport.sent) == 1, "inside the interval: no re-send"
+    for _ in range(4):
+        await _pass_interval(host)
+    assert len(host._transport.sent) == 5
+    assert all(room == "agent" and "Running in background" in text for room, text in host._transport.sent)
+
+    chat.running, chat.finished = 0, [time.time()]
+    await host._sync_external_wait_status(7, 70)
+    await _pass_interval(host)
+    assert len(host._transport.sent) == 5, "finished: the resume turn's reply announces it"
+    assert host._hande_wait_state() == {} and host._hande_owed_routes() == {}
+
+
+async def test_background_line_survives_a_registered_wait_that_ends_first() -> None:
+    host, _ = _background_host()
+    host.registry.recs = [_wait(603)]
+    await host._wait_status_turn_closed({"user": 7, "chat": 70})
+    host.registry.recs = []
+    await host._hande_wait_status_tick()
+    await _pass_interval(host)
+    assert len(host._transport.sent) == 3
+    assert "PR #603" not in host._transport.sent[-1][1]
+
+
+async def test_background_line_is_retried_after_a_failed_send_or_a_busy_room() -> None:
+    host, _ = _background_host()
+    send = host._transport.send_status_notice
+
+    async def _down(room: str, text: str) -> bool:
+        return False
+
+    host._transport.send_status_notice = _down  # type: ignore[method-assign]
+    await host._wait_status_turn_closed({"user": 7, "chat": 70})
+    host._transport.send_status_notice = send  # type: ignore[method-assign]
+    host._transport.active = "agent"
+    await host._hande_wait_status_tick()
+    assert host._transport.sent == [], "the running turn owns the slot"
+    host._transport.active = None
+    await host._hande_wait_status_tick()
+    assert len(host._transport.sent) == 1
+
+
+async def test_background_task_older_than_a_day_is_not_kept_alive() -> None:
+    """A missed terminal frame must not show the room as waiting for ever."""
+    host, chat = _background_host()
+    await host._wait_status_turn_closed({"user": 7, "chat": 70})
+    chat.age = 24 * 60 * 60 + 1.0
+    await _pass_interval(host)
+    sent = len(host._transport.sent)
+    for _ in range(3):
+        await _pass_interval(host)
+    assert len(host._transport.sent) == sent <= 2
+    assert host._hande_owed_routes() == {}
+
+
+async def test_turn_without_any_wait_is_not_remembered() -> None:
+    host, chat = _background_host()
+    chat.running = 0
+    await host._wait_status_turn_closed({"user": 7, "chat": 70})
+    await host._hande_wait_status_tick()
+    assert host._transport.sent == [] and host._hande_owed_routes() == {}
