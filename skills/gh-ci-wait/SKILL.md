@@ -141,6 +141,25 @@ do not work around it.
   work remains afterward, use `$bridge-yield-continue` to register the next
   bundle before ending the wake turn.
 
+## When CI failed
+
+1. Run the read-only summary first. It prints the failed step, test names and
+   error lines, and says whether the same test also failed on other branches:
+
+   ```bash
+   python3 <ccc-node checkout>/scripts/ccc_ci_fail.py OWNER/REPO --pr <n>   # or --run <id>
+   # 0 cause read · 1 no failed job · 3 something could not be read
+   ```
+
+   After a queue eviction pass the failed group run with `--run`: the PR's own
+   checks are still green.
+2. `3`, or an empty log from any other command, means "not read", never "no
+   cause". `gh run view --log-failed` prints nothing and exits 0 on some gh
+   versions, so do not hide its errors or trust its silence.
+3. Do not re-run before you have read the cause. If another branch failed on the
+   same test, look for its issue or PR first instead of investigating again.
+4. A re-run that needs an approval (a TestFlight or release job) still needs it.
+
 ## If a wait does not fire
 
 A `wait_id` proves the wait was **stored**, not that a monitor is polling it.

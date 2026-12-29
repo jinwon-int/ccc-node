@@ -307,7 +307,7 @@
       "name": "gh-ci-wait",
       "source": "skills/gh-ci-wait",
       "status": "active",
-      "tree_sha256": "34678616c8bf7b9d293312f02d93aaed3cc0bf1a473a7170640b0ad3eb27172b"
+      "tree_sha256": "998f3d6f3dfa243826bd88f93e251825bea7e2b493e6abb8fbe4b3a6a1c43c4a"
     },
     {
       "audience": "claude",
