@@ -162,8 +162,9 @@ decision, so the fleet limits how many run at once and settles the end up front:
    condition, and reopened when it does.
 4. Judgements are asked together on Monday 10:00 KST. Safety and outages are not
    held back.
-5. No new `ccc-node` features from 2026-12-28 to 2027-01-25 (KST). Exceptions and
-   the list for later ideas: #3288.
+
+The pause on new `ccc-node` features (from 2026-12-28) ended early on 2026-12-30 by
+owner decision; the ideas collected meanwhile are in #3288.
 
 The page shows the count in the summary (`관찰·판정 (상한 20)`) and per node above
 the 날짜 대기 table. The count is an estimate: it reads the marker's `next` for
