@@ -1,0 +1,1 @@
+- **The pause on new `ccc-node` features is over (owner decision 2026-12-30, #3288).** It started on 2026-12-28 and was planned to last until 2027-01-25. The fleet notes no longer tell nodes to hold new features, and `docs/work-board.md` "Pilot cap" records the early end. The pilot cap itself (20 fleet-wide, 2 per node, the ending settled in the starting approval) is unchanged.
