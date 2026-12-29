@@ -75,6 +75,16 @@ Rollouts and fleet checks use the same resolver through
 running bridge · 4 ambiguous). On a peer, without depending on where its
 checkout lives: `ssh <node> python3 - --field home < bridge/core/bridge_account.py`.
 
+To run the same read-only check on several nodes, use
+`scripts/ccc_fleet_run.py [--nodes a,b] CHECK.sh` (#3288). It starts the script
+on all nodes at once, as each node's bridge account, and passes `NODE`,
+`CLAUDE_HOME` and `CCC_REPO`; write those instead of `~` or `/opt/ccc-node`.
+Node names come from `--nodes` or the `fleet-ssh-mesh.sh` node table. A node it
+could not reach, that timed out, or whose bridge account is unknown is reported
+as such and counted in the last line (`== 성공 n/N`), never as "nothing found";
+exit 1 means at least one node was not checked. The runner cannot tell a read
+from a write: anything that changes a node follows the approval rules.
+
 Every section carries `status: ok|unknown` and, when ok, its latency. A
 timeout, nonzero exit, unparseable or oversize output becomes `unknown`
 with a short error — a failed collector never fabricates values and never
