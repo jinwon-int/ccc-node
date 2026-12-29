@@ -1,0 +1,1 @@
+- **doctor: a retired Telegram bridge no longer decides the provider state (#3380).** On a node whose frontend list has no `telegram`, `ccc-doctor` now takes the provider and its health from the live hande bridge. A healthy Danso bridge was reported as `live readiness not proven` because the stopped Telegram bridge was read instead.
