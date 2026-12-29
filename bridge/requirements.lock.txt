@@ -4,9 +4,9 @@
 #
 #    pip-compile --allow-unsafe --constraint=.github/requirements/bridge-ci.txt --generate-hashes --no-index --output-file=bridge/requirements.lock.txt bridge/pyproject.toml
 #
-annotated-types==0.8.0 \
-    --hash=sha256:13b2beaad985e05e2d6407ee4c4f35590b11f8d693a258a561055cac8f64cab7 \
-    --hash=sha256:f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0
+annotated-types==0.9.0 \
+    --hash=sha256:11f17b0eb9a5cfd57c449c85cc6e642cd0f741ed77b0f9edd66b90d1b693aeb4 \
+    --hash=sha256:aaec44242fa1ca64010f6ee8b9f5c19108ad9d0ffed1bdf51a6676c639261ed0
     # via
     #   -c .github/requirements/bridge-ci.txt
     #   pydantic
@@ -140,13 +140,13 @@ cffi==2.1.1 \
     # via
     #   -c .github/requirements/bridge-ci.txt
     #   cryptography
-claude-agent-sdk==0.2.204 \
-    --hash=sha256:2950c6c70a5594d6737476e063eebf77c10362cc64c0de57ac42ad4f29a806da \
-    --hash=sha256:5643c23e1bae00f16252d4689a975e58246292d9143a32051e7cb6d4f78b83ea \
-    --hash=sha256:7f8eaf21b4f642a9cda431c7a081f17fcd9dd46e4bded9c89ff64d8479671674 \
-    --hash=sha256:8390a39dc09b9f2fb40be0a8a678c7a77ec00ee9b33279d8bedc58bdd5c4b773 \
-    --hash=sha256:8af5b6c91eea7715c9115720b69840408a4c3b962fee4cf249d32fd100a85fef \
-    --hash=sha256:d00a70221784678dc3dc8a0a6a1f288f36abd6906d28813ef4982a9e21372560
+claude-agent-sdk==0.2.205 \
+    --hash=sha256:54c62ab2fca0ba1ecb5c6b90949e2bd67a0de24390534252a5170a984974ffa8 \
+    --hash=sha256:6dd393ba1486fdaf1570f74bff1e582f03502d6466f4503899c8249633f7dbb6 \
+    --hash=sha256:93705641da3be6169cd3320677a9fede05d81e3ca188e613d7d6de4c4b46ba8c \
+    --hash=sha256:c6e9fb6d6eac3a9b5486aac2e7f34ee13807b5022f869f77199752b62e2f1ade \
+    --hash=sha256:d444f2eb02c3af346aed5b34b4631778f4dca2527e5d670125b43efc876391da \
+    --hash=sha256:fb5b4c846c4eed689276bf4971dacd98370640384d4079b747a36ddb6c471bc1
     # via
     #   -c .github/requirements/bridge-ci.txt
     #   ccc-telegram-bridge (bridge/pyproject.toml)
@@ -236,9 +236,9 @@ httpcore==1.0.9 \
     # via
     #   -c .github/requirements/bridge-ci.txt
     #   httpx
-httpcore2==2.18.1 \
-    --hash=sha256:102fedc5041ea203b7776445c5a3a41566d8225b030a4bb33cd9c7486645cd5e \
-    --hash=sha256:7efa2a2bb6ee1c499859276252e65083b7ac434f9781a96c9a6d7178b9eec252
+httpcore2==2.18.3 \
+    --hash=sha256:2858fe01d639a391f488c05ae5b25bf1dbda68a61ae334ec39eada14c47a16b4 \
+    --hash=sha256:c954cda42cc5fc2b8ba7c1111135be79f063627b3b32e71c399c1b48b1d4dbc7
     # via
     #   -c .github/requirements/bridge-ci.txt
     #   httpx2
@@ -248,9 +248,9 @@ httpx==0.28.1 \
     # via
     #   -c .github/requirements/bridge-ci.txt
     #   python-telegram-bot
-httpx2==2.18.1 \
-    --hash=sha256:72412b3d2491b60287ed0d261b197e3b1b884212a2054925cc486a8f3d878372 \
-    --hash=sha256:f88c9d269efd0b6ee4a8e646a58d2729e91deca8573c99b735de5c9623cb58d6
+httpx2==2.18.3 \
+    --hash=sha256:8ea5f3a6ba1a0d6ad0f16d4de980a465e9bdeec9280d7c070489a83e08286c64 \
+    --hash=sha256:be9122026a4477fca06babfa5f6f328e8c65049b40b3bd8544cf2b9cf7d3c1a0
     # via
     #   -c .github/requirements/bridge-ci.txt
     #   mcp
@@ -781,9 +781,9 @@ pyromark==0.10.6 \
     # via
     #   -c .github/requirements/bridge-ci.txt
     #   telegramify-markdown
-python-dotenv==1.2.4 \
-    --hash=sha256:42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc \
-    --hash=sha256:f0d53e69935a851c0dcc78f3ab7aaccd8cabef0b92382b576b824212902873c0
+python-dotenv==1.2.5 \
+    --hash=sha256:073c49d7fb901a4825ab4a42bb8c4b18e1a13b7b920344888a6f40dc1f9ae300 \
+    --hash=sha256:1167a9181eac99aaee333b23145ef2c9c4f616bb079738aa7f4ccd2bbcaac245
     # via
     #   -c .github/requirements/bridge-ci.txt
     #   ccc-telegram-bridge (bridge/pyproject.toml)
@@ -947,9 +947,9 @@ sniffio==1.3.1 \
     #   -c .github/requirements/bridge-ci.txt
     #   claude-agent-sdk
     #   openai
-sse-starlette==4.0.1 \
-    --hash=sha256:6541e721b83e15231fff916d9880249e60a857076ef4366e0006b379584074c5 \
-    --hash=sha256:9c17694696fc98f91a5bf2b358c9e2d6c9269e44ad452f4f8feb5c124dcc9e38
+sse-starlette==5.0.0 \
+    --hash=sha256:b661fdea3bca44a2f5e3c0bfdcdab74437ae2562351e65dd14322acbe27608fd \
+    --hash=sha256:de880ef8eb8e4385ef5eac4f45a6a017096635e50a18853d4b14cbf8de205695
     # via
     #   -c .github/requirements/bridge-ci.txt
     #   mcp
