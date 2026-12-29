@@ -264,7 +264,8 @@ prompt-level guard; tool use in the turn is still governed by the node's normal 
   on `turn_closed` (the reply just cleared it on the apps), at once when the text changes, and
   every `wait_status_interval_s` (default 120, 30..240 — under the apps' 5-minute expiry) while a
   wait is still monitored; it stops when nothing is monitored (the resume turn's reply carries the
-  result). Nothing is sent while a turn runs in that room (its `⏳ Working` line owns the slot) or
+  result). The session's own background work (#2605) is re-sent the same way although the registry
+  does not list it (#3382), for at most 24 h after the oldest task started. Nothing is sent while a turn runs in that room (its `⏳ Working` line owns the slot) or
   while no bot is connected (never held). Needs `notice_frames: true` as well, and the
   `CCC_EXTERNAL_WAIT_STATUS` flag (default on). Rollout: replace the bot with one that knows
   `notice` + `kind:"status"` first (an older bot posts every re-send as a plain notice), then

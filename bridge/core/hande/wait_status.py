@@ -18,7 +18,9 @@ instead of editing:
 * when the rendered text changes (a monitor transition: one of several waits
   finished, the rest are still watched);
 * periodically, every ``wait_status_interval_s`` (default 120 s, at most
-  240 s), so the line outlives the apps' 5-minute expiry;
+  240 s), so the line outlives the apps' 5-minute expiry — also when only the
+  session's own background work is running, which no registry record names
+  (#3382): the loop remembers the routes whose line it still owes;
 
 and stops as soon as nothing on the route is monitored: the resume turn's reply
 announces the result, so no "finished" line is sent. While a turn runs in the
@@ -39,11 +41,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, Optional, Tuple
 
-from telegram_bot.core.external_wait import conversation_key_of
+from telegram_bot.core.external_wait import STATE_MONITORING, conversation_key_of
 from telegram_bot.core.external_wait_status import (
     MAX_RECONCILE_ROUTES,
+    SOURCE_LOCAL_BACKGROUND,
     has_displayed_monitoring,
     reconcile_routes,
     merge_background_records,
@@ -64,6 +67,25 @@ logger = logging.getLogger(__name__)
 TICK_S = 15.0
 
 
+def _owes_resend(records: Iterable[Mapping[str, Any]], now: float) -> bool:
+    """True while the loop must keep the route's line alive (#3382).
+
+    Background work past its ``expires_epoch`` (24 h, the session guard's own
+    bound) no longer counts: a task whose terminal frame was missed must not
+    show a conversation as waiting for ever.
+    """
+
+    return any(
+        rec.get("state") == STATE_MONITORING
+        and not rec.get("notify_only")
+        and not (
+            rec.get("source") == SOURCE_LOCAL_BACKGROUND
+            and float(rec.get("expires_epoch") or 0) <= now
+        )
+        for rec in records
+    )
+
+
 class HandeWaitStatusMixin:
     """External-wait status for ``HandeBot``; placed ahead of ``RoomFrontendBot`` in the MRO.
 
@@ -78,6 +100,11 @@ class HandeWaitStatusMixin:
     #: route key -> (last send epoch, text hash). In memory only: after a
     #: restart the first loop tick simply sends the current line again.
     _hande_wait_sent: Optional[Dict[str, Tuple[float, str]]] = None
+    #: route key -> route ints, for every route whose line is still owed. The
+    #: registry does not know a route that only waits for background work, so
+    #: the re-send loop reads it from here (#3382). In memory only: that work
+    #: ends with the bridge's session.
+    _hande_wait_routes: Optional[Dict[str, Tuple[int, int]]] = None
 
     if TYPE_CHECKING:
 
@@ -96,6 +123,12 @@ class HandeWaitStatusMixin:
         if state is None:
             state = self._hande_wait_sent = {}
         return state
+
+    def _hande_owed_routes(self) -> Dict[str, Tuple[int, int]]:
+        routes = self._hande_wait_routes
+        if routes is None:
+            routes = self._hande_wait_routes = {}
+        return routes
 
     def _hande_wait_transport(self) -> Any:
         """The transport when it can send status lines now, else ``None``."""
@@ -126,6 +159,7 @@ class HandeWaitStatusMixin:
             return
         key = conversation_key_of(user_id, chat_id)
         state = self._hande_wait_state()
+        owed = self._hande_owed_routes()
         now = time.time()
         records = merge_background_records(
             records_for_route(self._external_wait_registry().records(), user_id, chat_id),
@@ -134,6 +168,10 @@ class HandeWaitStatusMixin:
             chat_id,
             now,
         )
+        if _owes_resend(records, now):
+            owed[key] = (user_id, chat_id)
+        else:
+            owed.pop(key, None)
         if not has_displayed_monitoring(records):
             # Nothing with a line is watched any more (a notify-only watch has
             # none, #3079): the resume turn's reply carries the result, and
@@ -198,7 +236,11 @@ class HandeWaitStatusMixin:
             await asyncio.sleep(TICK_S)
 
     async def _hande_wait_status_tick(self) -> None:
-        """One pass over the routes with a monitored wait (bounded, fail-open)."""
+        """One pass over the routes with a line to keep alive (bounded, fail-open).
+
+        Registry waits first, then the routes that only wait for background
+        work (#3382); each sync drops its route once nothing is watched.
+        """
 
         if self._hande_wait_transport() is None:
             return
@@ -207,11 +249,13 @@ class HandeWaitStatusMixin:
         except Exception as exc:
             logger.debug("hande external-wait status tick skipped: %s", type(exc).__name__)
             return
+        known = set(routes)
+        routes += [route for route in self._hande_owed_routes().values() if route not in known]
         live = set()
         for user_id, chat_id in routes[:MAX_RECONCILE_ROUTES]:
             live.add(conversation_key_of(user_id, chat_id))
             await self._sync_external_wait_status(user_id, chat_id)
-        # Forget routes whose waits were removed from the registry entirely.
+        # Forget the send state of routes with nothing left to keep alive.
         state = self._hande_wait_state()
         for key in [k for k in state if k not in live]:
             state.pop(key, None)
