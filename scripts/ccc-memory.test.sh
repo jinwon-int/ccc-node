@@ -785,6 +785,54 @@ for go_case in count missing invalid error stale; do
     '[ "$rc" = 0 ] && jq -e --arg r "gotgan-refresh-$go_case" '\'' .nunchi.status == "degraded" and .nunchi.reasons == [$r] '\'' >/dev/null <<<"$out"'
 done
 
+# #3372: Danso rooms on gotgan. Facts live in each room's store, so the empty
+# node-wide store and the missing MemPalace refresh are normal. The room files
+# and the gotgan refresh are what the probe must judge.
+dr_root="$TMP/danso-rooms"
+dr_room="$dr_root/private-cccccccccccccccccccccccccccccccc/nunchi"
+dr_empty="$TMP/danso-node-store"
+mkdir -p "$dr_room" "$dr_empty"
+chmod 700 "$dr_root" "${dr_room%/nunchi}" "$dr_room"
+python3 - "$dr_empty/facts.db" <<'PY'
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1]); db.execute("CREATE TABLE peer_facts(id INTEGER)"); db.commit(); db.close()
+os.utime(sys.argv[1], (1, 1))
+PY
+dr_env="CCC_NUNCHI_AUDIENCE_SCOPED=1 CCC_NUNCHI_AUDIENCE_ROOT=$dr_root NUNCHI_DB=$dr_empty/facts.db NUNCHI_SNAPSHOT=$dr_empty/snapshot.md"
+dr_gotgan="27 * * * * $dr_env bash /tmp/gotgan-refresh.sh danso /tmp/danso-state # nunchi:#816"
+dr_cron="*/10 * * * * $dr_env bash /tmp/danso-feed.sh # nunchi:#816"$'\n'"7 11 * * 1 $dr_env bash /tmp/bench.sh # nunchi:#816"
+dr_reset() {
+  printf 'x' > "$dr_room/facts.db"; printf 'x' > "$dr_room/snapshot.md"
+  chmod 600 "$dr_room/facts.db" "$dr_room/snapshot.md"; go_record ok 0 195
+}
+dr_reset
+out="$(run_go_probe "$dr_cron"$'\n'"$dr_gotgan")"; rc=$?
+ok "danso rooms on gotgan are healthy with an empty node-wide store" '[ "$rc" = 0 ] && jq -e '\''
+  .nunchi.status == "ok" and .nunchi.reasons == [] and .nunchi.cron.feed == "danso"
+  and .nunchi.cron.refresh_contract == "absent-by-design" and .nunchi.db.facts == 0
+  and .mempalace.status == "optional" and .mempalace.reasons == [] and .mempalace.required == false
+'\'' >/dev/null <<<"$out"'
+rm -f "$dr_room/facts.db" "$dr_room/snapshot.md"
+out="$(run_go_probe "$dr_cron"$'\n'"$dr_gotgan")"; rc=$?
+ok "danso rooms on gotgan without any room store are degraded" \
+  '[ "$rc" = 0 ] && jq -e '\'' .nunchi.reasons == ["snapshot-missing","facts-empty-stale"] '\'' >/dev/null <<<"$out"'
+dr_reset; chmod 644 "$dr_room/facts.db"
+out="$(run_go_probe "$dr_cron"$'\n'"$dr_gotgan")"; rc=$?
+ok "a room store other users can read is still flagged" \
+  '[ "$rc" = 0 ] && jq -e '\'' .mempalace.status == "degraded" and .mempalace.reasons == ["audience-invalid"] '\'' >/dev/null <<<"$out"'
+dr_reset
+out="$(run_go_probe "$dr_cron")"; rc=$?
+ok "danso rooms on gotgan without the gotgan refresh line are degraded" \
+  '[ "$rc" = 0 ] && jq -e '\'' .nunchi.reasons == ["gotgan-refresh-count"] '\'' >/dev/null <<<"$out"'
+go_record ok 0 100
+out="$(run_go_probe "$dr_cron"$'\n'"$dr_gotgan")"; rc=$?
+ok "danso rooms on gotgan report a stale gotgan refresh" \
+  '[ "$rc" = 0 ] && jq -e '\'' .nunchi.reasons == ["gotgan-refresh-stale"] '\'' >/dev/null <<<"$out"'
+dr_reset
+out="$(run_go_probe "$dr_cron"$'\n'"$dr_gotgan"$'\n'"17 2 * * * $dr_env bash /tmp/mempalace-refresh.sh danso /tmp/x # nunchi:#816")"; rc=$?
+ok "a leftover MemPalace refresh beside danso rooms on gotgan is unexpected" \
+  '[ "$rc" = 0 ] && jq -e '\'' (.nunchi.reasons | index("refresh-unexpected")) != null and .mempalace.reasons == ["refresh-unexpected"] '\'' >/dev/null <<<"$out"'
+
 python3 - "$probe_palace/chroma.sqlite3" <<'PY'
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1]); db.execute("DELETE FROM embeddings"); db.commit(); db.close()
