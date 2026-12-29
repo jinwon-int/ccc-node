@@ -185,7 +185,9 @@ installed lane disagrees with the runtime `CCC_AGENT_PROVIDER`,
 lane (#1698): after a provider switch the *old* feed keeps running, exits 0 and
 writes a fresh tick, so `ccc-doctor` saw a healthy lane while the fact DB had
 been frozen for 6 days (gongmyoung) and 43 days (soonwook). The provider is
-resolved at runtime — process env first, then the bridge's private `.env` —
+resolved at runtime — process env first, then the running bridge of the same
+account, then the bridge's private `.env` (a leftover `~/.telegram_bot/.env` must
+not outvote the live bridge, #3288) —
 deliberately **not** pinned into the cron line, since a frozen copy would agree
 with the lane forever and could never report the drift. `ccc-doctor` surfaces
 both the mismatch and any `skipped` reason as nunchi-collection findings.

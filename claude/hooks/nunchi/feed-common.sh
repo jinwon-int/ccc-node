@@ -8,20 +8,77 @@
 # had been frozen for weeks (gongmyoung 6 days, soonwook 43 days). The tick now
 # carries the runtime provider and an explicit mismatch flag.
 
+# Provider the running bridge was started with, or '' when that is not known.
+#
+# Only a bridge of this account counts (same HOME), and when the caller knows
+# its data dir (BOT_DATA_DIR) only the bridge that owns it. Two matching bridges
+# that disagree give no answer. Read-only: four named variables are compared,
+# nothing else of the process environment is kept or printed. Test seam:
+# CCC_NUNCHI_PROC_ROOT replaces /proc.
+nunchi_bridge_process_provider() {
+  local proc="${CCC_NUNCHI_PROC_ROOT:-/proc}" cmdline environ item prev python bridge
+  local home data root provider found=''
+  while IFS= read -r cmdline; do
+    environ="${cmdline%/cmdline}/environ"
+    [ -r "$cmdline" ] && [ -r "$environ" ] || continue
+    # `<…python…> -m telegram_bot` as argv tokens, as bridge_account.py matches
+    # it: a shell whose command string only mentions the module is no bridge.
+    prev=''; python=0; bridge=0
+    while IFS= read -r -d '' item; do
+      if [ "$prev" = -m ] && [ "$item" = telegram_bot ] && [ "$python" = 1 ]; then bridge=1; break; fi
+      case "${item##*/}" in *python*) python=1 ;; esac
+      prev="$item"
+    done 2>/dev/null < "$cmdline"
+    [ "$bridge" = 1 ] || continue
+    home=''; data=''; root=''; provider=''
+    while IFS= read -r -d '' item; do
+      case "$item" in
+        HOME=*) home="${item#*=}" ;;
+        BOT_DATA_DIR=*) data="${item#*=}" ;;
+        PROJECT_ROOT=*) root="${item#*=}" ;;
+        CCC_AGENT_PROVIDER=*) provider="${item#*=}" ;;
+      esac
+    done 2>/dev/null < "$environ"
+    [ -n "$provider" ] && [ "$home" = "${HOME:-}" ] || continue
+    if [ -n "${BOT_DATA_DIR:-}" ]; then
+      data="${data:-${root:-$home}/.telegram_bot}"
+      [ "${data%/}" = "${BOT_DATA_DIR%/}" ] || continue
+    fi
+    if [ -n "$found" ] && [ "$found" != "$provider" ]; then return 0; fi
+    found="$provider"
+  done < <(grep -lsa telegram_bot "$proc"/[0-9]*/cmdline 2>/dev/null)
+  printf '%s' "$found"
+}
+
 # Resolve the node's runtime agent provider, or '' when it cannot be determined.
 #
 # Process env first (an operator or test can state it outright), then the
-# bridge's private .env — the same precedence bridge/start.sh uses. The value is
+# running bridge process, then the bridge's private .env. The process comes
+# before the file because the file can be a leftover: a bridge that moved to
+# another data dir keeps running on its service environment while the old
+# ~/.telegram_bot/.env still names the previous provider, and cron, which has
+# no bridge environment, reported a drift that was not there (#3288). An
+# explicit CCC_BRIDGE_ENV_FILE is the operator's choice and skips the process
+# lookup. The value is
 # deliberately NOT pinned into the cron line at install time: a frozen copy
 # would agree with the lane forever and could never report the drift this
 # function exists to detect.
 # shellcheck disable=SC2120 # Optional fallback is used by external diagnostic callers.
 nunchi_runtime_provider() {
-  local value="${CCC_AGENT_PROVIDER:-}" env_file candidate
+  local value="${CCC_AGENT_PROVIDER:-}" env_file beside='' candidate
+  if [ -z "$value" ] && [ -z "${CCC_BRIDGE_ENV_FILE:-}" ]; then
+    value="$(nunchi_bridge_process_provider)"
+  fi
   if [ -z "$value" ]; then
     env_file="${CCC_BRIDGE_ENV_FILE:-${BOT_DATA_DIR:-${PROJECT_ROOT:-$HOME}/.telegram_bot}/.env}"
+    # A scoped install knows the bridge's data dir: its audience root sits in it
+    # by default, next to the journal the danso feed already finds that way.
+    if [ -z "${CCC_BRIDGE_ENV_FILE:-}${BOT_DATA_DIR:-}" ] \
+      && [ "${CCC_NUNCHI_AUDIENCE_SCOPED:-0}" = 1 ] && [ -n "${CCC_NUNCHI_AUDIENCE_ROOT:-}" ]; then
+      beside="$(dirname -- "$CCC_NUNCHI_AUDIENCE_ROOT")/.env"
+    fi
     # Diagnostics may supply the known checkout bridge/.env as a fallback.
-    for candidate in "$env_file" "${1:-}"; do
+    for candidate in "$beside" "$env_file" "${1:-}"; do
       [ -z "$value" ] || break
       [ -n "$candidate" ] || continue
       if [ -f "$candidate" ] && [ ! -L "$candidate" ]; then
