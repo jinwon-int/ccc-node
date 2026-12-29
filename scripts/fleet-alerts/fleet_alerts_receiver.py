@@ -250,14 +250,20 @@ def queue_payload(queue_dir: Path, payload: dict, labels: Optional[NodeLabels] =
     # #3064: the stored text is the report layout; the queue row's own ``text`` (dedup, validation) stays the node's.
     shown = report_layout(text, tier, payload.get("ts"))
     limit = outbox.MAX_BODY_BYTES + outbox.BODY_WITH_ID_SLACK_BYTES
+    # family-messenger#1269: name the alerts this one resolves, so their cards close. An info row
+    # reaches the room only inside the daily digest, where the app does not read the line.
+    closes = outbox.resolved_line(queue_dir, node, resolves) if resolves and tier != "info" else ""
 
     def body_with_id(alert_id: str) -> str:
         def final(body: str) -> str:
             return f"{prefix}#{alert_id} {body}" + (f"\n\n{outbox.reply_choices(alert_id)}" if choices else "")
 
-        laid_out = final(shown)
-        # The item line must never cost an alert: over the stored-body limit, keep the node's own text.
-        return laid_out if len(laid_out.encode("utf-8")) <= limit else final(text)
+        # Added lines must never cost an alert: over the stored-body limit, keep the node's own text.
+        for body in ([f"{shown}\n{closes}"] if closes else []) + [shown]:
+            laid_out = final(body)
+            if len(laid_out.encode("utf-8")) <= limit:
+                return laid_out
+        return final(text)
 
     txn, dup = outbox.enqueue(
         queue_dir,
