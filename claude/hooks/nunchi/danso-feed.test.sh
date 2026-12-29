@@ -111,6 +111,41 @@ run_feed BOT_DATA_DIR="$BOT_DATA" >/dev/null 2>&1
 ok "unknown provider omitted rather than guessed" \
   "! jq -e 'has(\"feed_provider\") or has(\"feed_provider_mismatch\")' '$STATUS' >/dev/null"
 
+# --- 4b. the running bridge outranks a leftover .env (#3288) ----------------
+# cron has no bridge environment. A bridge that moved to another data dir left
+# ~/.telegram_bot/.env naming the old provider, and every tick reported drift.
+PHOME="$TMP/proc-home"; PROC="$TMP/proc"; mkdir -p "$PHOME/.telegram_bot"
+printf 'CCC_AGENT_PROVIDER=claude\n' > "$PHOME/.telegram_bot/.env"
+fake_bridge() {  # <pid> <HOME> <data dir> <provider>
+  mkdir -p "$PROC/$1"
+  printf '%s\0' /opt/venv/bin/python -m telegram_bot --path / > "$PROC/$1/cmdline"
+  printf '%s\0' "HOME=$2" "BOT_DATA_DIR=$3" "CCC_AGENT_PROVIDER=$4" > "$PROC/$1/environ"
+}
+provider_of() { env -u CCC_AGENT_PROVIDER -u BOT_DATA_DIR -u PROJECT_ROOT -u CCC_BRIDGE_ENV_FILE \
+  HOME="$PHOME" CCC_NUNCHI_PROC_ROOT="$PROC" "$@" bash -uc '. "$1"; nunchi_runtime_provider' _ "$LIB"; }
+ok "no bridge running: the .env still answers" '[ "$(provider_of)" = claude ]'
+mkdir -p "$PROC/7"; printf '%s\0' bash -c 'python -m telegram_bot' > "$PROC/7/cmdline"
+printf '%s\0' "HOME=$PHOME" CCC_AGENT_PROVIDER=codex > "$PROC/7/environ"
+ok "a shell that mentions the module is not a bridge" '[ "$(provider_of)" = claude ]'
+fake_bridge 11 "$PHOME" "$PHOME/.ccc-hande" danso
+ok "the running bridge wins over the leftover .env" '[ "$(provider_of)" = danso ]'
+ok "an explicit provider still wins over the bridge" '[ "$(provider_of CCC_AGENT_PROVIDER=piri)" = piri ]'
+printf 'CCC_AGENT_PROVIDER=codex\n' > "$TMP/explicit.env"
+ok "an explicit env file skips the bridge" '[ "$(provider_of CCC_BRIDGE_ENV_FILE="$TMP/explicit.env")" = codex ]'
+ok "BOT_DATA_DIR of that bridge matches" '[ "$(provider_of BOT_DATA_DIR="$PHOME/.ccc-hande/")" = danso ]'
+ok "BOT_DATA_DIR of another bridge does not" '[ -z "$(provider_of BOT_DATA_DIR="$TMP/other")" ]'
+fake_bridge 12 "$TMP/someone-else" "$TMP/someone-else/.ccc-hande" codex
+ok "another account's bridge is ignored" '[ "$(provider_of)" = danso ]'
+run_feed BOT_DATA_DIR= HOME="$PHOME" CCC_NUNCHI_PROC_ROOT="$PROC" >/dev/null 2>"$TMP/live.err"
+ok "the tick reports the live provider and no drift" \
+  "jq -e '.feed_provider == \"danso\" and (has(\"feed_provider_mismatch\") | not)' '$STATUS' >/dev/null && ! grep -q 'provider drift' '$TMP/live.err'"
+fake_bridge 13 "$PHOME" "$PHOME/.ccc-two" piri
+ok "two bridges that disagree give no answer; the .env decides" '[ "$(provider_of)" = claude ]'
+rm -rf "$PROC"; mkdir -p "$PROC" "$PHOME/.ccc-hande"
+printf 'CCC_AGENT_PROVIDER=danso\n' > "$PHOME/.ccc-hande/.env"
+ok "bridge down: the .env beside the audience root comes first" \
+  '[ "$(provider_of CCC_NUNCHI_AUDIENCE_SCOPED=1 CCC_NUNCHI_AUDIENCE_ROOT="$PHOME/.ccc-hande/memory-audiences")" = danso ]'
+
 # --- 5. an absent journal is loud, and still a liveness tick ----------------
 # A Danso node with bridge distill off (the shipped default) has no journal at
 # all. Exiting silently would let ccc-doctor age the lane into ingest-tick-stale
