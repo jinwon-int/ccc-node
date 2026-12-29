@@ -483,6 +483,33 @@ class HandeBridgeStatusTest(unittest.TestCase):
         self.assertEqual([(r.klass, r.status, r.action) for r in rows], [("정상", "available", "none")])
         self.assertEqual(argv, ["--path", "/home/u", "--channel", "hande", "--status"])
 
+    def _danso_readiness(self, frontends: str, hande_output: str, telegram_state: tuple[str, str]):
+        """Doctor rows after the Telegram probe left ``telegram_state`` behind."""
+        with TemporaryDirectory() as raw, patch.dict("os.environ", {"CCC_FRONTENDS": frontends}):
+            doctor = self._doctor(Path(raw), hande_output, [("4242", "/home/u")])
+            doctor._bridge_provider_state = telegram_state
+            doctor.provider = telegram_state[0]
+            doctor.check_hande_bridge_status()
+            if doctor.provider == "danso":
+                doctor.check_danso_readiness()
+            return doctor.provider, doctor.readiness
+
+    def test_retired_telegram_takes_the_provider_state_from_hande(self) -> None:
+        live = self.ALIVE + "   Danso: healthy\n"
+        self.assertEqual(self._danso_readiness("hande", live, ("danso", "unavailable")), ("danso", "ready"))
+        # A stale provider in the old Telegram .env no longer hides the danso check.
+        self.assertEqual(self._danso_readiness("hande", live, ("claude", "unavailable")), ("danso", "ready"))
+
+    def test_retired_telegram_keeps_failing_without_a_healthy_hande_provider(self) -> None:
+        for output in (self.DEAD, self.ALIVE, self.ALIVE + "   Danso: degraded\n"):
+            with self.subTest(output=output):
+                self.assertEqual(
+                    self._danso_readiness("hande", output, ("danso", "unavailable")), ("danso", "failed"))
+
+    def test_live_telegram_provider_state_is_not_replaced_by_hande(self) -> None:
+        live = self.ALIVE + "   Claude: healthy\n"
+        self.assertEqual(self._danso_readiness("telegram hande", live, ("danso", "healthy")), ("danso", "ready"))
+
     def test_dead_unit_warns_unavailable_from_doctor_home(self) -> None:
         with patch.dict("os.environ", {"HOME": "/home/doctor"}):
             rows, argv = self._run("matrix hande", self.DEAD, [])

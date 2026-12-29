@@ -2750,7 +2750,14 @@ class Doctor:
             self.add("경고", item, "no status output",
                      "run bridge/start.sh --path <home> --channel hande --status manually")
             return
-        klass, status = self.bridge_status_verdict(out.returncode, out.stdout + out.stderr)
+        output = out.stdout + out.stderr
+        detected_provider = self.bridge_status_provider(output)
+        if self.telegram_retired() and detected_provider is not None:
+            # The Telegram probe above read a stopped bridge: its provider line is
+            # always unavailable there, and names whatever the old .env still says.
+            self._bridge_provider_state = detected_provider
+            self.provider = detected_provider[0]
+        klass, status = self.bridge_status_verdict(out.returncode, output)
         action = "none" if klass == "정상" else (
             "check the ccc-hande-bridge unit (systemctl [--user] status ccc-hande-bridge; "
             "Termux: sv status ccc-hande-bridge) and its health.json"
