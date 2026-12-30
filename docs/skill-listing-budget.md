@@ -338,3 +338,14 @@ repo-shipped ones by `scripts/ccc_skill_listing_policy_test.py`); put the
 detail in the SKILL.md body. Names not installed on
 a node are ignored; custom commands under `~/.claude/commands` are not managed
 by the policy and need no entry.
+
+Skills used on three or more nodes in the last 30 days belong here too (#2907,
+owner decision 2026-12-30): a node that has not needed one yet lists only its
+name otherwise. The set is measured by hand, not at run time, because the
+policy sees one node's usage only. Count `"tool":"Skill"` rows per node (a Read
+is a view, not a use) in `state/skill-usage/usage.jsonl` with
+`scripts/ccc_fleet_run.py`. Measured 2026-12-30 on 12 nodes: eight installed
+skills outside the core list qualified. `nclex-a2a-content-pipeline` was already
+described on all 12 and stays out; the other seven were name-only in 27 of 84
+node/skill pairs. A selection test on 2026-12-25 (#2883) found no wrong pick
+among name-only skills, so expect a small effect.
