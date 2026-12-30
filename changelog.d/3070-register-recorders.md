@@ -1,0 +1,1 @@
+- The two recording nodes can now sign fleet-eval runs (#3070 P4): their public keys are in `eval/fleet-eval/allowed_signers`. The CI check still only warns.

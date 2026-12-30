@@ -101,9 +101,9 @@ that has it; until then, run the command by hand). In CI, `Run signatures` check
 PR adds, against the `allowed_signers` of the **base** commit, so a PR cannot
 register its own key.
 
-- **State: warn only, no key registered.** An unsigned run gets a warning and
-  nothing is blocked. Creating a key, registering it, and making the workflow
-  step enforcing are separate owner decisions.
+- **State: warn only, two recorders registered (2026-12-30).** An unsigned run
+  gets a warning and nothing is blocked. Creating a key, registering it, and
+  making the workflow step enforcing are separate owner decisions.
 - **What it proves:** the holder of that key made this file under these
   conditions and it has not changed. Not that the results are right: a
   compromised recording node can sign a made-up run.
