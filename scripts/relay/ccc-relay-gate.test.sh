@@ -22,7 +22,7 @@ ok() {
 SD="$TMP/relay"; mkdir "$SD"; chmod 755 "$SD"
 CALLS="$TMP/calls"; GLOG="$TMP/gate.log"; CONF="$TMP/relay-gate.conf"
 WIKI=/srv/example/wiki
-for v in approve-pr approve-deployment merge-pr repo-hygiene approve-pr-delegated delegated-stop; do
+for v in approve-pr approve-deployment merge-pr repo-hygiene approve-pr-delegated delegated-stop gh-app-mint; do
   cat >"$SD/$v.sh" <<EOF
 #!/usr/bin/env bash
 printf '$v'; for a in "\$@"; do printf ' [%s]' "\$a"; done; printf '\n'
@@ -80,6 +80,8 @@ forced "ccc-relay-gate approve-pr-delegated jinwon-int/x 12 abc 0"; RC=$?
 ok "forced approve-pr-delegated argv" out_is "approve-pr-delegated [jinwon-int/x] [12] [abc] [0]"
 forced "ccc-relay-gate delegated-stop node1 hold"; RC=$?
 ok "forced delegated-stop argv" out_is "delegated-stop [node1] [hold]"
+forced "ccc-relay-gate gh-app-mint jinwon-int/x read issue-12 node1"; RC=$?
+ok "forced gh-app-mint argv" out_is "gh-app-mint [jinwon-int/x] [read] [issue-12] [node1]"
 forced "ccc-relay-gate repo-hygiene jinon86 0 owner/repo: owner/two:stable,release"; RC=$?
 ok "forced repo-hygiene argv" out_is "repo-hygiene [jinon86] [0] [owner/repo:] [owner/two:stable,release]"
 ok "gate logs verb and count only" grep -q '^verb=repo-hygiene args=4 mode=forced$' "$GLOG"
