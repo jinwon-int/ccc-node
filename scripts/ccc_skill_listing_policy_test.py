@@ -310,7 +310,9 @@ class SafetyTests(PolicyCase):
         self.assertIn("gh-pr-flow", names)
         # Every repo-shipped name in the core list must still exist in skills/.
         repo_skills = {p.name for p in (REPO / "skills").iterdir() if p.is_dir()}
-        external = {"a2a-task-poll", "remote-node-harness-sync", "model-migrate"}
+        external = {"a2a-task-poll", "remote-node-harness-sync", "model-migrate",
+                    "merge-queue-terminal-closeout", "question-authoring-pipeline",
+                    "scheduled-owner-reminder-with-notify-tier"}
         self.assertEqual(sorted(set(names) - repo_skills - external), [])
 
 

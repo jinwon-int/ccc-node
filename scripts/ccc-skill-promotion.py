@@ -1711,9 +1711,64 @@ def _central_frontmatter(path: Path) -> tuple[str, str] | None:
     return name, _skill_frontmatter.unquote_scalar(description)
 
 
+def _plain_name(value: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+def _descriptions_similar(left: str, right: str) -> bool:
+    """At least 60% of the two descriptions' distinct words are shared."""
+    wanted, existing = _description_tokens(left), _description_tokens(right)
+    union = wanted | existing
+    return len(union) >= 6 and len(wanted & existing) * 100 >= len(union) * 60
+
+
+def _harness_skill_files() -> list[Path]:
+    """SKILL.md of every skill ccc-node itself ships in `skills/` (#3225).
+
+    Installed layout: this file sits in <claude-dir>/hooks/ and setup.sh lists
+    what it installed in <claude-dir>/state/repo-skills.manifest. Repo layout:
+    `skills/` beside scripts/, recognised by its registry.json."""
+    root = Path(__file__).resolve().parents[1]
+    try:
+        manifest = (root / "state" / "repo-skills.manifest").read_text(encoding="utf-8")
+        names = sorted({line.split(" ", 1)[0] for line in manifest.splitlines()})
+    except (OSError, UnicodeDecodeError):
+        if not (root / "skills" / "registry.json").is_file():
+            return []
+        names = sorted(entry.name for entry in (root / "skills").iterdir())
+    paths = [root / "skills" / name / "SKILL.md" for name in names if _NAME_RE.fullmatch(name)]
+    return [path for path in paths if path.is_file()]
+
+
+def _inventory_row(path: Path, audience: str) -> dict[str, str]:
+    """One comparison row. A skill whose text cannot be read keeps its name."""
+    try:
+        body = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        body = ""
+    match = re.search(r"^description:\s*(.+)$", body, re.M)
+    description = _skill_frontmatter.unquote_scalar(match.group(1)).strip() if match else ""
+    return {
+        "name": path.parent.name,
+        "audience": audience,
+        "description": description or "(description not readable)",
+    }
+
+
+def _harness_inventory() -> list[dict[str, str]]:
+    return [_inventory_row(path, "harness") for path in _harness_skill_files()]
+
+
+def _harness_similar(candidate: Candidate) -> list[str]:
+    """Harness skills whose description reads like the candidate's (a warning)."""
+    return [row["name"] for row in _harness_inventory()
+            if _descriptions_similar(candidate.description, row["description"])]
+
+
 def _central_dedup(root: Path, candidate: Candidate) -> None:
-    wanted_name = re.sub(r"[^a-z0-9]", "", candidate.name.lower())
-    wanted_tokens = _description_tokens(candidate.description)
+    wanted_name = _plain_name(candidate.name)
+    if any(_plain_name(path.parent.name) == wanted_name for path in _harness_skill_files()):
+        raise PromotionError("harness_name_exists")
     for prefix in ("approved/shared", "approved/claude", "approved/codex"):
         tree = root / prefix
         if not tree.is_dir():
@@ -1723,11 +1778,9 @@ def _central_dedup(root: Path, candidate: Candidate) -> None:
             if existing is None:
                 continue
             name, description = existing
-            if re.sub(r"[^a-z0-9]", "", name.lower()) == wanted_name:
+            if _plain_name(name) == wanted_name:
                 raise PromotionError("central_name_exists")
-            existing_tokens = _description_tokens(description)
-            union = wanted_tokens | existing_tokens
-            if len(union) >= 6 and len(wanted_tokens & existing_tokens) * 100 >= len(union) * 60:
+            if _descriptions_similar(candidate.description, description):
                 raise PromotionError("central_description_similar")
 
 
@@ -3270,6 +3323,7 @@ def _build_dispatch_manifest(  # noqa: C901
             skill_files.append({"path": item.relative, "content": item.content.decode("utf-8")})
         except UnicodeDecodeError as error:
             raise PromotionError("dispatch_content_invalid") from error
+    similar = _harness_similar(candidate)
     round_id = f"{_INTAKE_LANE}-pr{pr_number}-auto-{head[:8]}-{now}"
     task_id = f"{_INTAKE_LANE}-pr{pr_number}-{candidate.node}-{now}"
     return {
@@ -3311,7 +3365,9 @@ def _build_dispatch_manifest(  # noqa: C901
                         "secret_scan": "pass",
                         "node_facts": "pass",
                         "structure": "pass",
-                        "dedup": "n/a",
+                        "dedup": (
+                            "warn:harness_description_similar:" + ",".join(similar) if similar else "pass"
+                        ),
                         "codex_compat": "n/a",
                         "claims": "n/a",
                     },
@@ -3332,38 +3388,47 @@ def _build_dispatch_manifest(  # noqa: C901
     }
 
 
-def _inventory_snapshot(config: Config, *, limit: int = 64) -> list[dict[str, str]]:
-    """Read-only name/audience/description snapshot of approved skills — the
-    reviewer's rubric-G duplication surface, identical to the manual round."""
-    completed = _run(
-        ["gh", "api", f"repos/{config.repo}/git/trees/{config.base}?recursive=1", "--jq",
-         '[.tree[].path | select(test("^approved/[^/]+/[^/]+/SKILL.md$"))] | .[:' + str(limit) + "]"]
-    )
-    try:
-        paths = json.loads(completed.stdout.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise PromotionError("dispatch_keyring_invalid") from error
-    if not isinstance(paths, list):
-        raise PromotionError("dispatch_keyring_invalid")
-    snapshot: list[dict[str, str]] = []
-    for path in paths[:limit]:
-        item = _run(["gh", "api", f"repos/{config.repo}/contents/{path}?ref={config.base}"])
-        try:
-            body = base64.b64decode(json.loads(item.stdout.decode("utf-8"))["content"]).decode("utf-8", "replace")
-        except (KeyError, UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise PromotionError("dispatch_keyring_invalid") from error
-        name_match = re.search(r"^name:\s*(.+)$", body, re.M)
-        desc_match = re.search(r"^description:\s*(.+)$", body, re.M)
-        snapshot.append(
-            {
-                "name": name_match.group(1).strip() if name_match else Path(path).parts[-2],
-                "audience": path.split("/")[1],
-                "description": (
-                    _skill_frontmatter.unquote_scalar(desc_match.group(1))[:200] if desc_match else ""
-                ),
-            }
+# Far above today's ~130 rows; it only keeps a runaway tree out of the packet.
+_INVENTORY_MAX_ROWS = 400
+
+
+def _inventory_snapshot(config: Config, *, limit: int = _INVENTORY_MAX_ROWS) -> tuple[list[dict[str, str]], int]:
+    """(rows, rows left out): the reviewer's rubric-G comparison list.
+
+    Every harness skill, then every approved skill. The list used to stop at the
+    first 64 approved paths and never named the harness skills, so a candidate
+    that repeated a core skill, or one late in the alphabet, passed (#3225). One
+    shallow clone replaces one API read per skill."""
+    rows = _harness_inventory()
+    # A skill that moved from fleet-skills into the harness is listed once.
+    harness = {row["name"] for row in rows}
+    with tempfile.TemporaryDirectory(prefix="skill-inventory-", dir=config.promotion_state_dir) as raw:
+        work = Path(raw) / "repo"
+        _run(["git", "clone", "--quiet", "--depth", "1", "--branch", config.base, config.remote, str(work)])
+        for path in sorted(work.glob("approved/*/*/SKILL.md")):
+            if path.is_symlink() or path.parent.name in harness:
+                continue
+            rows.append(_inventory_row(path, path.parts[-3]))
+    for row in rows:
+        row["description"] = row["description"][:200]
+    return rows[:limit], max(0, len(rows) - limit)
+
+
+def _inventory_note(left_out: int) -> str:
+    """Rubric-G addendum the publisher appends to the worker procedure."""
+    lines = [
+        "**Rubric G addendum (publisher).** `inventorySnapshot[]` rows with audience `harness` are "
+        "skills that every node already ships. When the candidate repeats one, do not approve it as "
+        "a new skill: return `revise` and name the harness skill that should be changed instead. A "
+        "`machineGate.dedup` value starting with `warn:harness_description_similar` names the "
+        "harness skills to compare first.",
+    ]
+    if left_out:
+        lines.append(
+            f"The snapshot is INCOMPLETE: {left_out} approved skill(s) did not fit. Say so in a "
+            "duplication finding instead of claiming that nothing overlaps."
         )
-    return snapshot
+    return "\n\n".join(lines)
 
 
 # #1766: `dispatch_secret_missing` is never a property of the candidate, the
@@ -3640,7 +3705,8 @@ def _dispatch_intake_review_attempt(  # noqa: C901
         else:
             broker_id = _remote_broker_id(config, review_rb)
             broker_url = review_rb["broker_url"]
-        inventory = _inventory_snapshot(config)
+        inventory, inventory_left_out = _inventory_snapshot(config)
+        procedure = f"{procedure.rstrip()}\n\n{_inventory_note(inventory_left_out)}\n"
         now = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         manifest = _build_dispatch_manifest(
             config, candidate,

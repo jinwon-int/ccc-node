@@ -224,13 +224,13 @@
     {
       "audience": "shared",
       "classification": "claude-only",
-      "description": "Use when dispatching a release, TestFlight, store-upload, or deploy workflow after merge, where the owner approved one exact commit (pinned SHA), workflow, and inputs. Covers `gh workflow run` / workflow_dispatch, head-SHA checks before and after dispatch, duplicate-run blocking (including completed runs), recording the run, and waiting on an environment protection rule / pending deployment review without self-approving.",
+      "description": "Use when dispatching a release, TestFlight, store-upload or deploy workflow after merge and the owner approved one exact commit, workflow and inputs. Checks the head SHA before and after `gh workflow run`, blocks duplicate runs, and waits on a pending deployment review without self-approving.",
       "files": 4,
       "managed": false,
       "name": "exact-commit-release-dispatch-guard",
       "source": "skills/exact-commit-release-dispatch-guard",
       "status": "active",
-      "tree_sha256": "ca8c092a74a4d67c8708d88d675c4ad74035fe4cfe8dca7736503abead772a39"
+      "tree_sha256": "194a4fca5bdd6a3215c2d1a4c6b326b076289129820b76ba69e599be14d858cd"
     },
     {
       "audience": "shared",
@@ -290,13 +290,13 @@
     {
       "audience": "shared",
       "classification": "claude-only",
-      "description": "Use when an owner-approved PR must be landed and its change to an existing live static web file (JS, CSS, HTML, JSON, SVG) deployed to the host that serves it directly. Triggers include post-merge deploy, deploy merged change to production, hotfix static asset, swap static file, live file differs from main, and rollback of a static file deploy. Covers exact-head SHA checks before enqueue and after merge, a drift check of the live file against the pre-merge version, a symlink and hardlink guard on the live path, a restricted backup, a syntax check, an atomic replace, post-swap verification, rollback, and a deploy report. Not for files the PR adds or deletes, or for build or pipeline deploys.",
+      "description": "Use when an owner-approved PR must land and its change to an existing live static web file (JS, CSS, HTML, JSON, SVG) must reach the host serving it: post-merge deploy, static hotfix, live file differs from main, rollback. Not for files the PR adds or deletes, or for build or pipeline deploys.",
       "files": 5,
       "managed": false,
       "name": "gated-pr-approval-merge-and-web-deploy-verification",
       "source": "skills/gated-pr-approval-merge-and-web-deploy-verification",
       "status": "active",
-      "tree_sha256": "810155756118222a0f0eefaa48f41dbbbb0a12aadc69e8deff29292968ff5d12"
+      "tree_sha256": "b6f40e43fabebe6288c46b4c87f202bc466a58fc5dddd9088728148909948d3e"
     },
     {
       "audience": "shared",
@@ -356,13 +356,13 @@
     {
       "audience": "claude",
       "classification": "claude-only",
-      "description": "Produce a Korean HWP/HWPX document that inherits an institutional form's exact formatting on Linux without Hangul Office, by first applying the repository's designated default report template (hwp-forge onepage_build.py) for new reports, otherwise choosing between template-inheritance build (hwp-forge hwpx_template_build.py) and donor-restore surgery (reuse a known-good prior .hwpx as donor and edit Contents/section0.xml while reusing its paraPr/charPr/borderFill IDs), then verifying with an independent parser. Use when asked to generate, revise, or re-issue a .hwp/.hwpx report or official form (기관 양식, 보고서, 붙임 서식) on a server, when a previous revision must be amended in place, or when hand-written zip/XML surgery scripts keep being re-invented per document.",
+      "description": "Use when asked to write, revise or re-issue a Korean .hwp/.hwpx report or official form (기관 양식, 보고서, 붙임 서식) on Linux without Hangul Office. New reports start from the hwp-forge default template; a revision reuses the previous .hwpx as donor. Verifies with an independent parser.",
       "files": 1,
       "managed": false,
       "name": "hwp-forge-donor-template-restore-build",
       "source": "skills/hwp-forge-donor-template-restore-build",
       "status": "active",
-      "tree_sha256": "937bade251e41811b50930ebf7bbacee5a67e5cc216a7fe55b450efc93d365f9"
+      "tree_sha256": "7d292408eee9f1a3111be89e0c2e3544670d074995ad3a9dbc1f7994eaf8b1fd"
     },
     {
       "audience": "shared",
@@ -422,13 +422,13 @@
     {
       "audience": "shared",
       "classification": "claude-only",
-      "description": "Use before switching an existing node's provider or model, especially when shared quotas, credential propagation or monitoring mappings are involved. Checks prerequisites, identifies blockers, and maps shared-resource impacts ahead of operator approval.",
+      "description": "Use when about to switch an existing node's provider or model, especially when shared quotas, credential propagation or monitoring mappings are involved. Checks prerequisites, identifies blockers, and maps shared-resource impacts ahead of operator approval.",
       "files": 1,
       "managed": false,
       "name": "node-provider-model-switch-validation",
       "source": "skills/node-provider-model-switch-validation",
       "status": "active",
-      "tree_sha256": "9bf9e47056b2f4fa71c259554b36fd2ac87802c0ae140dd1c738bf5e7faacb93"
+      "tree_sha256": "363288ee1a8be333341b95e4015045060dbcdbb8e5dbe01bc2a653d38b358c83"
     },
     {
       "audience": "shared",

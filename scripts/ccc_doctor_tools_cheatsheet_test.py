@@ -98,6 +98,28 @@ class ToolsCheatsheetCheck(unittest.TestCase):
         self.assertIn("drops the fleet notes", row.status)
         self.assertIn("trim the node-owned hooks/tools-cheatsheet.md", row.action)
 
+    def fill_to(self, room: int) -> None:
+        """A cheatsheet that leaves exactly ``room`` bytes beside the real notes."""
+        notes = len(NOTES.read_bytes().rstrip(b"\n"))
+        self.install("x" * (ccc_doctor.TOOLS_FLEET_NOTES_MAX_BYTES - notes - 2 - room))
+
+    def test_low_headroom_warns_before_the_notes_are_dropped(self) -> None:
+        limit = ccc_doctor.TOOLS_FLEET_NOTES_MIN_ROOM_BYTES
+        self.fill_to(limit)
+        row = self.row()
+        self.assertEqual(row.klass, "정상", row.status)
+        self.assertIn(f"({limit:,} B left)", row.status)
+        for room in (limit - 1, 0):  # 0 left still fits, so it is not "over budget"
+            self.fill_to(room)
+            row = self.row()
+            self.assertEqual(row.klass, "경고", row.status)
+            self.assertIn("low headroom", row.status)
+            self.assertNotIn("over budget", row.status)
+        self.fill_to(-1)
+        row = self.row()
+        self.assertIn("over budget by 1 B", row.status)
+        self.assertNotIn("low headroom", row.status)
+
     def test_missing_notes_warn(self) -> None:
         self.install(notes=False)
         row = self.row()
