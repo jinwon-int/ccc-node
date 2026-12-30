@@ -1,6 +1,6 @@
 ---
 name: hwp-forge-donor-template-restore-build
-description: Produce a Korean HWP/HWPX document that inherits an institutional form's exact formatting on Linux without Hangul Office, by first applying the repository's designated default report template (hwp-forge onepage_build.py) for new reports, otherwise choosing between template-inheritance build (hwp-forge hwpx_template_build.py) and donor-restore surgery (reuse a known-good prior .hwpx as donor and edit Contents/section0.xml while reusing its paraPr/charPr/borderFill IDs), then verifying with an independent parser. Use when asked to generate, revise, or re-issue a .hwp/.hwpx report or official form (기관 양식, 보고서, 붙임 서식) on a server, when a previous revision must be amended in place, or when hand-written zip/XML surgery scripts keep being re-invented per document.
+description: Use when asked to write, revise or re-issue a Korean .hwp/.hwpx report or official form (기관 양식, 보고서, 붙임 서식) on Linux without Hangul Office. New reports start from the hwp-forge default template; a revision reuses the previous .hwpx as donor. Verifies with an independent parser.
 ---
 
 # hwp-forge donor/template restore & build

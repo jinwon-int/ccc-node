@@ -1,6 +1,6 @@
 ---
 name: exact-commit-release-dispatch-guard
-description: Use when dispatching a release, TestFlight, store-upload, or deploy workflow after merge, where the owner approved one exact commit (pinned SHA), workflow, and inputs. Covers `gh workflow run` / workflow_dispatch, head-SHA checks before and after dispatch, duplicate-run blocking (including completed runs), recording the run, and waiting on an environment protection rule / pending deployment review without self-approving.
+description: Use when dispatching a release, TestFlight, store-upload or deploy workflow after merge and the owner approved one exact commit, workflow and inputs. Checks the head SHA before and after `gh workflow run`, blocks duplicate runs, and waits on a pending deployment review without self-approving.
 status: active
 license: MIT
 ---

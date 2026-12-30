@@ -35,6 +35,17 @@ ghost-process-cleanup-and-verification
 github-merge-state-conflict-diagnosis
 github-incident-recovery-merge-retry
 
+# --- used on three or more nodes in the last 30 days (#2907, measured 2026-12-30) ---
+# A node that has not used one of these yet would otherwise list only its name.
+# Re-measure before adding or dropping one; docs/skill-listing-budget.md "Core list".
+exact-commit-release-dispatch-guard
+gated-pr-approval-merge-and-web-deploy-verification
+hwp-forge-donor-template-restore-build
+node-provider-model-switch-validation
+merge-queue-terminal-closeout
+question-authoring-pipeline
+scheduled-owner-reminder-with-notify-tier
+
 # --- fleet flows installed outside this repository (fleet-skills / node) ---
 a2a-task-poll
 remote-node-harness-sync
