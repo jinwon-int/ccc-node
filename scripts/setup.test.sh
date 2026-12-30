@@ -296,7 +296,7 @@ HOME="$sl_home" CCC_CLAUDE_DIR="$sl_claude" CCC_HERMES_DIR="$sl_hermes" bash "$S
 ok "setup applies the skill-listing policy (budget key set when absent)" \
   'jq -e ".skillListingBudgetFraction == 0.02" "$sl_claude/settings.json" >/dev/null && [ -f "$sl_claude/state/skill-listing-policy.json" ]'
 ok "core skill keeps its description; non-core repo skill is name-only" \
-  'jq -e "(.skillOverrides | has(\"gh-pr-flow\") | not) and .skillOverrides[\"hwp-forge-donor-template-restore-build\"] == \"name-only\"" "$sl_claude/settings.json" >/dev/null'
+  'jq -e "(.skillOverrides | has(\"gh-pr-flow\") | not) and .skillOverrides[\"fleet-disk-constraint-triage\"] == \"name-only\"" "$sl_claude/settings.json" >/dev/null'
 ok "setup installs the policy and its core list into hooks/" \
   '[ -x "$sl_claude/hooks/ccc-skill-listing-policy.py" ] && [ -f "$sl_claude/hooks/skill-listing-core.txt" ]'
 jq '.skillOverrides["gh-pr-flow"] = "off" | .skillListingBudgetFraction = 0.05 | .skillListingMaxDescChars = 500' \
@@ -305,7 +305,7 @@ out="$(HOME="$sl_home" CCC_CLAUDE_DIR="$sl_claude" CCC_HERMES_DIR="$sl_hermes" b
 ok "operator skill-listing keys survive setup re-render" \
   'jq -e ".skillOverrides[\"gh-pr-flow\"] == \"off\" and .skillListingBudgetFraction == 0.05 and .skillListingMaxDescChars == 500" "$sl_claude/settings.json" >/dev/null'
 ok "policy-owned name-only entries survive setup re-render" \
-  'jq -e ".skillOverrides[\"hwp-forge-donor-template-restore-build\"] == \"name-only\"" "$sl_claude/settings.json" >/dev/null'
+  'jq -e ".skillOverrides[\"fleet-disk-constraint-triage\"] == \"name-only\"" "$sl_claude/settings.json" >/dev/null'
 ok "skill-listing key preservation is logged" 'grep -q "preserved node-local settings keys: .*skillOverrides" <<<"$out"'
 ok "setup never writes an off override of its own" \
   '[ "$(jq -r "[.skillOverrides | to_entries[] | select(.value == \"off\") | .key] | join(\",\")" "$sl_claude/settings.json")" = "gh-pr-flow" ]'

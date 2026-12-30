@@ -1,6 +1,6 @@
 ---
 name: node-provider-model-switch-validation
-description: Use before switching an existing node's provider or model, especially when shared quotas, credential propagation or monitoring mappings are involved. Checks prerequisites, identifies blockers, and maps shared-resource impacts ahead of operator approval.
+description: Use when about to switch an existing node's provider or model, especially when shared quotas, credential propagation or monitoring mappings are involved. Checks prerequisites, identifies blockers, and maps shared-resource impacts ahead of operator approval.
 status: active
 license: MIT
 ---

@@ -1,6 +1,6 @@
 ---
 name: gated-pr-approval-merge-and-web-deploy-verification
-description: Use when an owner-approved PR must be landed and its change to an existing live static web file (JS, CSS, HTML, JSON, SVG) deployed to the host that serves it directly. Triggers include post-merge deploy, deploy merged change to production, hotfix static asset, swap static file, live file differs from main, and rollback of a static file deploy. Covers exact-head SHA checks before enqueue and after merge, a drift check of the live file against the pre-merge version, a symlink and hardlink guard on the live path, a restricted backup, a syntax check, an atomic replace, post-swap verification, rollback, and a deploy report. Not for files the PR adds or deletes, or for build or pipeline deploys.
+description: "Use when an owner-approved PR must land and its change to an existing live static web file (JS, CSS, HTML, JSON, SVG) must reach the host serving it: post-merge deploy, static hotfix, live file differs from main, rollback. Not for files the PR adds or deletes, or for build or pipeline deploys."
 status: active
 license: MIT
 ---
