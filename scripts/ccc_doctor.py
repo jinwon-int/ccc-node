@@ -862,6 +862,8 @@ def _always_on_source(name: str, data: bytes | None, hint: str, state: str = "me
 # unless they are switched off or the two together would pass this many bytes
 # (#2858) — mirror that here so the row measures what the hook injects.
 TOOLS_FLEET_NOTES_MAX_BYTES = 9500
+# Warn while the notes still load but the next growth may push them out (#3228).
+TOOLS_FLEET_NOTES_MIN_ROOM_BYTES = 1000
 
 
 def _tools_cheatsheet_bytes(hooks_dir: Path) -> bytes | None:
@@ -6349,13 +6351,15 @@ class Doctor:
 
         The web routing rules moved from the node-owned cheatsheet into the
         repo-managed fleet notes that load-tools.sh appends. Two ways that
-        guidance goes wrong on a node, both silent without this row:
+        guidance goes wrong on a node, both silent without this row
+        (fleet-bridge-watch.sh lifts it into the fleet sweep as CHEAT=, #3228):
 
         * routing lines still in the cheatsheet — the next routing change puts
           two different rules into one session (``setup.sh --refresh-guidance``
           replaces known versions with the template pointer line);
         * cheatsheet + notes over TOOLS_FLEET_NOTES_MAX_BYTES — load-tools.sh
-          then drops the whole notes block, web routing included.
+          then drops the whole notes block, web routing included. Under
+          TOOLS_FLEET_NOTES_MIN_ROOM_BYTES of room warns before that happens.
 
         Read-only and warn-only. Reports sizes and line numbers, never file text.
         """
@@ -6372,12 +6376,15 @@ class Doctor:
         body = len(cheat.rstrip(b"\n"))
         extra = len(notes.rstrip(b"\n")) if notes else 0
         total = body + extra + 2 if extra else body
+        room = TOOLS_FLEET_NOTES_MAX_BYTES - total
         if notes_off:
             budget = "fleet-notes=off (CCC_TOOLS_FLEET_NOTES)"
         elif not extra:
             budget = f"cheatsheet {body:,} B; fleet-notes=missing"
         else:
             budget = f"cheatsheet {body:,} B + fleet-notes {extra:,} B = {total:,} / {TOOLS_FLEET_NOTES_MAX_BYTES:,} B"
+            if room >= 0:
+                budget += f" ({room:,} B left)"
         problems: list[str] = []
         actions: list[str] = []
         if extra and total > TOOLS_FLEET_NOTES_MAX_BYTES:
@@ -6386,6 +6393,12 @@ class Doctor:
                 "trim the node-owned hooks/tools-cheatsheet.md until cheatsheet + fleet notes fit "
                 f"{TOOLS_FLEET_NOTES_MAX_BYTES:,} B — over budget, every session loses the fleet notes "
                 "(web routing included)"
+            )
+        elif extra and room < TOOLS_FLEET_NOTES_MIN_ROOM_BYTES:
+            problems.append(f"low headroom: under {TOOLS_FLEET_NOTES_MIN_ROOM_BYTES:,} B left")
+            actions.append(
+                "trim the node-owned hooks/tools-cheatsheet.md now: the fleet notes still load, but once "
+                f"cheatsheet + fleet notes pass {TOOLS_FLEET_NOTES_MAX_BYTES:,} B every session loses them (#3228)"
             )
         if not notes_off and not extra:
             problems.append("fleet notes missing")

@@ -377,6 +377,25 @@ ok "hooks: the chain node is a DRIFT row naming the token" \
 ok "hooks: liveness alone is a note on the OK line" 'grep -q "^OK hlive (/opt/ccc-node, hooks:warn:liveness)$" "$OUT"'
 ok "hooks: ok and absent are plain OK rows" \
   'grep -q "^OK hok (/opt/ccc-node)$" "$OUT" && grep -q "^OK habs (/opt/ccc-node)$" "$OUT"'
+# Fleet notes (#3228): notes no session receives are a DRIFT; low headroom and
+# leftover routing lines are a note; ok, absent and an old probe are plain OK.
+reply_cheat() { reply_hooks "$1" ok; printf 'CHEAT=%s\n' "$2" >> "$TMP/reply/$1"; } # <node> <cheat>
+reply_cheat cbudget warn:budget,routing
+reply_cheat cmissing warn:missing
+reply_cheat croom warn:headroom
+reply_cheat crouting warn:routing
+reply_cheat cok ok
+reply_cheat cabs absent
+CCC_FLEET_DOCTOR=1 run "cbudget cmissing croom crouting cok cabs"
+okc "$RC" 1 "cheat: fleet notes that no session receives fail the sweep"
+ok "cheat: over budget and missing are DRIFT rows naming the token" \
+  'grep -q "^DRIFT cbudget cheat=warn:budget,routing runtime=/opt/ccc-node$" "$OUT" && grep -q "^DRIFT cmissing cheat=warn:missing runtime=/opt/ccc-node$" "$OUT"'
+ok "cheat: low headroom and routing lines are notes on the OK line" \
+  'grep -q "^OK croom (/opt/ccc-node, cheat:warn:headroom)$" "$OUT" && grep -q "^OK crouting (/opt/ccc-node, cheat:warn:routing)$" "$OUT"'
+ok "cheat: ok and absent are plain OK rows" \
+  'grep -q "^OK cok (/opt/ccc-node)$" "$OUT" && grep -q "^OK cabs (/opt/ccc-node)$" "$OUT"'
+CCC_FLEET_DOCTOR=1 run "croom crouting"
+okc "$RC" 0 "cheat: notes alone do not fail the sweep"
 reply_hooks hlive2 warn:liveness
 CCC_FLEET_DOCTOR=1 run "hlive2"
 okc "$RC" 0 "hooks: liveness alone does not fail the sweep"
@@ -459,6 +478,13 @@ ok "retired hooks: the chain node is a DRIFT row naming the token and the retire
 ok "retired hooks: liveness alone is a note on the RETIRED line" \
   'grep -q "^RETIRED rhlive marker=frontends hooks:warn:liveness$" "$OUT"'
 ok "retired hooks: HOOKS=ok keeps the plain RETIRED line" '[ "$(grep " rhok" "$OUT")" = "RETIRED rhok marker=frontends" ]'
+# The fleet-notes token (#3228) follows the same rule on a retired node.
+reply_ret rcbudget 0 ok; printf 'HOOKS=ok\nCHEAT=warn:budget\n' >> "$TMP/reply/rcbudget"
+reply_ret rcroom 0 ok; printf 'HOOKS=warn:liveness\nCHEAT=warn:headroom\n' >> "$TMP/reply/rcroom"
+CCC_FLEET_DOCTOR=1 run "rcbudget rcroom"
+okc "$RC" 1 "retired cheat: dropped fleet notes on a retired node fail the sweep"
+ok "retired cheat: budget is a DRIFT row, headroom rides beside the hooks note" \
+  'grep -q "^DRIFT rcbudget cheat=warn:budget retired=frontends$" "$OUT" && grep -q "^RETIRED rcroom marker=frontends hooks:warn:liveness cheat:warn:headroom$" "$OUT"'
 reply_ret rhlive2 0 ok; printf 'HOOKS=warn:liveness\n' >> "$TMP/reply/rhlive2"
 CCC_FLEET_DOCTOR=1 run "rhlive2"
 okc "$RC" 0 "retired hooks: liveness alone does not fail the sweep"
@@ -850,6 +876,45 @@ mem_probe diverged PROBE_DOCTOR_OUT="$TMP/doctor-ok.md"
 ok "hooks probe: both rows normal is HOOKS=ok" 'grep -q "^HOOKS=ok$" "$TMP/mem-out"'
 mem_probe diverged PROBE_DOCTOR_OUT="$TMP/doctor-old.md"
 ok "hooks probe: a doctor without the rows is HOOKS=absent" 'grep -q "^HOOKS=absent$" "$TMP/mem-out"'
+# CHEAT column (#3228), from rows the real doctor writes for real files, so a
+# reworded doctor message cannot silently turn into "other" or "ok".
+cheat_row() { # <cheatsheet bytes> <routing 0|1> <notes 0|1> -> the doctor's table row
+  python3 - "$ROOT" "$1" "$2" "$3" <<'PY'
+import sys, tempfile
+from pathlib import Path
+root, size, routing, notes = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3] == "1", sys.argv[4] == "1"
+sys.path.insert(0, str(root / "scripts"))
+from ccc_doctor import Doctor
+with tempfile.TemporaryDirectory() as tmp:
+    hooks = Path(tmp) / "hooks"
+    (hooks / "lib").mkdir(parents=True)
+    line = "- **웹검색**: `mcp__searxng__*` (Seoyoon 공용 SearXNG, 1차 검색). 외부 API는 폴백.\n" if routing else ""
+    (hooks / "tools-cheatsheet.md").write_text(line + "x" * size, encoding="utf-8")
+    if notes:
+        (hooks / "lib" / "tools-fleet-notes.txt").write_text("n" * 2000, encoding="utf-8")
+    doctor = Doctor(root, Path(tmp), "settings")
+    doctor.check_tools_cheatsheet()
+    for r in doctor.rows:
+        print(f"| {r.klass} | `{r.item}` | {r.status} | {r.action} |")
+PY
+}
+cheat_probe() { # <expected token> <cheat_row args…>
+  want=$1; shift
+  (unset CCC_TOOLS_FLEET_NOTES; cheat_row "$@") > "$TMP/doctor-cheat.md"
+  mem_probe diverged PROBE_DOCTOR_OUT="$TMP/doctor-cheat.md"
+  ok "cheat probe: $want" 'grep -q "^CHEAT=$want$" "$TMP/mem-out"'
+}
+cheat_probe ok 3000 0 1
+cheat_probe warn:headroom 7000 0 1
+cheat_probe warn:budget 8000 0 1
+cheat_probe warn:missing 3000 0 0
+cheat_probe warn:routing 3000 1 1
+cheat_probe warn:budget,routing 8000 1 1
+printf '| 경고 | `tools-cheatsheet` | some later wording | x |\n' > "$TMP/doctor-cheat.md"
+mem_probe diverged PROBE_DOCTOR_OUT="$TMP/doctor-cheat.md"
+ok "cheat probe: an unknown warning is CHEAT=warn:other, never ok" 'grep -q "^CHEAT=warn:other$" "$TMP/mem-out"'
+mem_probe diverged PROBE_DOCTOR_OUT="$TMP/doctor-old.md"
+ok "cheat probe: a doctor without the row is CHEAT=absent" 'grep -q "^CHEAT=absent$" "$TMP/mem-out"'
 mem_probe diverged PROBE_DOCTOR_OUT="$TMP/doctor-warn.md" PROBE_DOCTOR=1
 ok "hooks probe: capturing the doctor table keeps its exit code" 'grep -q "^DOCTOR=1$" "$TMP/mem-out"'
 mem_fixture flushlag ok from-repair '[drawers]\nsqlite count: 303,009\nhnsw count: 302,895\ndivergence: 114\nstatus: OK\nnote: HNSW 302,895 / sqlite 303,009 (within flush-lag tolerance)\n[closets]'

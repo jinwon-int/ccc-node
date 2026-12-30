@@ -71,6 +71,10 @@
 #                    `hook liveness` rows to HOOKS=ok|absent|warn:<chain,liveness>
 #                    (#3061): a dropped settings chain is `DRIFT <node>
 #                    hooks=<token>` at once; liveness alone is an OK-line note.
+#                    The `tools-cheatsheet` row becomes CHEAT= the same way
+#                    (#3228): fleet notes that no session receives (budget,
+#                    missing) are `DRIFT <node> cheat=<token>`; low headroom and
+#                    leftover routing lines are an OK-line note.
 #                    Nodes whose Telegram bridge is retired are swept too
 #                    (#2703): with no bridge account, the doctor and memory
 #                    check run as the probing account against its own
@@ -336,6 +340,27 @@ doctor_sweep() {
     [ -z "$hw" ] || hooks="warn:$hw"
   fi
   echo "HOOKS=$hooks"
+  # Fleet notes (#3228). load-tools.sh drops the whole notes block when it does
+  # not fit behind the node's cheatsheet, and the doctor's `tools-cheatsheet` row
+  # is a 경고 too. One body-free token: ok, absent (no such row: older doctor) or
+  # warn:<budget|missing|headroom|routing>[,...] -- `other` for a wording this
+  # script does not know, so a warning is never read as ok.
+  cheat=absent
+  cheat_row=$(printf '%s\n' "$dout" | grep -E '^\| *[^|]+ *\| *`tools-cheatsheet`' | head -1)
+  if [ -n "$cheat_row" ]; then
+    cheat=ok
+    case "$cheat_row" in
+      '| 경고 '*)
+        cw=""
+        case "$cheat_row" in *'over budget by'*) cw="$cw,budget" ;; esac
+        case "$cheat_row" in *'fleet notes missing'*) cw="$cw,missing" ;; esac
+        case "$cheat_row" in *'low headroom'*) cw="$cw,headroom" ;; esac
+        case "$cheat_row" in *'web routing lines'*) cw="$cw,routing" ;; esac
+        cw=${cw#,}
+        cheat="warn:${cw:-other}" ;;
+    esac
+  fi
+  echo "CHEAT=$cheat"
   # Memory health (#2659). The doctor reports a degraded nunchi/MemPalace as
   # a 경고, which by contract leaves its exit code alone, so a node's index
   # sat diverged for nine days behind a passing sweep. Read the memory check
@@ -954,6 +979,18 @@ judge_memory() {
   return 0
 }
 
+# judge_cheat <node> <suffix>: the fleet-notes token (#3228). Notes that no
+# session on the node receives are a DRIFT; the rest is a note for the OK line.
+judge_cheat() {
+  cheat_note=""
+  cheat=$(printf '%s\n' "$out" | sed -n 's/^CHEAT=//p' | head -1 | tr -cd 'a-z:,' | cut -c1-60)
+  case "$cheat" in
+    warn:*budget*|warn:*missing*) echo "DRIFT $1 cheat=$cheat$2"; fail=1; return 1 ;;
+    warn:*) cheat_note="cheat:$cheat" ;;
+  esac
+  return 0
+}
+
 # judge_node <node> [<ok-tag>] [<degraded-note>]: classify $out and print the
 # node's one verdict line; sets fail=1 on anything but OK or RETIRED.
 judge_node() {
@@ -1046,6 +1083,8 @@ judge_node() {
           warn:*chain*) echo "DRIFT $node hooks=$hooks retired=${marker:-unknown}"; fail=1; return ;;
           warn:*) retired_note="$retired_note hooks:$hooks" ;;
         esac
+        judge_cheat "$node" " retired=${marker:-unknown}" || return
+        [ -z "$cheat_note" ] || retired_note="$retired_note $cheat_note"
       fi
     fi
     echo "RETIRED $node marker=${marker:-unknown}$retired_note"; return
@@ -1138,6 +1177,8 @@ judge_node() {
       warn:*chain*) echo "DRIFT $node hooks=$hooks runtime=$runtime"; fail=1; return ;;
       warn:*) ok_note="$ok_note, hooks:$hooks" ;;
     esac
+    judge_cheat "$node" " runtime=$runtime" || return
+    [ -z "$cheat_note" ] || ok_note="$ok_note, $cheat_note"
   fi
 
   # The generation is shown for Danso nodes because nothing else identifies

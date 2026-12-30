@@ -1,0 +1,2 @@
+- The fleet doctor sweep now shows a node whose sessions lost the fleet notes (#3228). `load-tools.sh` drops the whole block (web routing, account rules, shared-phone rules) when it does not fit behind the node's cheatsheet, and only a doctor run on that node said so. Dropped or missing notes are `DRIFT <node> cheat=…`; low headroom and leftover routing lines are a note on the OK line.
+- `ccc-doctor` prints how many bytes are left for the fleet notes and warns under 1,000 B, before they are dropped (#3228).
