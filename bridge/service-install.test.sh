@@ -87,12 +87,12 @@ ok "systemd install enabled --now the service" \
 # shellcheck disable=SC2034  # GUARD is read via eval inside ok()
 GUARD="$UNIT.d/10-ccc-memory-guard.conf"
 ok "install writes the memory-guard drop-in (#1877)" '[ -f "$GUARD" ]'
-ok "memory guard defaults to MemoryHigh=50% MemoryMax=75% OOMPolicy=continue" \
-   'grep -Fxq "[Service]" "$GUARD" && grep -Fxq "MemoryHigh=50%" "$GUARD" && grep -Fxq "MemoryMax=75%" "$GUARD" && grep -Fxq "OOMPolicy=continue" "$GUARD"'
+ok "memory guard defaults to no throttle line, MemoryMax=75%, MemorySwapMax=512M, OOMPolicy=continue" \
+   'grep -Fxq "[Service]" "$GUARD" && grep -Fxq "MemoryHigh=infinity" "$GUARD" && grep -Fxq "MemoryMax=75%" "$GUARD" && grep -Fxq "MemorySwapMax=512M" "$GUARD" && grep -Fxq "OOMPolicy=continue" "$GUARD"'
 ok "memory guard drop-in carries the generator marker" \
    'head -n 1 "$GUARD" | qgrep "^# ccc-node bridge memory guard (#1877)"'
 ok "memory guard stays out of the canonical main unit" \
-   '! grep -Eq "^(MemoryHigh|MemoryMax|OOMPolicy)=" "$UNIT"'
+   '! grep -Eq "^(MemoryHigh|MemoryMax|MemorySwapMax|OOMPolicy)=" "$UNIT"'
 
 # ---- systemd: setup/self-update reconciliation -----------------------------
 # Identical canonical content is a true no-op: no inode replacement, reload,
@@ -392,7 +392,7 @@ run env HOME="$FH" CCC_SYSTEMD_DIR="$SDG" CCC_SYSTEMCTL="$SC_STUB" CCC_BRIDGE_ME
 okc "$RC" 0 "install with CCC_BRIDGE_MEMORY_GUARD=0 exits 0"
 ok "CCC_BRIDGE_MEMORY_GUARD=0 installs the unit without the drop-in" '[ -f "$UG" ] && [ ! -e "$GG" ]'
 
-for bad in "HIGH=abc" "MAX=0%" "MAX=101%" "HIGH=80% MAX=60%" "HIGH=16G MAX=8G" "HIGH=infinity MAX=75%"; do
+for bad in "HIGH=abc" "MAX=0%" "MAX=101%" "HIGH=80% MAX=60%" "HIGH=16G MAX=8G" "SWAP_MAX=10%" "SWAP_MAX=abc"; do
     rm -rf "$SDG"
     # shellcheck disable=SC2046  # intentional word splitting into env assignments
     run env HOME="$FH" CCC_SYSTEMD_DIR="$SDG" CCC_SYSTEMCTL="$SC_STUB" \
@@ -430,6 +430,7 @@ case "\$1" in
             case "\$kv" in
                 MemoryHigh=*) v="\${kv#*=}"; [ "\$v" = infinity ] && v=max; echo "\$v" > "$MG/cg$MG_CG/memory.high" ;;
                 MemoryMax=*) v="\${kv#*=}"; [ "\$v" = infinity ] && v=max; echo "\$v" > "$MG/cg$MG_CG/memory.max" ;;
+                MemorySwapMax=*) v="\${kv#*=}"; [ "\$v" = infinity ] && v=max; echo "\$v" > "$MG/cg$MG_CG/memory.swap.max" ;;
             esac
         done
         exit 0 ;;
@@ -442,6 +443,7 @@ mg_reset() {
     [ "$1" = "active" ] && : > "$MG/active"
     echo max > "$MG/cg$MG_CG/memory.high"
     echo max > "$MG/cg$MG_CG/memory.max"
+    echo max > "$MG/cg$MG_CG/memory.swap.max"
     : > "$MG_CALLS"
 }
 mg_run() {
@@ -453,7 +455,7 @@ mg_run() {
 # shellcheck disable=SC2034  # read via eval inside ok()
 RESTARTS='(^|--user )(stop|start|restart|try-restart|reload-or-restart|kill) '
 # shellcheck disable=SC2034  # read via eval inside ok()
-SETPROP_DEFAULT="set-property --runtime ccc-telegram-bridge.service MemoryHigh=2048000000 MemoryMax=3072000000"
+SETPROP_DEFAULT="set-property --runtime ccc-telegram-bridge.service MemoryHigh=infinity MemoryMax=3072000000 MemorySwapMax=536870912"
 
 # memory-guard on an existing unit (e.g. installed before #1877): dry-run is
 # read-only; the real run writes the drop-in, daemon-reloads, and — on an
@@ -467,7 +469,7 @@ okc "$RC" 0 "memory-guard --dry-run exits 0"
 ok "memory-guard --dry-run writes nothing and never calls systemctl" \
    '[ ! -e "$GG" ] && [ ! -s "$MG_CALLS" ] && grep -q "MemoryMax=75%" "$OUT"'
 ok "memory-guard --dry-run shows the resolved runtime bytes" \
-   'grep -q "MemoryHigh=2048000000 MemoryMax=3072000000" "$OUT"'
+   'grep -q "MemoryHigh=infinity MemoryMax=3072000000 MemorySwapMax=536870912" "$OUT"'
 mg_run bash "$SSD" memory-guard
 okc "$RC" 0 "memory-guard exits 0"
 ok "memory-guard writes the drop-in" 'grep -Fxq "OOMPolicy=continue" "$GG"'
@@ -501,8 +503,8 @@ ok "active unit gets set-property --runtime with percent resolved to bytes" \
 ok "active unit is not restarted" '! grep -Eq "$RESTARTS" "$MG_CALLS"'
 ok "set-property follows daemon-reload" \
    '[ "$(grep -nx -- "daemon-reload" "$MG_CALLS" | cut -d: -f1)" -lt "$(grep -n "set-property" "$MG_CALLS" | cut -d: -f1)" ]'
-ok "verification prints the effective cgroup memory.high/max" \
-   'grep -q "memory.high=2048000000 memory.max=3072000000" "$OUT" && ! grep -q "NOT applied" "$OUT"'
+ok "verification prints the effective cgroup memory.high/max/swap.max" \
+   'grep -q "memory.high=max memory.max=3072000000 memory.swap.max=536870912" "$OUT" && ! grep -q "NOT applied" "$OUT"'
 # Drop-in already current (written by a pre-#2545 memory-guard that only
 # reloaded) while the live cgroup is still at max: the rerun must fix it.
 mg_reset active
@@ -516,15 +518,22 @@ mg_reset active
 mg_run bash "$SSD" memory-guard
 okc "$RC" 1 "cgroup still at max after memory-guard exits 1"
 ok "verification reports memory.max=max as NOT applied" \
-   'grep -q "memory.high=max memory.max=max" "$OUT" && grep -q "memory.max is still .max. — MemoryMax NOT applied" "$OUT"'
+   'grep -q "memory.high=max memory.max=max" "$OUT" && grep -q "memory.max is still .max. — MemoryMax NOT applied" "$OUT" && grep -q "memory.swap.max is still .max. — MemorySwapMax NOT applied" "$OUT"'
+# A kernel without swap accounting has no memory.swap.max: reported, not failed.
+mg_reset active
+rm -f "$MG/cg$MG_CG/memory.swap.max"
+: > "$MG/noapply"; echo 3072000000 > "$MG/cg$MG_CG/memory.max"
+mg_run bash "$SSD" memory-guard
+okc "$RC" 0 "missing memory.swap.max does not fail the verification"
+ok "missing memory.swap.max is reported" 'grep -q "memory.swap.max=unavailable" "$OUT"'
 # Byte overrides pass through unchanged (K/M/G/T expanded).
 mg_reset active
 mg_run env CCC_BRIDGE_MEMORY_HIGH=1G CCC_BRIDGE_MEMORY_MAX=1536M bash "$SSD" memory-guard
 okc "$RC" 0 "memory-guard with byte overrides exits 0"
 ok "byte overrides reach set-property as bytes" \
-   'grep -qx "set-property --runtime ccc-telegram-bridge.service MemoryHigh=1073741824 MemoryMax=1610612736" "$MG_CALLS"'
+   'grep -qx "set-property --runtime ccc-telegram-bridge.service MemoryHigh=1073741824 MemoryMax=1610612736 MemorySwapMax=536870912" "$MG_CALLS"'
 # Unreadable MemTotal: refuse before writing anything. The byte drop-in above
-# would now be kept (#2633), so start from no drop-in to hit the 50% default.
+# would now be kept (#2633), so start from no drop-in to hit the 75% default.
 rm -f "$GG"
 mg_reset active
 mg_run env CCC_MEMINFO_FILE="$TMP/no-meminfo" bash "$SSD" memory-guard
@@ -540,7 +549,7 @@ ok "user-scope memory-guard uses systemctl --user set-property --runtime" \
 
 # Per-node limits survive reruns without the env (#2633): they live only in
 # the generated drop-in, so install/memory-guard keep each unset value from it
-# instead of resetting to 50%/75%; an explicit env value still wins.
+# instead of resetting to the defaults; an explicit env value still wins.
 rm -f "$GG"
 mg_reset active
 mg_run env CCC_BRIDGE_MEMORY_HIGH=60% CCC_BRIDGE_MEMORY_MAX=80% bash "$SSD" memory-guard
@@ -553,7 +562,7 @@ ok "memory-guard rerun without env keeps the per-node drop-in values (#2633)" \
 ok "memory-guard rerun without env says which values it kept (#2633)" \
    'grep -q "keeping the existing memory guard value(s): MemoryHigh=60% MemoryMax=80%" "$OUT"'
 ok "kept percent values reach set-property as bytes (#2633)" \
-   'grep -qx "set-property --runtime ccc-telegram-bridge.service MemoryHigh=2457600000 MemoryMax=3276800000" "$MG_CALLS"'
+   'grep -qx "set-property --runtime ccc-telegram-bridge.service MemoryHigh=2457600000 MemoryMax=3276800000 MemorySwapMax=536870912" "$MG_CALLS"'
 mg_reset active
 mg_run env CCC_BRIDGE_MEMORY_MAX=90% bash "$SSD" memory-guard
 okc "$RC" 0 "memory-guard with only MAX set exits 0 (#2633)"
@@ -562,25 +571,55 @@ ok "an explicit env value wins while the unset one is kept (#2633)" \
 mg_reset active
 mg_run env CCC_BRIDGE_MEMORY_HIGH=50% CCC_BRIDGE_MEMORY_MAX=75% bash "$SSD" memory-guard
 ok "explicit 50%/75% resets a per-node drop-in (#2633)" \
-   'grep -Fxq "MemoryHigh=50%" "$GG" && grep -Fxq "MemoryMax=75%" "$GG" && ! grep -q "keeping the existing" "$OUT"'
+   'grep -Fxq "MemoryHigh=50%" "$GG" && grep -Fxq "MemoryMax=75%" "$GG" && ! grep -q "keeping the existing.*Memory\(High\|Max\)=" "$OUT"'
 mg_reset active
 mg_run env CCC_BRIDGE_MEMORY_HIGH=90% bash "$SSD" memory-guard
 okc "$RC" 1 "explicit HIGH above the kept MAX is refused (#2633)"
 ok "refused mixed explicit/kept values leave the drop-in unchanged (#2633)" \
    'grep -Fxq "MemoryHigh=50%" "$GG" && grep -Fxq "MemoryMax=75%" "$GG"'
+
+# Hard-stop guard: a drop-in without MemorySwapMax= predates it, and its
+# MemoryHigh is the throttle line that kept a runaway child alive until swap
+# ran out. A plain rerun replaces that one value and keeps the node's MAX.
+write_old_guard() {
+    printf '%s\n' "$(cat "$GUARD_HEAD")" "[Service]" "MemoryHigh=3113M" "MemoryMax=3502M" "OOMPolicy=continue" > "$GG"
+}
+GUARD_HEAD="$TMP/guard-head"; head -n 1 "$GG" > "$GUARD_HEAD"
+write_old_guard
+mg_reset active
+mg_run bash "$SSD" memory-guard
+okc "$RC" 0 "memory-guard on an old throttle drop-in exits 0"
+ok "old throttle drop-in: MemoryHigh goes, MemoryMax stays, a swap limit is added" \
+   'grep -Fxq "MemoryHigh=infinity" "$GG" && grep -Fxq "MemoryMax=3502M" "$GG" && grep -Fxq "MemorySwapMax=512M" "$GG"'
+ok "old throttle drop-in: the replaced value is named and only MAX is reported kept" \
+   'grep -q "replacing the old throttle line MemoryHigh=3113M" "$OUT" && grep -q "value(s): MemoryMax=3502M (" "$OUT"'
+ok "old throttle drop-in: the running cgroup gets the new limits" \
+   'grep -qx "set-property --runtime ccc-telegram-bridge.service MemoryHigh=infinity MemoryMax=3672113152 MemorySwapMax=536870912" "$MG_CALLS"'
+write_old_guard
+mg_reset active
+mg_run env CCC_BRIDGE_MEMORY_HIGH=3000M bash "$SSD" memory-guard
+ok "old throttle drop-in: an explicit HIGH still wins" 'grep -Fxq "MemoryHigh=3000M" "$GG"'
+mg_reset active
+mg_run env CCC_BRIDGE_MEMORY_SWAP_MAX=0 bash "$SSD" memory-guard
+okc "$RC" 0 "MemorySwapMax=0 is accepted"
+mg_reset active
+mg_run bash "$SSD" memory-guard
+ok "a new-format drop-in keeps all three values on a rerun" \
+   'grep -q "value(s): MemoryHigh=3000M MemoryMax=3502M MemorySwapMax=0 (" "$OUT" && grep -q "MemorySwapMax=0$" "$MG_CALLS"'
+mg_run env CCC_BRIDGE_MEMORY_HIGH=50% CCC_BRIDGE_MEMORY_MAX=75% CCC_BRIDGE_MEMORY_SWAP_MAX=512M bash "$SSD" memory-guard
 # A marker drop-in with an unparseable value is not carried over.
 printf '%s\n' "$(head -n 1 "$GG")" "[Service]" "MemoryHigh=lots" "MemoryMax=80%" "OOMPolicy=continue" > "$GG"
 mg_reset active
 mg_run bash "$SSD" memory-guard
 okc "$RC" 0 "memory-guard over an invalid kept value exits 0 (#2633)"
 ok "an invalid kept value falls back to the default with a warning (#2633)" \
-   'grep -Fxq "MemoryHigh=50%" "$GG" && grep -Fxq "MemoryMax=80%" "$GG" && grep -q "ignoring invalid MemoryHigh=lots" "$OUT"'
+   'grep -Fxq "MemoryHigh=infinity" "$GG" && grep -Fxq "MemoryMax=80%" "$GG" && grep -q "ignoring invalid MemoryHigh=lots" "$OUT"'
 # A hand-written (marker-less) file is never read as a source of values.
 printf '%s\n' "[Service]" "MemoryHigh=10%" "MemoryMax=20%" > "$GG"
 mg_reset active
 mg_run bash "$SSD" memory-guard --dry-run
 ok "a marker-less drop-in is not a source of kept values (#2633)" \
-   'grep -q "MemoryHigh=50%" "$OUT" && ! grep -q "keeping the existing" "$OUT"'
+   'grep -q "MemoryMax=75%" "$OUT" && ! grep -q "keeping the existing" "$OUT"'
 # Leave the default drop-in in place for the --remove cases below.
 rm -f "$GG"
 mg_reset active
@@ -599,7 +638,7 @@ mg_run bash "$SSD" memory-guard --remove
 okc "$RC" 0 "memory-guard --remove exits 0"
 ok "memory-guard --remove deletes the generated drop-in" '[ ! -e "$GG" ]'
 ok "memory-guard --remove clears runtime limits on the active unit" \
-   'grep -qx "set-property --runtime ccc-telegram-bridge.service MemoryHigh=infinity MemoryMax=infinity" "$MG_CALLS" && grep -qx -- "daemon-reload" "$MG_CALLS"'
+   'grep -qx "set-property --runtime ccc-telegram-bridge.service MemoryHigh=infinity MemoryMax=infinity MemorySwapMax=infinity" "$MG_CALLS" && grep -qx -- "daemon-reload" "$MG_CALLS"'
 ok "memory-guard --remove leaves the cgroup at max and does not restart" \
    'grep -q "memory.high=max memory.max=max" "$OUT" && ! grep -Eq "$RESTARTS" "$MG_CALLS"'
 mg_reset inactive
@@ -649,7 +688,7 @@ mg_run bash "$SSD" memory-guard
 # shellcheck disable=SC2034  # DOC_ROWS is read via eval inside ok()
 DOC_ROWS="$(doctor_guard_rows)"
 ok "doctor reports the applied guard as 정상 once memory-guard ran" \
-   'grep -q "^정상|.*guard applied to running cgroup (memory.high=1953M memory.max=2929M)" <<<"$DOC_ROWS"'
+   'grep -q "^정상|.*guard applied to running cgroup (memory.high=max memory.max=2929M)" <<<"$DOC_ROWS"'
 : > "$SC_CALLS"
 run env HOME="$FH" CCC_SYSTEMD_DIR="$SDG" CCC_SYSTEMCTL="$SC_STUB" bash "$SSD" reconcile
 ok "reconcile leaves the memory-guard drop-in alone" \

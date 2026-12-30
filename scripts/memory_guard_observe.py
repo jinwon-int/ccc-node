@@ -26,9 +26,13 @@ For each bridge unit this prints:
 - ``psi``: ``memory.pressure`` some/full avg300;
 - a verdict from the delta + oom-kill, never from "PID changed":
 
-  ``FAIL``  memory.events max/oom_kill grew, or the journal shows an oom-kill;
+  ``FAIL``  memory.events oom_kill grew (or max, while a memory.high line is
+            set), or the journal shows an oom-kill;
   ``WARN``  high grew (reclaim pressure), unit not active, peak or a cycle
             peak >= ``--warn-pct`` of memory.high, or PSI some avg300 >= 10;
+            without a memory.high line (the default guard) memory.max takes
+            its place: the kernel reclaims page cache there, so max growing
+            without an oom-kill is pressure, not a failure;
   ``PASS``  none of the above;
   ``UNVERIFIED`` the unit or its cgroup files could not be read.
 
@@ -309,29 +313,35 @@ def observe_unit(unit: str, user: bool, since: str, state: dict[str, Any], warn_
     cg_id = props.get("ControlGroupId") or ""
     cgroup_key = f"id:{cg_id}" if cg_id.isdigit() and cg_id != "0" else f"ino:{cg['inode']}"
     delta, basis = events_delta(state.get(unit), cgroup_key, cg["events"])
+    # The reclaim line: memory.high, or memory.max when no high line is set.
+    line_name, line = ("high", cg["high"]) if isinstance(cg["high"], int) else ("max", cg["max"])
     result.update(
         limits={"high": cg["high"], "max": cg["max"]},
         current=cg["current"], peak=cg["peak"], swap_peak=cg["swap_peak"],
         peak_pct_of_high=pct(cg["peak"], cg["high"]),
+        reclaim_line=f"memory.{line_name}", peak_pct_of_line=pct(cg["peak"], line),
         events=cg["events"], events_delta=delta, delta_basis=basis, psi=cg["psi"],
         counters_span_restarts=bool(result.get("reused_cgroup")),
     )
     cycle_peaks = [c["memory_peak"] for c in result.get("cycles", []) if c["memory_peak"] is not None]
     result["window_max_cycle_peak"] = max(cycle_peaks) if cycle_peaks else None
     result["window_max_cycle_pct_of_high"] = pct(result["window_max_cycle_peak"], cg["high"])
+    result["window_max_cycle_pct_of_line"] = pct(result["window_max_cycle_peak"], line)
     state[unit] = {"cgroup": cgroup_key, "events": cg["events"], "observed_at": now}
 
     judged = delta if delta is not None else cg["events"]
     fail, warn = [], []
-    if judged["max"] > 0 or judged["oom_kill"] > 0:
+    if judged["oom_kill"] > 0 or (judged["max"] > 0 and line_name == "high"):
         fail.append(f"memory.events max+{judged['max']} oom_kill+{judged['oom_kill']} ({basis})")
     if parsed and parsed["journal_oom_kills"]:
         fail.append(f"journal oom-kill x{parsed['journal_oom_kills']}")
     if judged["high"] > 0:
         warn.append(f"memory.events high+{judged['high']} ({basis}; reclaim pressure)")
-    for label, value in (("peak", result["peak_pct_of_high"]), ("cycle peak", result["window_max_cycle_pct_of_high"])):
+    if judged["max"] > 0 and line_name == "max":
+        warn.append(f"memory.events max+{judged['max']} ({basis}; reclaim at the hard limit)")
+    for label, value in (("peak", result["peak_pct_of_line"]), ("cycle peak", result["window_max_cycle_pct_of_line"])):
         if value is not None and value >= warn_pct:
-            warn.append(f"{label} {value}% of memory.high (>= {warn_pct:g}%)")
+            warn.append(f"{label} {value}% of memory.{line_name} (>= {warn_pct:g}%)")
     some = (cg["psi"] or {}).get("some_avg300")
     if some is not None and some >= PSI_WARN_SOME_AVG300:
         warn.append(f"PSI some avg300={some:g}")
@@ -353,7 +363,7 @@ def render_text(r: dict[str, Any]) -> str:
         d = r["events_delta"]
         head += (
             f" pid={r.get('main_pid')} high={mib(r['limits']['high'])} max={mib(r['limits']['max'])}"
-            f" peak={mib(r['peak'])}({r['peak_pct_of_high']}%)"
+            f" peak={mib(r['peak'])}({r['peak_pct_of_line']}%)"
             f" events=high:{ev['high']},max:{ev['max']},oom_kill:{ev['oom_kill']}"
             f" delta={'-' if d is None else ','.join(f'{k}:{d[k]}' for k in ('high', 'max', 'oom_kill'))}[{r['delta_basis']}]"
             f" psi_some300={(r['psi'] or {}).get('some_avg300')}"

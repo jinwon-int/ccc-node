@@ -91,9 +91,9 @@ class Harness:
         )
 
     def set_cgroup(self, *, peak: int = 849514496, high: int = 0, mx: int = 0, oom_kill: int = 0,
-                   some300: float = 0.0) -> None:
+                   some300: float = 0.0, high_limit: str = str(HIGH)) -> None:
         files = {
-            "memory.high": f"{HIGH}\n", "memory.max": f"{MAX}\n",
+            "memory.high": f"{high_limit}\n", "memory.max": f"{MAX}\n",
             "memory.current": "637079552\n", "memory.peak": f"{peak}\n",
             "memory.swap.peak": "0\n",
             "memory.events": f"low 0\nhigh {high}\nmax {mx}\noom 0\noom_kill {oom_kill}\noom_group_kill 0\n",
@@ -192,6 +192,26 @@ class Verdicts(unittest.TestCase):
         self.h.set_cgroup(oom_kill=1)
         rc, r = self.h.run_json("--state-file", str(self.h.state))
         self.assertEqual((rc, r["verdict"]), (2, "FAIL"))
+
+    def test_max_growth_fails_only_while_a_high_line_is_set(self) -> None:
+        self.h.set_cgroup(mx=3)
+        rc, r = self.h.run_json()
+        self.assertEqual((rc, r["verdict"]), (2, "FAIL"))
+        self.h.set_cgroup(mx=3, high_limit="max")
+        rc, r = self.h.run_json()
+        self.assertEqual((rc, r["verdict"], r["reclaim_line"]), (1, "WARN", "memory.max"))
+        self.h.set_cgroup(mx=3, oom_kill=1, high_limit="max")
+        rc, r = self.h.run_json()
+        self.assertEqual((rc, r["verdict"]), (2, "FAIL"))
+
+    def test_peak_is_measured_against_max_without_a_high_line(self) -> None:
+        self.h.set_cgroup(peak=int(MAX * 0.7), high_limit="max")
+        rc, r = self.h.run_json()
+        self.assertEqual((rc, r["verdict"], r["peak_pct_of_line"]), (0, "PASS", 70.0))
+        self.h.set_cgroup(peak=int(MAX * 0.9), high_limit="max")
+        rc, r = self.h.run_json()
+        self.assertEqual((rc, r["verdict"]), (1, "WARN"))
+        self.assertTrue(any("of memory.max" in reason for reason in r["reasons"]))
 
     def test_journal_oom_kill_fails(self) -> None:
         self.h.journal.write_text(f"1762000000.0 node-a systemd[1]: {UNIT}: Failed with result 'oom-kill'.\n")
