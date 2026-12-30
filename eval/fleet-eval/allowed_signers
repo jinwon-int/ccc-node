@@ -4,4 +4,6 @@
 #   recorder-1 namespaces="fleet-eval-run",valid-after="20270101Z" ssh-ed25519 AAAA...
 #
 # CI reads this file from the base commit, so a key counts from the PR after the
-# one that adds it. To revoke a key, delete its line. No key is registered yet.
+# one that adds it. To revoke a key, delete its line.
+recorder-1 namespaces="fleet-eval-run",valid-after="20261230Z" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ1cXBbj3dAc4sE+f91VZ9Q9ILF9bffKXmf90HucH9G/
+recorder-2 namespaces="fleet-eval-run",valid-after="20261230Z" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG6eYt0nt5wp5NxEeCR+togaXXi592ihachjvmCaloY/
