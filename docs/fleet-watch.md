@@ -217,6 +217,15 @@ after the reviewed fix is integrated into the normal checkout.
   on the OK line (`OK <node> (…, hooks:warn:liveness)`); `ok`/`absent` (older
   doctor, no hande bridge) are plain OK. With `--state-file` the DRIFT pages
   only when it appears or clears.
+- **Fleet notes (doctor sweep, #3228):** `load-tools.sh` leaves the whole fleet
+  notes block out when cheatsheet + notes pass 9,500 B, and the doctor's
+  `tools-cheatsheet` row is a non-fatal 경고. The sweep reduces it to
+  `CHEAT=ok|absent|warn:<budget,missing,headroom,routing>`. `budget` and
+  `missing` mean no session on that node receives the notes, so they fail the
+  node as `DRIFT <node> cheat=<token> …`. `headroom` (under 1,000 B left) and
+  `routing` (old routing lines still in the cheatsheet) are notes on the OK or
+  RETIRED line. `other` is a warning this script does not recognise. To clear
+  it, trim the node's own `hooks/tools-cheatsheet.md`.
 - **Memory health (doctor sweep, #2659):** the doctor reports a degraded
   nunchi/MemPalace as a non-fatal 경고, so the sweep also runs
   `ccc-memory-check.sh --json` as the runtime owner and reduces it to
