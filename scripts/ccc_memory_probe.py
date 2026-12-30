@@ -828,15 +828,22 @@ def nunchi_readiness_reasons(
     configuration_conflicts: list[str],
     ingest: dict[str, object],
     refresh_absent_by_design: bool = False,
+    room_snapshots: int = 0,
+    room_stores: int = 0,
 ) -> list[str]:
+    """``room_*`` count the per-room files of an audience-scoped lane.
+
+    Such a lane writes only to its rooms, so an empty node-wide store is
+    normal there as long as a room has the file.
+    """
     reasons: list[str] = []
     if not hook_installed:
         reasons.append("hook-missing")
     if db_integrity != "ok":
         reasons.append("db-" + db_integrity)
-    if not snapshot_primary or snapshot_bytes == 0:
+    if (not snapshot_primary or snapshot_bytes == 0) and room_snapshots == 0:
         reasons.append("snapshot-missing")
-    if facts == 0 and facts_age > ttl:
+    if facts == 0 and facts_age > ttl and room_stores == 0:
         reasons.append("facts-empty-stale")
     if feed_count != 1:
         reasons.append("feed-count")
@@ -970,6 +977,7 @@ def probe_nunchi(
     mempalace_cli_installed: bool,
     configuration_conflicts: list[str],
     audience_scoped: bool = False,
+    audience_probe: dict[str, object] | None = None,
     gotgan_reasons: list[str] | None = None,
 ) -> tuple[dict[str, object], str, str, int, int, dict[str, str]]:
     mode_file = state / "nunchi.mode"
@@ -1026,6 +1034,7 @@ def probe_nunchi(
     )
     ingest = nunchi_ingest_probe(ingest_status_path, now)
 
+    rooms = audience_probe if audience_scoped and audience_probe else {}
     if mode == "on":
         nunchi_reasons = nunchi_readiness_reasons(
             hook_installed=hook_installed,
@@ -1045,6 +1054,8 @@ def probe_nunchi(
             configuration_conflicts=configuration_conflicts,
             ingest=ingest,
             refresh_absent_by_design=refresh_absent,
+            room_snapshots=int(rooms.get("snapshot_partitions") or 0),
+            room_stores=int(rooms.get("nunchi_db_partitions") or 0),
         )
         nunchi_reasons += gotgan_reasons or []
         nunchi_status = "ok" if not nunchi_reasons else "degraded"
@@ -1275,8 +1286,7 @@ def main() -> int:
     )
     required = is_mempalace_required(home)
     mp_cli = resolve_mempalace_cli(home, managed_environment)
-    # Audience-scoped lanes keep their own per-scope contract below.
-    gotgan_only = not audience_scoped and gotgan_only_store(nunchi_home)
+    gotgan_only = gotgan_only_store(nunchi_home)
     (
         nunchi,
         mode,
@@ -1297,6 +1307,7 @@ def main() -> int:
         mempalace_cli_installed=mp_cli.is_file(),
         configuration_conflicts=configuration_conflicts,
         audience_scoped=audience_scoped,
+        audience_probe=audience_probe,
         gotgan_reasons=(
             gotgan_refresh_reasons(cron, nunchi_home, refresh_ttl, now) if gotgan_only else None
         ),
@@ -1336,7 +1347,7 @@ def main() -> int:
             scoped_reasons.append("audience-invalid")
         expected = int(audience_probe["session_roots"])
         status_count = int(audience_probe["mempalace_status_partitions"])
-        if refresh_absent_by_design(provider, audience_scoped):
+        if gotgan_only or refresh_absent_by_design(provider, audience_scoped):
             # Nothing refreshes per-scope palaces on this lane, so per-scope
             # status files (e.g. left by a previous Piri lane) only age; they
             # are reported in the counts but are not judged. A refresh or
