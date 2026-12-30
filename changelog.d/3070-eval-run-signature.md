@@ -1,0 +1,1 @@
+- Fleet evaluation runs can be signed (#3070 P4). `scripts/fleet-eval-signature.py sign` writes a manifest of the run and an OpenSSH signature beside the run file, and `fleet-eval-gate` checks the runs a PR adds against the keys registered on the base commit. It only warns for now, and no key is registered yet.

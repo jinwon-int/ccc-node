@@ -61,6 +61,16 @@ jobs:
         run: |
           node --version
           npm ci --ignore-scripts --no-audit --no-fund
+      # Observation first (#3070 P4): this step never blocks. To enforce it, drop
+      # continue-on-error and use `--mode enforce` — only after the recorder keys
+      # are registered and the owner has decided.
+      - name: Run signatures (warn only)
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          python3 -I scripts/fleet-eval-signature.py verify \
+            --base "$BASE_SHA" --head "$(git rev-parse HEAD)" --mode warn
       - name: Fleet eval gate
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
