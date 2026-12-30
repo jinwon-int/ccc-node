@@ -76,9 +76,10 @@ pushes only when the PR author is the local account; otherwise hand the run file
 to the author (pushing to another account's PR leaves nobody able to approve it).
 
 Two operator nodes record, and a run from either one counts, so an overlay PR
-does not wait for one node. Run the helper from the lock's `agentOlympics`
-commit; its `pinned   effort …` line confirms that the run records the effort and
-the output-token cap. When the two nodes' `claude --version` differ, the second
+does not wait for one node. Start the helper with the node's launcher, which uses
+an up-to-date agent-olympics clone and sets the signing key; the lines
+`pinned   effort …` and `sign     as recorder-N` confirm that the run records the
+effort and the output-token cap and will be signed. When the two nodes' `claude --version` differ, the second
 node repeats the cross-node A/A before its run is used. A second node is not a
 second try: the one re-record allowed after a `fail` is per PR, not per node.
 Full rules: agent-olympics `docs/fleet-eval.md` "Recording nodes".
@@ -96,9 +97,9 @@ scripts/fleet-eval-signature.py sign --run eval/fleet-eval/runs/<runId>.jsonl \
 It writes a manifest (sha256 of the run file, agent-olympics commit, overlay
 sha256, model, effort, start times) and an OpenSSH signature over it. The
 operator helper does this by itself when `FLEET_EVAL_SIGN_KEY` and
-`FLEET_EVAL_RECORDER` are set (once the lock points at an agent-olympics commit
-that has it; until then, run the command by hand). In CI, `Run signatures` checks every run file the
-PR adds, against the `allowed_signers` of the **base** commit, so a PR cannot
+`FLEET_EVAL_RECORDER` are set, as they are on both recording nodes. The lock does
+not have to move for that. In CI, `Run signatures` checks every run file the PR
+adds, against the `allowed_signers` of the **base** commit, so a PR cannot
 register its own key.
 
 - **State: warn only, two recorders registered (2026-12-30).** An unsigned run
