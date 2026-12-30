@@ -25,31 +25,36 @@
 #   service-systemd.sh uninstall [--caller <name>]
 #
 # Memory guard (#1877): install also writes <unit>.d/10-ccc-memory-guard.conf
-# with MemoryHigh=/MemoryMax= (default 50% / 75% of host RAM) and
-# OOMPolicy=continue, so one runaway child is throttled/killed inside the
-# bridge cgroup instead of taking the whole unit (and every in-flight session)
-# down with it. `memory-guard` writes the same drop-in for an ALREADY installed
+# with MemoryMax= (default 75% of host RAM), MemorySwapMax= (default 512M),
+# MemoryHigh=infinity and OOMPolicy=continue, so one runaway child is killed
+# inside the bridge cgroup instead of taking the whole unit (and every
+# in-flight session) down with it. `memory-guard` writes the same drop-in for an ALREADY installed
 # unit (any BRIDGE_SERVICE_NAME, e.g. ccc-matrix-bridge) and daemon-reloads
 # without restarting. daemon-reload alone leaves a RUNNING unit's cgroup at
 # memory.high/max=max until its next start (#2545), so when the unit is active
 # memory-guard also applies the same limits with `systemctl set-property
 # --runtime` (percentages resolved to bytes from MemTotal) and prints the
-# effective /sys/fs/cgroup/<ControlGroup>/memory.{high,max}; a cgroup still at
+# effective /sys/fs/cgroup/<ControlGroup>/memory.{high,max,swap.max}; a cgroup still at
 # `max` is reported as NOT applied and exits 1. `memory-guard --remove` is the
 # rollback: it removes the generated drop-in, daemon-reloads and, on an active
-# unit, clears the runtime limits (MemoryHigh=infinity MemoryMax=infinity).
+# unit, clears the runtime limits (all three back to infinity).
 # reconcile never touches it. Hosts without systemd (Termux) never reach this
 # script's unit paths.
 #   CCC_BRIDGE_MEMORY_GUARD=0  install: skip the drop-in
 #   CCC_BRIDGE_MEMORY_HIGH     MemoryHigh= value (default: the existing
-#                              ccc-generated drop-in's value, else 50%)
+#                              ccc-generated drop-in's value, else infinity)
 #   CCC_BRIDGE_MEMORY_MAX      MemoryMax= value (default: the existing
 #                              ccc-generated drop-in's value, else 75%)
+#   CCC_BRIDGE_MEMORY_SWAP_MAX MemorySwapMax= value (default: the existing
+#                              ccc-generated drop-in's value, else 512M)
 #   Unset values are kept from that drop-in on install and memory-guard reruns
-#   (#2633), so per-node limits survive; pass 50%/75% explicitly to reset.
-#   Values: 1%..100%, bytes with optional K/M/G/T suffix, or infinity.
-#   The 50%/75% defaults suit large hosts; on a ~3 GB node 50% (~1.5 GB) can
-#   throttle normal sessions, so set explicit per-node values there first.
+#   (#2633), so per-node limits survive; pass a value explicitly to reset. One
+#   exception: a drop-in without a MemorySwapMax= line predates the hard-stop
+#   guard, and its MemoryHigh= is not kept (see the drop-in section below).
+#   Values: 1%..100%, bytes with optional K/M/G/T suffix, or infinity; the swap
+#   limit takes 0, bytes or infinity (systemd scales its percentages by swap).
+#   A finite HIGH below MAX throttles a runaway child instead of ending it.
+#   The 75% default suits large hosts; measure the bridge peak on small ones.
 #
 # Inputs (resolved by start.sh when dispatched from there):
 #   --project-root  absolute project path (was $PROJECT_ROOT); install only
@@ -84,11 +89,11 @@ Subcommands:
               its canonical main unit and daemon-reload without changing its
               enabled/active state or restarting the bridge
   memory-guard
-              Write the bridge memory-guard drop-in (MemoryHigh/MemoryMax,
-              OOMPolicy=continue) for an installed unit and daemon-reload
+              Write the bridge memory-guard drop-in (MemoryHigh/MemoryMax/
+              MemorySwapMax, OOMPolicy=continue) for an installed unit and daemon-reload
               without restarting it (#1877); an active unit also gets the
               limits via set-property --runtime and the effective cgroup
-              memory.high/max are verified (#2545). With --remove: delete the
+              memory.high/max/swap.max are verified (#2545). With --remove: delete the
               generated drop-in and clear the runtime limits (rollback)
   uninstall   Disable the service and remove the unit
   is-managed  Exit 0 iff the bridge unit file exists and systemctl reports it
@@ -317,15 +322,23 @@ rendered_unit_value() {
 # One agent-launched child growing to ~27 GB on a 32 GB host was OOM-killed by
 # the kernel; with the default OOMPolicy=stop systemd then SIGKILLed the whole
 # bridge unit — every in-flight provider session and MCP server with it. The
-# guard bounds the bridge cgroup below the host (MemoryHigh throttles and
-# reclaims first, MemoryMax is the hard cgroup OOM line) and keeps the unit
-# alive when one process inside it is OOM-killed, so the bridge reports that
-# turn as failed instead of restarting. The file sorts first so any later
-# operator drop-in (override.conf, zz-*.conf) still wins.
+# guard bounds the bridge cgroup below the host (MemoryMax is the hard cgroup
+# OOM line, MemorySwapMax bounds what can be pushed out before it) and keeps
+# the unit alive when one process inside it is OOM-killed, so the bridge
+# reports that turn as failed instead of restarting. The file sorts first so
+# any later operator drop-in (override.conf, zz-*.conf) still wins.
+#
+# MemoryHigh is off by default. The first guard set it below MemoryMax with no
+# swap limit; on a small host a runaway `grep` then sat at MemoryHigh, was
+# throttled and swapped out, never reached MemoryMax (memory.events max=0) and
+# stalled the whole host for about 53 minutes until swap ran out (2026-12-30, #3398).
+# Reproduced in an isolated unit: High 1000M / Max 1125M never ended within
+# 55 s, Max 1125M alone killed the child in 9 s and left its parent running.
 MEMORY_GUARD_DROPIN_NAME="10-ccc-memory-guard.conf"
 MEMORY_GUARD_MARKER="# ccc-node bridge memory guard (#1877) - generated by bridge/service-systemd.sh; rerun it to change"
-MEMORY_GUARD_DEFAULT_HIGH="50%"
+MEMORY_GUARD_DEFAULT_HIGH="infinity"
 MEMORY_GUARD_DEFAULT_MAX="75%"
+MEMORY_GUARD_DEFAULT_SWAP="512M"
 
 memory_limit_kind() {
     # Prints percent|bytes|infinity for a valid systemd memory limit value.
@@ -339,6 +352,16 @@ memory_limit_kind() {
     else
         return 1
     fi
+}
+
+memory_guard_value_valid() {
+    # True when $2 is a value this script writes for key $1. The swap limit
+    # also takes 0 (no swap) and refuses percentages, which systemd scales by
+    # the swap size rather than by RAM.
+    local kind
+    [ "$1" = "MemorySwapMax" ] && [ "$2" = "0" ] && return 0
+    kind="$(memory_limit_kind "$2")" || return 1
+    [ "$1" != "MemorySwapMax" ] || [ "$kind" != "percent" ]
 }
 
 # awk helper shared by the byte comparisons/conversions below (awk doubles:
@@ -378,6 +401,7 @@ memory_limit_runtime_value() {
     # CCC_BRIDGE_MEMORY_* values show would echo the stale runtime limit back,
     # so the values just written are resolved here instead.
     local value="$1" kind total
+    [ "$value" = "0" ] && { echo 0; return 0; }
     kind="$(memory_limit_kind "$value")" || return 1
     case "$kind" in
         infinity) echo infinity ;;
@@ -391,7 +415,7 @@ memory_limit_runtime_value() {
 }
 
 memory_guard_existing_value() {
-    # Prints the MemoryHigh=/MemoryMax= value ($1) of the ccc-generated drop-in
+    # Prints the value of key $1 (MemoryHigh, ...) in the ccc-generated drop-in
     # already on disk, or returns 1 when there is none to keep (#2633). Needs
     # systemd_paths first. A hand-written, symlinked or marker-less file is not
     # ours to read; an unparseable value is reported and not carried over.
@@ -402,7 +426,7 @@ memory_guard_existing_value() {
     [ "$(head -n 1 "$dropin" 2>/dev/null)" = "$MEMORY_GUARD_MARKER" ] || return 1
     value="$(sed -n "s/^${key}=//p" "$dropin" | tail -n 1)"
     [ -n "$value" ] || return 1
-    if ! memory_limit_kind "$value" >/dev/null; then
+    if ! memory_guard_value_valid "$key" "$value"; then
         echo "⚠️  ignoring invalid $key=$value in $dropin; using the default" >&2
         return 1
     fi
@@ -410,15 +434,23 @@ memory_guard_existing_value() {
 }
 
 resolve_memory_guard() {
-    # Sets MEMORY_GUARD_HIGH / MEMORY_GUARD_MAX or exits 1 before any write.
-    # Precedence per value (#2633): CCC_BRIDGE_MEMORY_HIGH/MAX, then the value
-    # in an existing ccc-generated drop-in, then the 50%/75% default. Per-node
+    # Sets MEMORY_GUARD_HIGH / _MAX / _SWAP or exits 1 before any write.
+    # Precedence per value (#2633): CCC_BRIDGE_MEMORY_HIGH/MAX/SWAP_MAX, then
+    # the value in an existing ccc-generated drop-in, then the default. Per-node
     # limits live only in that drop-in, so a plain `install` or `memory-guard`
     # rerun without the env must not silently reset them to the default.
+    # A drop-in without MemorySwapMax= was written before the hard-stop guard:
+    # its MemoryHigh is the throttle line that kept a runaway child alive, so
+    # that one value is replaced by the default (its MemoryMax is kept).
     local kept="" prev
     MEMORY_GUARD_HIGH="${CCC_BRIDGE_MEMORY_HIGH:-}"
     if [ -z "$MEMORY_GUARD_HIGH" ]; then
-        if prev="$(memory_guard_existing_value MemoryHigh)"; then
+        if prev="$(memory_guard_existing_value MemoryHigh)" \
+           && ! grep -q '^MemorySwapMax=' "$SYSTEMD_UNIT_FILE.d/$MEMORY_GUARD_DROPIN_NAME"; then
+            MEMORY_GUARD_HIGH="$MEMORY_GUARD_DEFAULT_HIGH"
+            [ "$prev" = "$MEMORY_GUARD_HIGH" ] \
+                || echo "↪️  replacing the old throttle line MemoryHigh=$prev with $MEMORY_GUARD_HIGH (set CCC_BRIDGE_MEMORY_HIGH to keep one)"
+        elif [ -n "$prev" ]; then
             MEMORY_GUARD_HIGH="$prev"; kept="$kept MemoryHigh=$prev"
         else
             MEMORY_GUARD_HIGH="$MEMORY_GUARD_DEFAULT_HIGH"
@@ -432,8 +464,16 @@ resolve_memory_guard() {
             MEMORY_GUARD_MAX="$MEMORY_GUARD_DEFAULT_MAX"
         fi
     fi
+    MEMORY_GUARD_SWAP="${CCC_BRIDGE_MEMORY_SWAP_MAX:-}"
+    if [ -z "$MEMORY_GUARD_SWAP" ]; then
+        if prev="$(memory_guard_existing_value MemorySwapMax)"; then
+            MEMORY_GUARD_SWAP="$prev"; kept="$kept MemorySwapMax=$prev"
+        else
+            MEMORY_GUARD_SWAP="$MEMORY_GUARD_DEFAULT_SWAP"
+        fi
+    fi
     if [ -n "$kept" ]; then
-        echo "↩️  keeping the existing memory guard value(s):$kept (set CCC_BRIDGE_MEMORY_HIGH/MAX to change)"
+        echo "↩️  keeping the existing memory guard value(s):$kept (set CCC_BRIDGE_MEMORY_HIGH/MAX/SWAP_MAX to change)"
     fi
     local high_kind max_kind
     high_kind="$(memory_limit_kind "$MEMORY_GUARD_HIGH")" || {
@@ -444,11 +484,14 @@ resolve_memory_guard() {
         echo "❌ Error: CCC_BRIDGE_MEMORY_MAX must be 1%..100%, bytes[K|M|G|T], or infinity" >&2
         exit 1
     }
+    if ! memory_guard_value_valid MemorySwapMax "$MEMORY_GUARD_SWAP"; then
+        echo "❌ Error: CCC_BRIDGE_MEMORY_SWAP_MAX must be 0, bytes[K|M|G|T], or infinity" >&2
+        exit 1
+    fi
+    # HIGH=infinity means "no throttle line", so it is fine next to any MAX.
     local ordered=1
-    if [ "$max_kind" = "infinity" ]; then
+    if [ "$max_kind" = "infinity" ] || [ "$high_kind" = "infinity" ]; then
         ordered=1
-    elif [ "$high_kind" = "infinity" ]; then
-        ordered=0
     elif [ "$high_kind" = "percent" ] && [ "$max_kind" = "percent" ]; then
         [ "${MEMORY_GUARD_HIGH%\%}" -le "${MEMORY_GUARD_MAX%\%}" ] || ordered=0
     elif [ "$high_kind" = "bytes" ] && [ "$max_kind" = "bytes" ]; then
@@ -466,6 +509,7 @@ $MEMORY_GUARD_MARKER
 [Service]
 MemoryHigh=${MEMORY_GUARD_HIGH}
 MemoryMax=${MEMORY_GUARD_MAX}
+MemorySwapMax=${MEMORY_GUARD_SWAP}
 OOMPolicy=continue
 DROPIN
 }
@@ -513,21 +557,21 @@ memory_guard_set_runtime() {
     # set-property --runtime on the RUNNING unit: no restart, MainPID kept. The
     # values land in /run/systemd/system.control (gone at reboot, when the
     # drop-in alone carries them). Returns 1 on failure.
-    local high="$1" max="$2"
+    local high="$1" max="$2" swap="$3"
     if ! "${SYSTEMCTL[@]}" set-property --runtime "$SYSTEMD_SERVICE" \
-            "MemoryHigh=$high" "MemoryMax=$max"; then
-        echo "❌ ${SYSTEMCTL[*]} set-property --runtime $SYSTEMD_SERVICE MemoryHigh=$high MemoryMax=$max failed" >&2
+            "MemoryHigh=$high" "MemoryMax=$max" "MemorySwapMax=$swap"; then
+        echo "❌ ${SYSTEMCTL[*]} set-property --runtime $SYSTEMD_SERVICE MemoryHigh=$high MemoryMax=$max MemorySwapMax=$swap failed" >&2
         return 1
     fi
-    echo "🛡️  runtime limits set without restart: ${SYSTEMCTL[*]} set-property --runtime $SYSTEMD_SERVICE MemoryHigh=$high MemoryMax=$max"
+    echo "🛡️  runtime limits set without restart: ${SYSTEMCTL[*]} set-property --runtime $SYSTEMD_SERVICE MemoryHigh=$high MemoryMax=$max MemorySwapMax=$swap"
 }
 
 memory_guard_verify_cgroup() {
-    # Print the effective cgroup memory.high/max of the running unit and
-    # compare with what was requested ($1/$2: bytes or infinity). A cgroup still
+    # Print the effective cgroup memory.high/max/swap.max of the running unit
+    # and compare with what was requested ($1/$2/$3: bytes or infinity). A cgroup still
     # at `max` while a limit was requested is the #2545 half-applied state.
     # Returns 1 only for that state; unverifiable hosts are reported, not failed.
-    local want_high="$1" want_max="$2" cg dir high max rc=0
+    local want_high="$1" want_max="$2" want_swap="$3" cg dir high max swap rc=0
     cg="$("${SYSTEMCTL[@]}" show "$SYSTEMD_SERVICE" -p ControlGroup --value 2>/dev/null)"
     if [ -z "$cg" ]; then
         echo "⚪ cgroup verification skipped: $SYSTEMD_SERVICE reports no ControlGroup"
@@ -540,13 +584,19 @@ memory_guard_verify_cgroup() {
     fi
     high="$(head -n 1 "$dir/memory.high" 2>/dev/null)"
     max="$(head -n 1 "$dir/memory.max" 2>/dev/null)"
-    echo "🔎 effective cgroup $dir: memory.high=$high memory.max=$max"
+    # No memory.swap.max means the kernel has no swap accounting.
+    swap="$(head -n 1 "$dir/memory.swap.max" 2>/dev/null)" || swap=""
+    echo "🔎 effective cgroup $dir: memory.high=$high memory.max=$max memory.swap.max=${swap:-unavailable}"
     if [ "$want_high" != "infinity" ] && [ "$high" = "max" ]; then
         echo "❌ memory.high is still 'max' — MemoryHigh NOT applied to the running cgroup" >&2
         rc=1
     fi
     if [ "$want_max" != "infinity" ] && [ "$max" = "max" ]; then
         echo "❌ memory.max is still 'max' — MemoryMax NOT applied to the running cgroup" >&2
+        rc=1
+    fi
+    if [ "$want_swap" != "infinity" ] && [ "$swap" = "max" ]; then
+        echo "❌ memory.swap.max is still 'max' — MemorySwapMax NOT applied to the running cgroup" >&2
         rc=1
     fi
     if [ "$want_high" = "infinity" ] && [ "$high" != "max" ]; then
@@ -566,7 +616,7 @@ do_memory_guard_remove_systemd() {
     if [ "$DRY_RUN" = "1" ]; then
         echo "[dry-run] would remove $dropin (only if generated by ccc-node)"
         echo "[dry-run] then run: ${SYSTEMCTL[*]} daemon-reload (no stop, start, or restart)"
-        echo "[dry-run] and, if $SYSTEMD_SERVICE is active: ${SYSTEMCTL[*]} set-property --runtime $SYSTEMD_SERVICE MemoryHigh=infinity MemoryMax=infinity"
+        echo "[dry-run] and, if $SYSTEMD_SERVICE is active: ${SYSTEMCTL[*]} set-property --runtime $SYSTEMD_SERVICE MemoryHigh=infinity MemoryMax=infinity MemorySwapMax=infinity"
         exit 0
     fi
     if [ -e "$dropin" ] || [ -L "$dropin" ]; then
@@ -588,8 +638,8 @@ do_memory_guard_remove_systemd() {
         echo "⚪ $SYSTEMD_SERVICE is not active; no runtime limits to clear"
         exit 0
     fi
-    memory_guard_set_runtime infinity infinity || exit 1
-    memory_guard_verify_cgroup infinity infinity || true
+    memory_guard_set_runtime infinity infinity infinity || exit 1
+    memory_guard_verify_cgroup infinity infinity infinity || true
     echo "✅ memory guard rolled back without restart (runtime infinity stays in system.control until reboot)"
     exit 0
 }
@@ -607,9 +657,10 @@ do_memory_guard_systemd() {
     fi
     [ "$REMOVE" = "1" ] && do_memory_guard_remove_systemd
     local dropin="$SYSTEMD_UNIT_FILE.d/$MEMORY_GUARD_DROPIN_NAME"
-    local runtime_high runtime_max
+    local runtime_high runtime_max runtime_swap
     if ! runtime_high="$(memory_limit_runtime_value "$MEMORY_GUARD_HIGH")" \
-       || ! runtime_max="$(memory_limit_runtime_value "$MEMORY_GUARD_MAX")"; then
+       || ! runtime_max="$(memory_limit_runtime_value "$MEMORY_GUARD_MAX")" \
+       || ! runtime_swap="$(memory_limit_runtime_value "$MEMORY_GUARD_SWAP")"; then
         echo "❌ Error: cannot resolve MemoryHigh=$MEMORY_GUARD_HIGH / MemoryMax=$MEMORY_GUARD_MAX to bytes (MemTotal unreadable in $MEMINFO_FILE); nothing written" >&2
         exit 1
     fi
@@ -617,7 +668,7 @@ do_memory_guard_systemd() {
         echo "[dry-run] would write $dropin:"
         render_memory_guard_dropin | sed 's/^/[dry-run]   /'
         echo "[dry-run] then run: ${SYSTEMCTL[*]} daemon-reload (no stop, start, or restart)"
-        echo "[dry-run] and, if $SYSTEMD_SERVICE is active: ${SYSTEMCTL[*]} set-property --runtime $SYSTEMD_SERVICE MemoryHigh=$runtime_high MemoryMax=$runtime_max"
+        echo "[dry-run] and, if $SYSTEMD_SERVICE is active: ${SYSTEMCTL[*]} set-property --runtime $SYSTEMD_SERVICE MemoryHigh=$runtime_high MemoryMax=$runtime_max MemorySwapMax=$runtime_swap"
         exit 0
     fi
     local status=0
@@ -635,7 +686,7 @@ do_memory_guard_systemd() {
                 echo "❌ daemon-reload failed; drop-in written but not yet loaded: $dropin" >&2
                 exit 1
             fi
-            echo "✅ memory guard installed (MemoryHigh=$MEMORY_GUARD_HIGH MemoryMax=$MEMORY_GUARD_MAX OOMPolicy=continue); service not restarted: $dropin"
+            echo "✅ memory guard installed (MemoryHigh=$MEMORY_GUARD_HIGH MemoryMax=$MEMORY_GUARD_MAX MemorySwapMax=$MEMORY_GUARD_SWAP OOMPolicy=continue); service not restarted: $dropin"
             ;;
         *)
             echo "❌ Failed to write memory guard drop-in: $dropin" >&2
@@ -655,8 +706,8 @@ do_memory_guard_systemd() {
         fi
         exit 0
     fi
-    memory_guard_set_runtime "$runtime_high" "$runtime_max" || exit 1
-    memory_guard_verify_cgroup "$runtime_high" "$runtime_max" || exit 1
+    memory_guard_set_runtime "$runtime_high" "$runtime_max" "$runtime_swap" || exit 1
+    memory_guard_verify_cgroup "$runtime_high" "$runtime_max" "$runtime_swap" || exit 1
     exit 0
 }
 
@@ -689,7 +740,7 @@ do_install_systemd() {
         local guard_status=0
         write_memory_guard_dropin || guard_status=$?
         case "$guard_status" in
-            0|2) echo "🛡️  Memory guard: MemoryHigh=$MEMORY_GUARD_HIGH MemoryMax=$MEMORY_GUARD_MAX OOMPolicy=continue ($SYSTEMD_UNIT_FILE.d/$MEMORY_GUARD_DROPIN_NAME)" ;;
+            0|2) echo "🛡️  Memory guard: MemoryHigh=$MEMORY_GUARD_HIGH MemoryMax=$MEMORY_GUARD_MAX MemorySwapMax=$MEMORY_GUARD_SWAP OOMPolicy=continue ($SYSTEMD_UNIT_FILE.d/$MEMORY_GUARD_DROPIN_NAME)" ;;
             3) ;;
             *) echo "⚠️  Memory guard drop-in could not be written; unit installed without it" >&2 ;;
         esac

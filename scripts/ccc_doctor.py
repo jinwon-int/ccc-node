@@ -3039,11 +3039,11 @@ class Doctor:
 
     @staticmethod
     def _memory_guard_wanted(text: str) -> dict[str, str]:
-        """Last MemoryHigh=/MemoryMax= assignment in a drop-in (systemd semantics)."""
+        """Last Memory{High,Max,SwapMax}= assignment in a drop-in (systemd semantics)."""
         wanted: dict[str, str] = {}
         for raw in text.splitlines():
             key, sep, value = raw.strip().partition("=")
-            if sep and key in ("MemoryHigh", "MemoryMax"):
+            if sep and key in ("MemoryHigh", "MemoryMax", "MemorySwapMax"):
                 wanted[key] = value.strip()
         return wanted
 
@@ -3057,7 +3057,10 @@ class Doctor:
         Two silent gaps (#2545): no ``10-ccc-memory-guard.conf`` at all (one
         runaway child OOM-kills the whole bridge unit, 2026-09-25), and a
         drop-in that was only daemon-reloaded, which leaves an ACTIVE unit's
-        cgroup at memory.high/max=max until restart. Read-only: unit files,
+        cgroup at memory.high/max=max until restart. A third: a drop-in from
+        before the hard-stop guard (no ``MemorySwapMax``) has a throttle line
+        below MemoryMax, so a runaway child stalls the host instead of being
+        killed (2026-12-30). Read-only: unit files,
         ``systemctl show`` and the cgroup files. Non-systemd hosts (Termux) skip.
         """
         item = "bridge memory guard"
@@ -3147,6 +3150,13 @@ class Doctor:
                 "경고", label,
                 f"drop-in present but running cgroup {shown} — {'/'.join(unapplied)} not applied (daemon-reload only)",
                 f"rerun {rerun}; it applies the limits with set-property --runtime",
+            )
+            return
+        if "MemorySwapMax" not in wanted and current["MemoryHigh"] != "max":
+            self.add(
+                "경고", label,
+                f"old guard ({shown}, no swap limit) throttles a runaway child instead of ending it",
+                f"rerun {rerun}; it drops MemoryHigh, keeps MemoryMax and adds MemorySwapMax",
             )
             return
         self.add("정상", label, f"guard applied to running cgroup ({shown})", "none")

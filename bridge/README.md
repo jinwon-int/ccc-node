@@ -170,32 +170,37 @@ reviewed `scripts/ccc-self-update.sh` path. See
 > left untouched for explicit operator normalization.
 >
 > **Memory guard (#1877).** `--install-systemd` also writes
-> `<unit>.service.d/10-ccc-memory-guard.conf` with `MemoryHigh=50%`, `MemoryMax=75%` (of host RAM)
-> and `OOMPolicy=continue`, so a runaway agent child is throttled and, at worst, OOM-killed inside
-> the bridge cgroup while the bridge and its other sessions keep running (that turn reports as
-> failed). Override with `CCC_BRIDGE_MEMORY_HIGH=` / `CCC_BRIDGE_MEMORY_MAX=` (`1%`..`100%`,
+> `<unit>.service.d/10-ccc-memory-guard.conf` with `MemoryMax=75%` (of host RAM),
+> `MemorySwapMax=512M`, `MemoryHigh=infinity` and `OOMPolicy=continue`, so a runaway agent child is
+> OOM-killed inside the bridge cgroup while the bridge and its other sessions keep running (that turn reports as
+> failed). There is no throttle line by default: with `MemoryHigh` below `MemoryMax` a runaway child
+> is slowed down and swapped out at `MemoryHigh` and may never reach `MemoryMax`, which stalled a
+> small host for about 53 minutes (2026-12-30, #3398). A rerun replaces the `MemoryHigh` of a drop-in
+> written before this change (it has no `MemorySwapMax` line) and keeps its `MemoryMax`; `ccc-doctor`
+> warns while such a drop-in is still active. Override with `CCC_BRIDGE_MEMORY_SWAP_MAX=` (`0`,
+> bytes, or `infinity`) and `CCC_BRIDGE_MEMORY_HIGH=` / `CCC_BRIDGE_MEMORY_MAX=` (`1%`..`100%`,
 > bytes with `K/M/G/T`, or `infinity`) or skip it with `CCC_BRIDGE_MEMORY_GUARD=0`. Reconcile never
 > touches the drop-in; to add it to an existing unit run
 > `bridge/service-systemd.sh memory-guard [--dry-run]` (set `BRIDGE_SERVICE_NAME=ccc-matrix-bridge`
 > for the Matrix frontend). It writes the drop-in and runs `daemon-reload` — no restart. A reload
-> alone does **not** push `MemoryHigh`/`MemoryMax` into a running cgroup (it stays at
+> alone does **not** push these limits into a running cgroup (it stays at
 > `memory.high`/`memory.max` = `max` until the next start, #2545), so on an **active** unit
 > `memory-guard` also runs `systemctl set-property --runtime <unit> MemoryHigh=<bytes>
-> MemoryMax=<bytes>` (percentages resolved against `MemTotal`; MainPID unchanged) and prints the
-> effective `/sys/fs/cgroup/<ControlGroup>/memory.{high,max}`. A cgroup still at `max` is reported
+> MemoryMax=<bytes> MemorySwapMax=<bytes>` (percentages resolved against `MemTotal`; MainPID unchanged) and prints the
+> effective `/sys/fs/cgroup/<ControlGroup>/memory.{high,max,swap.max}`. A cgroup still at `max` is reported
 > as **not applied** and the command exits 1. An inactive unit gets no runtime change; the limits
 > apply at its next start. Rerunning on a unit whose drop-in is already current still applies the
 > runtime step, which repairs a unit guarded by an older reload-only `memory-guard`. Rollback:
 > `memory-guard --remove [--dry-run]` deletes the generated drop-in, reloads, and on an active unit
-> clears the runtime limits with `MemoryHigh=infinity MemoryMax=infinity` (`OOMPolicy` returns to
+> clears the runtime limits with `infinity` for all three (`OOMPolicy` returns to
 > `stop`). Runtime values live in `/run/systemd/system.control` until reboot. Any later-sorting
 > operator drop-in wins. Hosts without systemd (Termux) are unaffected. `ccc-doctor` warns per
 > bridge unit (`bridge memory guard (<unit>)`) when the drop-in is missing or an active unit's
 > cgroup is still at `max`.
 >
-> **Per-node values before a fleet rollout.** The `50%`/`75%` defaults suit large hosts. On a
-> ~3 GB-RAM node `MemoryHigh=50%` (~1.5 GB) can throttle ordinary sessions, so measure the bridge
-> peak there first and pass explicit `CCC_BRIDGE_MEMORY_HIGH=` / `CCC_BRIDGE_MEMORY_MAX=` values
+> **Per-node values before a fleet rollout.** The `75%` default suits large hosts. On a
+> ~3 GB-RAM node a heavy but ordinary command can reach it and is then killed, so measure the bridge
+> peak there first and pass an explicit `CCC_BRIDGE_MEMORY_MAX=` value
 > to `memory-guard` (bytes with `K/M/G/T` or a percentage; `HIGH` must not exceed `MAX`).
 >
 > **Observing pressure across restarts (#2633).** `memory.peak` / `memory.events` count from the
