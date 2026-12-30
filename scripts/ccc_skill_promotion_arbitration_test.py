@@ -367,7 +367,7 @@ class ArbitrationDispatchGuard(unittest.TestCase):
                  patch.object(promotion, "_lineage_revisers", return_value=set()), \
                  patch.object(promotion, "_dispatch_target_worker", side_effect=target), \
                  patch.object(promotion, "_broker_id", return_value="primary"), \
-                 patch.object(promotion, "_inventory_snapshot", return_value=[]), \
+                 patch.object(promotion, "_inventory_snapshot", return_value=([], 0)), \
                  patch.object(promotion, "_build_dispatch_manifest", side_effect=manifest):
                 result = promotion._dispatch_intake_review_attempt(
                     config, types.SimpleNamespace(node=NODE, name=NAME),
