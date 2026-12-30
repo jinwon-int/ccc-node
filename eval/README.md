@@ -20,6 +20,10 @@ needs from this repository.
   outcomes, never the model output). Append-only: a PR may add run files, never
   edit or delete one.
 
+- `fleet-eval/runs/<runId>.manifest.json` and `.manifest.json.sig` — the run's
+  signed manifest (#3070 P4, below). Runs from before signing have none.
+- `fleet-eval/allowed_signers` — public keys that may sign runs.
+
 ## What CI does
 
 `.github/workflows/fleet-eval.yml` (`fleet-eval-gate`) calls no model and uses
@@ -49,8 +53,8 @@ drop is one item falling to 1 of 3 attempts (the A/A run showed
 `hande-reply-008` doing that). Keep the failing run file in the PR, add one new
 run, and name both run ids in a PR comment; the newest run decides. Any other
 `fail` is a regression candidate: fix or close the PR, do not re-record again.
-CI cannot enforce the one-retry limit — it rests on the same trust as the
-unsigned runs. Full rule: agent-olympics `docs/fleet-eval.md`
+CI cannot enforce the one-retry limit — it rests on trust in the recording
+nodes, and a run signature does not change that. Full rule: agent-olympics `docs/fleet-eval.md`
 "Enforcement (slice 4f)".
 
 ## Recording a run
@@ -78,6 +82,36 @@ the output-token cap. When the two nodes' `claude --version` differ, the second
 node repeats the cross-node A/A before its run is used. A second node is not a
 second try: the one re-record allowed after a `fail` is per PR, not per node.
 Full rules: agent-olympics `docs/fleet-eval.md` "Recording nodes".
+
+## Signing a run (#3070 P4)
+
+CI cannot tell who recorded a run: until now only "a fleet account pushed it"
+stood behind it. A recorder key closes that gap:
+
+```
+scripts/fleet-eval-signature.py sign --run eval/fleet-eval/runs/<runId>.jsonl \
+  --key <private key> --recorder recorder-1
+```
+
+It writes a manifest (sha256 of the run file, agent-olympics commit, overlay
+sha256, model, effort, start times) and an OpenSSH signature over it. The
+operator helper does this by itself when `FLEET_EVAL_SIGN_KEY` and
+`FLEET_EVAL_RECORDER` are set (once the lock points at an agent-olympics commit
+that has it; until then, run the command by hand). In CI, `Run signatures` checks every run file the
+PR adds, against the `allowed_signers` of the **base** commit, so a PR cannot
+register its own key.
+
+- **State: warn only, no key registered.** An unsigned run gets a warning and
+  nothing is blocked. Creating a key, registering it, and making the workflow
+  step enforcing are separate owner decisions.
+- **What it proves:** the holder of that key made this file under these
+  conditions and it has not changed. Not that the results are right: a
+  compromised recording node can sign a made-up run.
+- **Keys:** one ed25519 key per recording node, for this purpose only (never a
+  login key), mode 0600, no passphrase. The key never leaves the node. A process
+  that runs as that account can read it.
+- **Revoking:** delete the key's line. Its earlier runs stay on `main`; find them
+  with `grep -l '"recorder": "recorder-1"' eval/fleet-eval/runs/*.manifest.json`.
 
 ## Raising the lock
 

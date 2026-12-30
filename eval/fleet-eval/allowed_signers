@@ -1,0 +1,7 @@
+# Keys that may sign fleet-eval runs (#3070 P4; read by scripts/fleet-eval-signature.py).
+# One line per recorder, public keys only:
+#
+#   recorder-1 namespaces="fleet-eval-run",valid-after="20270101Z" ssh-ed25519 AAAA...
+#
+# CI reads this file from the base commit, so a key counts from the PR after the
+# one that adds it. To revoke a key, delete its line. No key is registered yet.
