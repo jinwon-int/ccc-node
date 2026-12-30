@@ -1,0 +1,1 @@
+- Docs: both recording nodes now sign their fleet-eval runs through the node launcher (#3070 P4). `eval/README.md` no longer says that the lock has to move first.
