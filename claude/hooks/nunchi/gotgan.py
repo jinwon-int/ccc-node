@@ -765,8 +765,24 @@ def _rooms(journal):
     """
     if journal is None or not journal.parent.parent.name.endswith(_AUDIENCE):
         return None
-    scope = journal.parent.name
+    return _room_scopes(journal.parent.name)
+
+
+def _room_scopes(scope):
     return ("", scope) if scope.startswith("private-") else (scope,)
+
+
+def _asking_rooms(journal):
+    """``_rooms``, or the room ``GOTGAN_ROOM`` names when no danso session asks.
+
+    The weekly bench grades one room from cron, where no session says which. A
+    danso session keeps its own room whatever the variable says, and a value
+    that is not a room finds nothing instead of every room.
+    """
+    rooms, asked = _rooms(journal), os.environ.get("GOTGAN_ROOM")
+    if rooms is not None or asked is None:
+        return rooms
+    return _room_scopes(asked) if _AUDIENCE_SCOPE.fullmatch(asked) else ()
 
 
 def _own_talk(c, journal=None):
@@ -860,7 +876,7 @@ def _search(c, query, n, scope, width, own=False, also=(), **asked):
         return []
     journal = _danso_journal()
     mine = None if own else _own_talk(c, journal)
-    limits = _limits(scope, mine, rooms=_rooms(journal), **asked)
+    limits = _limits(scope, mine, rooms=_asking_rooms(journal), **asked)
     hidden = mine[0] if mine and not mine[1] else None
     # the vector score is for the question as asked: it needs no other wording
     alike = gotgan_vectors.nearest(c, query, limits, CANDIDATES)
@@ -1071,7 +1087,7 @@ def show(rid, before=2, after=4, path=None):
     c = connect_ro(path)
     try:
         at = c.execute("SELECT path, seq, COALESCE(scope, '') FROM chunks WHERE id=?", (rid,)).fetchone()
-        rooms = _rooms(_danso_journal())
+        rooms = _asking_rooms(_danso_journal())
         if at is None or (rooms is not None and at[2] not in rooms):
             return []
         at = at[:2]

@@ -532,6 +532,8 @@ ok "--own brings it back, --scope opens no other room" 'grep -q "압축 뒤" <<<
 ok "a shared danso room sees shared talk only" 'out="$(dsearch "$D/journals-audience/shared/new.jsonl" search 물레방아 -n 20)"; [ "$(wc -l <<<"$out")" = 1 ] && grep -q "공용방" <<<"$out"'
 other="$(dg search "나방 비밀" -n 1 | sed -E "s/^#([0-9]+) .*/\1/")"
 ok "show opens no message of another room" 'grep -q "나방" <<<"$(dg show "$other")" && out="$(dsearch "$JA" show "$other")"; [ $? = 1 ] && [ -z "$out" ]'
+ok "GOTGAN_ROOM limits a caller outside danso to that room" 'out="$(GOTGAN_ROOM="$RB" dg search 물레방아 -n 20)"; grep -q "나방" <<<"$out" && grep -q "나누기 전" <<<"$out" && ! grep -qE "가방 다른|공용방" <<<"$out" && [ "$(GOTGAN_ROOM=shared dg search 물레방아 -n 20 | wc -l)" = 1 ]'
+ok "GOTGAN_ROOM that is not a room finds nothing, and opens no other room to a danso session" '[ -z "$(GOTGAN_ROOM=nope dg search 물레방아 -n 20)" ] && [ -z "$(GOTGAN_ROOM= dg search 물레방아 -n 20)" ] && out="$(GOTGAN_ROOM="$RB" dsearch "$JA" search 물레방아 -n 20)" && grep -q "가방 다른" <<<"$out" && ! grep -q "나방" <<<"$out"'
 ok "a danso session without rooms is not limited" '[ "$(dsearch "$D/glm-journals/new.jsonl" search 물레방아 -n 20 | wc -l)" = 6 ]'
 
 # ---- 6g''. nunchi facts in a danso session come from that room's store (#3372) ------

@@ -40,7 +40,9 @@ walking up its parent processes to `danso ... --session <journal>`. The same
 path tells which conversation is asking, so the part of it that is still in
 context is left out, as for Claude and Codex. A command that has left the
 process tree of its session (a systemd unit, for example) counts as "any other
-caller".
+caller". Such a caller can name one room with `GOTGAN_ROOM=<scope>`; the weekly
+bench does so when it grades a room. A danso session keeps its own room whatever
+the variable says.
 
 This keeps rooms apart in the answers. It is not an access control: a tool that
 runs on the host can open the store and the journals directly.
