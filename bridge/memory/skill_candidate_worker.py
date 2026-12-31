@@ -203,6 +203,8 @@ class SkillCandidateCollectorWorker:
         snapshot = getattr(job, "snapshot", None)
         if snapshot is None or getattr(job, "provider", None) != self._provider:
             return None
+        if getattr(snapshot, "nothing_new", False) is True:
+            return None
         # A non-blocking per-job lease closes the preflight/provider TOCTOU
         # across bridge processes. Contenders defer instead of waiting and
         # replaying the same paid provider call after the owner finishes.

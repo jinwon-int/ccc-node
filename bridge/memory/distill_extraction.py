@@ -16,7 +16,7 @@ from typing import Annotated, Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
-from .distill_types import CodexTranscriptSnapshot, DistillTrigger
+from .distill_types import CodexTranscriptSnapshot, DistillJob, DistillTrigger
 
 DISTILL_EXTRACTION_SCHEMA_VERSION: Literal[1] = 1
 MAX_EXTRACTION_JSON_BYTES = 64 * 1024
@@ -541,6 +541,33 @@ def build_extraction_input(
         messages=messages,
         message_count=len(messages),
         byte_count=sum(len(message.text.encode("utf-8")) for message in messages),
+    )
+
+
+def empty_extraction_output(job: DistillJob) -> DistillExtractionOutput:
+    """The valid output of a job without new text: no facts and no resume."""
+    if job.snapshot is None:
+        raise ValueError("an empty extraction output needs a snapshot")
+    return DistillExtractionOutput.model_validate(
+        {
+            "schema_version": DISTILL_EXTRACTION_SCHEMA_VERSION,
+            "provenance": {
+                "provider": job.provider,
+                "source_thread_hash": job.thread_hash,
+                "trigger": job.trigger,
+                "distilled_at": job.snapshot.captured_at,
+            },
+            "honcho": (),
+            "wiki_candidates": (),
+            "resume": {
+                "last_activity": "",
+                "pending_action": "",
+                "awaiting_user": False,
+                "open_question": "",
+                "next_step": "",
+                "evidence": (),
+            },
+        }
     )
 
 

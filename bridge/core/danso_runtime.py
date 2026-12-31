@@ -31,7 +31,7 @@ from telegram_bot.utils.secure_fs import (
 )
 
 if TYPE_CHECKING:
-    from telegram_bot.memory.distill_types import CodexTranscriptSnapshot, TranscriptBounds
+    from telegram_bot.memory.distill_types import CodexTranscriptSnapshot, SnapshotResume, TranscriptBounds
 
 logger = logging.getLogger(__name__)
 
@@ -414,6 +414,11 @@ class DansoRuntime(WorkerRuntime):
             self._liveness_sessions.pop(oldest, None)
         return wrapped
 
+    @property
+    def snapshot_resume_enabled(self) -> bool:
+        """Distill continues where the last extraction ended (#3402, opt-in)."""
+        return getattr(self.memory_settings, "danso_distill_resume_enabled", False) is True
+
     async def read_session_snapshot(
         self,
         session_id: str,
@@ -421,6 +426,7 @@ class DansoRuntime(WorkerRuntime):
         bounds: TranscriptBounds,
         memory_audience: str | None = None,
         memory_scope: str | None = None,
+        resume: SnapshotResume | None = None,
     ) -> CodexTranscriptSnapshot:
         import asyncio
         from dataclasses import replace
@@ -431,9 +437,16 @@ class DansoRuntime(WorkerRuntime):
         root = shared_memory_audience(self.memory_settings).root
         audience = MemoryAudience(memory_audience, memory_scope, root)
         audience_from_danso_environment(self.memory_settings, audience.danso_environment(self.memory_settings))
+        directory, cwd = self.root / audience.scope, _danso_workspace(self.memory_settings)
+        if resume is not None:
+            from telegram_bot.memory.danso_backend import transcript_room_bytes
+            bounds = replace(bounds, max_bytes=min(bounds.max_bytes, 20480))
+            return await asyncio.to_thread(
+                read_danso_snapshot, directory, session_id, bounds=bounds, cwd=cwd,
+                resume=resume, max_serialized_bytes=transcript_room_bytes())
         # Reserve room for the strict schema and JSON escaping in native context.
         bounds = replace(bounds, max_bytes=min(bounds.max_bytes, 8192), max_message_bytes=min(bounds.max_message_bytes, 4096))
-        return await asyncio.to_thread(read_danso_snapshot, self.root / audience.scope, session_id, bounds=bounds, cwd=_danso_workspace(self.memory_settings))
+        return await asyncio.to_thread(read_danso_snapshot, directory, session_id, bounds=bounds, cwd=cwd)
 
     async def inspect_recovery(self, request: SessionRequest) -> Any:
         from telegram_bot.core.danso_recovery import inspect_session

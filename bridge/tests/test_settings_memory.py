@@ -42,6 +42,7 @@ MEMORY_FIELDS = {
     "codex_skill_pending_dir": "CCC_SKILL_REVIEW_PENDING_DIR",
     "piri_skill_collector_enabled": "CCC_PIRI_SKILL_COLLECTOR",
     "danso_skill_collector_enabled": "CCC_DANSO_SKILL_COLLECTOR",
+    "danso_distill_resume_enabled": "CCC_DANSO_DISTILL_RESUME",
 }
 
 
