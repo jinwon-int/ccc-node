@@ -1,0 +1,1 @@
+- **nunchi bench: a node that keeps memory per room is graded with its gotgan excerpts (#2885).** The per-room run looked for the conversation store in the room's own folder, where there is none, so every question was answered without excerpts. It now reads the node's store, limited to that room.
