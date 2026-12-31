@@ -16,6 +16,7 @@ from .distill_extraction import (
     DistillBackend,
     DistillExtractionOutput,
     build_extraction_input,
+    empty_extraction_output,
     validate_live_decision_reasons,
 )
 from .codex_exec_backend import MAX_EXTRACTION_JSON_BYTES
@@ -346,15 +347,44 @@ class CodexDistillExtractionWorker:
             except Exception:
                 logger.exception("Usage settlement failed; keeping conservative charge")
 
-    async def extract_once(self, *, job_id: str) -> DistillJob:
-        reservation: _ReservationLike | None = None
+    async def _finish_nothing_new(self, job: DistillJob) -> DistillJob:
+        """Close a resumed job that had nothing left to read, without a provider."""
+        claimed = await asyncio.to_thread(
+            self._journal.claim_extraction,
+            job.job_id,
+            owner_token=self._owner_token,
+            lease_seconds=self._lease_seconds,
+            max_attempts=self._max_attempts,
+        )
+        if claimed is None:
+            return await asyncio.to_thread(self._journal.get, job.job_id)
+        return await asyncio.to_thread(
+            self._journal.mark_extraction_done,
+            claimed.job_id,
+            owner_token=self._owner_token,
+            lease_epoch=claimed.extraction_lease_epoch,
+            extraction_output=empty_extraction_output(claimed),
+            wiki_enabled=self._wiki_enabled,
+        )
+
+    async def _settle_without_provider(self, job_id: str) -> tuple[DistillJob, bool]:
+        """The job, and whether this attempt ends before budget and provider."""
         preview = await asyncio.to_thread(self._journal.get, job_id)
+        if getattr(getattr(preview, "snapshot", None), "nothing_new", False) is True:
+            return await self._finish_nothing_new(preview), True
         guard_decision = self._guard_decision()
         if guard_decision is not None and not guard_decision.allowed:
             logger.warning(
                 "Distill extraction deferred by circuit breaker: code=%s",
                 guard_decision.code,
             )
+            return preview, True
+        return preview, False
+
+    async def extract_once(self, *, job_id: str) -> DistillJob:
+        reservation: _ReservationLike | None = None
+        preview, settled = await self._settle_without_provider(job_id)
+        if settled:
             return preview
         preview_snapshot = getattr(preview, "snapshot", None)
         snapshot_bytes = (

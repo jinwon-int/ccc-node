@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Mapping, Protocol
+from typing import Any, Mapping, Protocol
 import secrets
 
 from .distill_journal import DistillJournal
-from .distill_types import CodexTranscriptSnapshot, DistillJob, TranscriptBounds
+from .distill_resume import continuation_discriminator, plan_resume
+from .distill_types import (
+    CodexTranscriptSnapshot,
+    DistillJob,
+    DistillJobStatus,
+    SnapshotResume,
+    TranscriptBounds,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -49,6 +56,11 @@ class CodexThreadSnapshotter:
     no memory. Retrying keeps it in the journal; if the bridge does not serve
     that provider again in time it terminalizes as ``max_attempts_exceeded``.
     ``provider=None`` keeps the unbound single-runtime behaviour.
+
+    A reader whose ``snapshot_resume_enabled`` is true gets a ``resume`` point
+    (#3402): the job reads on from where the thread's last successful extraction
+    ended. It stays queued, with no attempt used, while an earlier job of the
+    same thread is unfinished, and queues one more job for what did not fit.
     """
 
     def __init__(
@@ -86,7 +98,33 @@ class CodexThreadSnapshotter:
             return self._runtime
         return self._provider_readers.get(provider)
 
+    async def _plan_resume(
+        self, job_id: str
+    ) -> tuple[SnapshotResume | None, DistillJob | None]:
+        """The resume point, or the untouched job when it has to wait its turn."""
+        job = await asyncio.to_thread(self._journal.get, job_id)
+        if getattr(self._reader_for(job.provider), "snapshot_resume_enabled", False) is not True:
+            return None, None
+        if job.status not in {DistillJobStatus.QUEUED, DistillJobStatus.RETRYABLE_FAILED}:
+            return None, job
+        plan = plan_resume(job, await asyncio.to_thread(self._journal.list_jobs))
+        return plan.resume, job if plan.wait else None
+
+    async def _enqueue_continuation(self, job: DistillJob) -> None:
+        await asyncio.to_thread(
+            self._journal.enqueue_once,
+            provider=job.provider,
+            thread_id=job.thread_id,
+            trigger=job.trigger,
+            discriminator=continuation_discriminator(job),
+            memory_audience=job.memory_audience,
+            memory_scope=job.memory_scope,
+        )
+
     async def snapshot_once(self, *, job_id: str) -> DistillJob:
+        resume, waiting = await self._plan_resume(job_id)
+        if waiting is not None:
+            return waiting
         claimed = await asyncio.to_thread(
             self._journal.claim,
             job_id,
@@ -115,19 +153,22 @@ class CodexThreadSnapshotter:
                 lease_epoch=claimed.lease_epoch,
                 error_code="snapshot_provider_mismatch",
             )
+        options: dict[str, Any] = {}
+        if claimed.memory_audience is not None:
+            options.update(
+                memory_audience=claimed.memory_audience,
+                memory_scope=claimed.memory_scope,
+            )
+        if resume is not None:
+            options["resume"] = resume
         try:
-            if claimed.memory_audience is None:
-                snapshot = await reader.read_session_snapshot(
-                    claimed.thread_id,
-                    bounds=self._bounds,
-                )
-            else:
-                snapshot = await reader.read_session_snapshot(
-                    claimed.thread_id,
-                    bounds=self._bounds,
-                    memory_audience=claimed.memory_audience,
-                    memory_scope=claimed.memory_scope,
-                )
+            snapshot = await reader.read_session_snapshot(
+                claimed.thread_id, bounds=self._bounds, **options
+            )
+            if snapshot.span is not None and snapshot.span.more:
+                # Before the snapshot is stored: a crash in between leaves a job
+                # that finds nothing new, never an unread rest nobody asks for.
+                await self._enqueue_continuation(claimed)
         except ValueError as exc:
             # Terminal and never retried: say why, or a node silently loses
             # every session's memory (#2306 — an 0755 transcript directory

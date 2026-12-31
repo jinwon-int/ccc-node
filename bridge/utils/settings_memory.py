@@ -60,6 +60,15 @@ class MemorySettingsMixin:
             "false for an immediate node-local opt-out."
         ),
     )
+    danso_distill_resume_enabled: bool = Field(
+        default=False,
+        alias="CCC_DANSO_DISTILL_RESUME",
+        description=(
+            "On Danso nodes, each distill job reads on from where the thread's "
+            "last successful extraction ended instead of taking the newest "
+            "8 KiB window (#3402). Default off; set true per node."
+        ),
+    )
     codex_skill_collector_max_jobs_per_sweep: int = Field(
         default=1,
         ge=1,

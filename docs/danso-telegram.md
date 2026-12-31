@@ -402,6 +402,35 @@ window (8192 bytes for extraction, within the native 16 MiB journal limit).
 JSON escaping is included in the native context limit; further reduction keeps
 recent messages and explicitly marks the input truncated. Native header UUIDs
 are independent of filenames; the reader checks the expected workspace too.
+
+**Reading on from the last extraction (#3402, opt-in).** The window above keeps
+only the newest text, so a busy conversation loses most of what was said between
+two checkpoints. `CCC_DANSO_DISTILL_RESUME=true` (per node, default off, read at
+bridge start) makes each job read forward from where the thread's last
+*successful* extraction ended:
+
+- One chunk is at most 20480 bytes of text and 50 whole messages (8192 bytes
+  each), and is also cut to the serialized size that fits the native context
+  next to the prompt and schema, so nothing is dropped after it was read. What
+  does not fit is queued as one more job (`continue-v1-…`).
+- Jobs of one thread run one after another. A later job stays queued, with no
+  attempt used, until the earlier one has finished extraction.
+- The position is derived from the distill journal, not stored separately: a
+  snapshot carries `span` (`start`, `end`, `anchor`, `more`). A range whose
+  extraction failed for good is read again by the next job; after two such
+  failures it is skipped with a `distill range skipped` warning.
+- A last turn with an unfinished tool call is read up to its last settled row
+  instead of the whole journal being refused, so `/new` after a crash keeps what
+  was said. Calls left open by an earlier turn do not hide later turns.
+- A job that finds nothing new finishes without a provider call or budget.
+- Switching on re-reads nothing: the first job starts after the newest capture
+  time of the thread's older jobs. Text older than 7 days is passed over, as
+  before. After `distill_job_retention_seconds` a thread has no position left;
+  the 7-day limit then bounds what is read again.
+
+Expect more extraction calls (about 30% more in a replay of one node's journal)
+and more facts. To turn it off, unset the variable and restart the bridge;
+snapshots with a `span` stay readable for older versions.
 Extraction runs the native CLI with one request, no tools, `max` reasoning effort,
 an empty temporary HOME/workspace, explicit selected authentication and a private
 reference file. It does not launch Codex or adopt/copy authentication. Strict

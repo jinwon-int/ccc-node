@@ -278,6 +278,67 @@ class TranscriptMessage:
 
 
 @dataclass(frozen=True, slots=True)
+class SnapshotSpan:
+    """The journal bytes ``[start, end)`` one resumable snapshot read (#3402).
+
+    ``anchor`` is the SHA-256 of the last journal row before ``end``: a later
+    read continues at ``end`` only while that row is still there. ``more`` says
+    settled rows were left for the next job.
+    """
+
+    start: int
+    end: int
+    anchor: str
+    more: bool
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.start) is not int
+            or type(self.end) is not int
+            or not 0 <= self.start <= self.end
+        ):
+            raise ValueError("invalid snapshot span offsets")
+        if not isinstance(self.anchor, str) or not _SHA256_RE.fullmatch(self.anchor):
+            raise ValueError("invalid snapshot span anchor")
+        if type(self.more) is not bool:
+            raise ValueError("invalid snapshot span more flag")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "start": self.start,
+            "end": self.end,
+            "anchor": self.anchor,
+            "more": self.more,
+        }
+
+    @classmethod
+    def from_dict(cls, value: object) -> SnapshotSpan:
+        if not isinstance(value, Mapping):
+            raise ValueError("snapshot span must be an object")
+        # __post_init__ rejects a missing or mistyped field.
+        return cls(
+            value.get("start"),  # type: ignore[arg-type]
+            value.get("end"),  # type: ignore[arg-type]
+            value.get("anchor"),  # type: ignore[arg-type]
+            value.get("more"),  # type: ignore[arg-type]
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotResume:
+    """Where a resumable read starts.
+
+    With ``offset``/``anchor`` it continues exactly there. Without them, or when
+    the anchor row is gone, it starts after the rows already captured at
+    ``since``. All ``None`` means the thread was never read: start at the top.
+    """
+
+    offset: int | None = None
+    anchor: str | None = None
+    since: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class CodexTranscriptSnapshot:
     thread_hash: str
     last_turn_id: str | None
@@ -285,6 +346,7 @@ class CodexTranscriptSnapshot:
     byte_count: int
     truncated: bool
     captured_at: str
+    span: SnapshotSpan | None = None
 
     def __post_init__(self) -> None:
         if not _SHA256_RE.fullmatch(self.thread_hash):
@@ -301,8 +363,13 @@ class CodexTranscriptSnapshot:
         if not self.captured_at:
             raise ValueError("captured_at must not be empty")
 
+    @property
+    def nothing_new(self) -> bool:
+        """A resumed read proved there was no new text; no provider call is due."""
+        return self.span is not None and not self.messages
+
     def to_dict(self) -> dict[str, Any]:
-        return {
+        value: dict[str, Any] = {
             "thread_hash": self.thread_hash,
             "last_turn_id": self.last_turn_id,
             "messages": [message.to_dict() for message in self.messages],
@@ -310,6 +377,9 @@ class CodexTranscriptSnapshot:
             "truncated": self.truncated,
             "captured_at": self.captured_at,
         }
+        if self.span is not None:
+            value["span"] = self.span.to_dict()
+        return value
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> CodexTranscriptSnapshot:
@@ -343,6 +413,9 @@ class CodexTranscriptSnapshot:
             byte_count,
             truncated,
             captured_at,
+            SnapshotSpan.from_dict(value["span"])
+            if value.get("span") is not None
+            else None,
         )
 
 

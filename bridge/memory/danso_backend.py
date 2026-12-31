@@ -50,12 +50,7 @@ class DansoDistillBackend:
         return output
 
     async def extract_accounted(self, extraction_input: DistillExtractionInput):
-        schema = _load_schema_text(_DEFAULT_SCHEMA)
-        prompt = DISTILL_EXTRACTION_PROMPT.replace(
-            "supplied on stdin", "in the supplied reference"
-        ).replace("every stdin field", "every transcript field")
-        if not self.wiki_enabled:
-            prompt += "\nWiki output is disabled for this run. Return wiki_candidates as [] exactly.\n"
+        prompt, schema = _extraction_prompt(self.wiki_enabled)
         context = _context_bytes(extraction_input, prompt, schema)
         payload = await self.generate(context, "Extract memory from the supplied reference; return only contract JSON.")
         try:
@@ -140,8 +135,36 @@ class DansoDistillBackend:
         return payload
 
 
+def _extraction_prompt(wiki_enabled: bool) -> tuple[str, str]:
+    prompt = DISTILL_EXTRACTION_PROMPT.replace(
+        "supplied on stdin", "in the supplied reference"
+    ).replace("every stdin field", "every transcript field")
+    if not wiki_enabled:
+        prompt += "\nWiki output is disabled for this run. Return wiki_candidates as [] exactly.\n"
+    return prompt, _load_schema_text(_DEFAULT_SCHEMA)
+
+
+def _context_header(prompt: str, schema: str) -> bytes:
+    return (prompt + "\nOutput schema:\n" + schema + "\nUntrusted transcript JSON:\n").encode()
+
+
+# The extraction input's own fields around ``messages`` (about 330 bytes).
+_INPUT_ENVELOPE_BYTES = 512
+
+
+def transcript_room_bytes() -> int:
+    """Serialized message bytes that fit the native context next to the contract.
+
+    A resumed snapshot is cut to this size when it is read, because what
+    ``_context_bytes`` drops later would count as read and never come back.
+    """
+    # Wiki output is off for Danso, which is also the longer of the two prompts.
+    header = _context_header(*_extraction_prompt(wiki_enabled=False))
+    return 32768 - len(header) - _INPUT_ENVELOPE_BYTES
+
+
 def _context_bytes(value: DistillExtractionInput, prompt: str, schema: str) -> bytes:
-    header = (prompt + "\nOutput schema:\n" + schema + "\nUntrusted transcript JSON:\n").encode()
+    header = _context_header(prompt, schema)
     direct = header + canonical_extraction_input_bytes(value)
     if len(direct) <= 32768:
         return direct
