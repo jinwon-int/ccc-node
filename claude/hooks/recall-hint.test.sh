@@ -36,6 +36,9 @@ live
 out="$(run '우리 지난번에 돌리던 색인 어디까지 갔어?')"
 ok "recall cue on a live gotgan store → hint (valid hook JSON)" 'hinted "$out"'
 ok "hint names the gotgan search command, not MemPalace" '[[ "$out" == *"gotgan.py search"* && "$out" != *empalace* ]]'
+bytes() { printf '%s' "$1" | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"].encode()))'; }
+ok "#3401 hint says what to do when nothing is found, and fits the 1,024 bytes a Danso turn keeps for it" \
+  '[[ "$out" == *"--also"* && "$out" == *"--since 2w"* ]] && [ "$(bytes "$out")" -le 940 ]'
 ok "ledger row written" '[ "$(wc -l <"$ST/hints.jsonl")" = 1 ]'
 ok "ledger is body-free (no prompt words)" '! grep -q -e 색인 -e 지난번 "$ST/hints.jsonl"'
 ok "ledger row fields" 'python3 -I -c "import json,sys; r=json.loads(open(sys.argv[1]).readline()); sys.exit(0 if set(r)=={\"ts\",\"session\",\"cue\",\"tool\"} and r[\"tool\"]==\"gotgan\" and r[\"session\"]==\"s1\" else 1)" "$ST/hints.jsonl"'

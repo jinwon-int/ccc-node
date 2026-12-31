@@ -42,6 +42,7 @@ async def test_recall_question_gets_the_gotgan_line_and_other_messages_do_not(no
     text = await hint.recall_hint(node, RECALL)
     assert text.startswith(hint.HEADING + "🧭")
     assert "gotgan.py search" in text
+    assert "--also" in text
     assert await hint.recall_hint(node, "머지 전에 확인해줘") == ""
     assert await hint.recall_hint(node, "[external_event: detached_job terminal=success] 지난번 작업") == ""
     assert await hint.recall_hint(node, "") == ""

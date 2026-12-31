@@ -107,6 +107,68 @@ python3 $G show 5071 -B 10 -A 20
   neighbours from the same transcript, personal numbers masked. A transcript
   that was rewritten and read again gets new numbers.
 
+## Asking in several wordings (#3401)
+
+The index looks for the words of the question. Someone who remembers a matter
+only vaguely uses other words than the conversation did. The agent that calls
+the search can guess those words, so it can pass them along:
+
+```bash
+python3 $G search "<the question, or its words>" -n 5            # first, as before
+python3 $G search "<the question>" -n 5 \
+  --also "<other words>" --also "<the technical term>" --also "<the English name>"
+python3 $G search "<the question>" --also "<other words>" --since 2w   # "around last week"
+```
+
+- Every wording is searched with the same filters, and the scores of a message
+  are added up. A message several wordings point at rises.
+- The best hit of the question as asked stays first. The rules for near-copies
+  and for two places per conversation apply to the merged list.
+- The vector score, where a node has it, is taken for the question only.
+- Search once without `--also`. Use it when that finds nothing useful. For a
+  question with the right words it adds nothing.
+- Turn "around last week" into `--since 2w`, "early December" into `--since` and
+  `--until`. Leave room at both ends. When nothing fits, widen the range before
+  concluding that there is no record: a wrong range hides the message for good.
+
+### Measured (2027-01-01)
+
+Three nodes with 35,709 to 45,146 messages, none of them used to choose the
+method. A model wrote a vague and a clear question for each sampled message and
+four other wordings per question, on the node itself. A hit is that very message,
+not only its conversation. No vectors. The method was fixed before this run.
+
+| | 360 vague: first | top 5 | 95% interval of the change | 360 clear: first | top 5 | 95% interval of the change |
+|---|---|---|---|---|---|---|
+| the question alone | 0.053 | 0.092 | | 0.725 | 0.903 | |
+| one other wording instead | 0.056 | 0.125 | -0.003 to +0.072 | 0.442 | 0.653 | -0.300 to -0.203 |
+| the question, `--also` twice | 0.053 | 0.175 | +0.056 to +0.117 | 0.725 | 0.878 | -0.053 to +0.003 |
+| **the question, `--also` four times** | 0.053 | **0.200** | +0.075 to +0.144 | 0.725 | 0.889 | -0.036 to +0.008 |
+| the question, one week given | 0.094 | 0.219 | +0.092 to +0.164 | 0.750 | 0.908 | 0.000 to +0.014 |
+| **four times `--also`, one week given** | 0.094 | **0.389** | +0.250 to +0.344 | 0.750 | 0.906 | -0.022 to +0.028 |
+
+- Every node gained on vague questions: 0.076 to 0.197, 0.125 to 0.242, 0.074 to
+  0.157. On clear ones each lost 0.007 to 0.027.
+- Asking once first and adding wordings only when the message was not in the first
+  five gives 0.206 for vague and 0.919 for clear questions. That is the way
+  the recall hint describes.
+- The week always held the message; its middle was off by up to three days.
+  Someone who remembers the wrong week gets less than this.
+- Four more wordings take 77 to 129 ms (median) instead of 22 to 36 ms.
+- Four of five vague questions still miss without a date. The same model wrote the
+  questions and the wordings, which may flatter the method. Whether an agent
+  then answers correctly was not measured.
+
+Tried on one more node before (217 vague, 217 clear questions) and left out:
+
+| Way to merge | Vague, top 5 (0.115 alone) | Clear, top 5 (0.903 alone) |
+|---|---|---|
+| Add up the scores, no place kept for the question | 0.272 | 0.843 |
+| **... and keep its first hit (chosen)** | 0.276 | 0.880 |
+| ... and keep its first two hits | 0.244 | 0.889 |
+| Add up ranks (RRF, k = 60) | worse than adding scores | |
+| One search with all the words in one line | 0.13 to 0.18 | |
+
 ## What is kept out
 
 - Credentials are replaced before a message is stored, with the rules of

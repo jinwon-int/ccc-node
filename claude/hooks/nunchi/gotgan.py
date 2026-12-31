@@ -22,9 +22,10 @@ Search scores a message by four signals, each scaled to 0..1: BM25 of the
 message, BM25 of its conversation, the share of the question's words (weighted
 by rarity) the message really contains, and the share it holds close together.
 Near-copies are folded and
-one conversation holds at most ``PER_SESSION`` places. Output lines mirror the
-excerpt lines nunchi.py already feeds to dialectic, so the caller is
-backend-agnostic. The part of the caller's own conversation that is still in
+one conversation holds at most ``PER_SESSION`` places. ``--also`` adds up the
+scores of several wordings; the best hit of the question itself stays first.
+Output lines mirror the excerpt lines nunchi.py already feeds to dialectic, so
+the caller is backend-agnostic. The part of the caller's own conversation that is still in
 its context is left out (``--own`` brings it back). A danso bridge that keeps
 a journal folder per room gets the same split here: a search from one room does
 not show another room's text (#3339). How these were chosen, and
@@ -33,8 +34,8 @@ what was tried and dropped: ``docs/gotgan-search.md``.
 Usage:
   gotgan.py index <claude|codex|piri> <transcript-dir> [--scope S]
   gotgan.py index danso <danso-state-dir>          # its journal folders only
-  gotgan.py search <query> [-n N] [--since T] [--until T] [--role user|agent]
-                   [--width N] [--scope S] [--own] [--json]
+  gotgan.py search <query> [--also WORDS]... [-n N] [--since T] [--until T]
+                   [--role user|agent] [--width N] [--scope S] [--own] [--json]
   gotgan.py show <number> [-B N] [-A N] [--json]   # the messages around a hit
   gotgan.py status
   gotgan.py prune            # drop already-indexed harness/self-prompt rows
@@ -847,9 +848,11 @@ def _limits(scope="", own=None, since=None, until=None, role=None, rooms=None):
     return sql, args
 
 
-def search(query, n=3, scope="", path=None, width=EXCERPT, own=False, **asked):
+def search(query, n=3, scope="", path=None, width=EXCERPT, own=False, also=(), **asked):
     """The ``n`` best messages. ``own`` also searches what the caller still has in context.
 
+    ``also`` holds the same question in other words: every wording is searched
+    and a message's scores are added up (#3401).
     ``asked`` narrows the search before anything is ranked: ``since`` and
     ``until`` (UTC times, see ``when``) and ``role`` (user or agent).
     """
@@ -857,54 +860,42 @@ def search(query, n=3, scope="", path=None, width=EXCERPT, own=False, **asked):
         return []
     c = connect_ro(path)
     try:
-        return _search(c, query, n, scope, width, own, **asked)
+        return _search(c, query, n, scope, width, own, also, **asked)
     finally:
         c.close()
 
 
-def _search(c, query, n, scope, width, own=False, **asked):
+def _search(c, query, n, scope, width, own=False, also=(), **asked):
+    also = [text for text in dict.fromkeys(also) if text.strip() and text != query]
     if not _has(c, "tok"):
-        if any(asked.values()):
-            raise SystemExit("gotgan: 옛 형식 저장소는 거르기를 지원하지 않습니다. 다음 갱신 때 새 형식으로 바뀝니다.")
+        if also or any(asked.values()):
+            raise SystemExit("gotgan: 옛 형식 저장소는 거르기와 여러 표현 찾기를 지원하지 않습니다. 다음 갱신 때 새 형식으로 바뀝니다.")
         return _search_v1(c, query, n, scope)
     total = c.execute("SELECT MAX(id) FROM chunks").fetchone()[0]
     if not total:
         return []
-    seen = {}                                   # token -> messages that hold it
-    for tok in dict.fromkeys(_query_tokens(query)):
-        row = c.execute("SELECT doc FROM tokv WHERE term=?", (tok,)).fetchone()
-        if row:
-            seen[tok] = row[0]
-        elif _HEX.fullmatch(tok):               # may still start a longer commit id
-            seen[tok] = 1
-    picked = _picked(seen)
     journal = _danso_journal()
     mine = None if own else _own_talk(c, journal)
     limits = _limits(scope, mine, rooms=_asking_rooms(journal), **asked)
-    scores = _message_scores(c, picked, limits)
+    hidden = mine[0] if mine and not mine[1] else None
+    # the vector score is for the question as asked: it needs no other wording
     alike = gotgan_vectors.nearest(c, query, limits, CANDIDATES)
-    for rid, value in alike.items():
-        scores[rid] = scores.get(rid, 0.0) + gotgan_vectors.WEIGHT * value
-    if not scores:
-        return []
-    rows = {r[0]: r for r in c.execute(
-        f"SELECT id, provider, session, ts, role, body FROM chunks WHERE id IN "
-        f"({','.join('?' * len(scores))})", tuple(scores))}
-    talk = _conversation_scores(c, picked, mine[0] if mine and not mine[1] else None) if picked else {}
-    words = _word_weights(query, seen, total)
-    whole = sum(weight for _forms, weight in words) or 1.0
-    for rid, r in list(rows.items()):
-        body = r[5].lower()
-        share = sum([w for forms, w in words if any([f in body for f in forms])]) / whole
-        if not share and rid not in alike:   # shares syllables with the question, not a word
-            del rows[rid]
-            continue
-        near, _at, held = _together(_marks(body, words), NEAR)
-        scores[rid] += (talk.get(r[2] or "", 0.0) + WORD_SHARE * share
-                        + (NEAR_SHARE * near / whole if held > 1 else 0.0)
-                        + RECENCY_SHARE * _recency(r[3]) / RECENCY_WEIGHT)
+    scores, rows, words = _scored(c, query, total, limits, hidden, alike)
+    order = sorted(rows, key=lambda k: -scores[k])
+    if also:
+        # a message one wording dropped (no whole word) brings no score from it
+        first, words, fused = order[:1], dict(words), {rid: scores[rid] for rid in rows}
+        for text in also:
+            more, found, other = _scored(c, text, total, limits, hidden, {})
+            rows.update(found)
+            words.update(other)
+            for rid in found:
+                fused[rid] = fused.get(rid, 0.0) + more[rid]
+        scores, words = fused, list(words.items())
+        # the best answer to the question as asked keeps its place
+        order = first + sorted(rows.keys() - set(first), key=lambda k: (-scores[k], k))
     out, held, copies = [], {}, set()
-    for rid in sorted(rows, key=lambda k: -scores[k]):
+    for rid in order:
         _id, provider, session, ts, role, body = rows[rid]
         copy = " ".join(body[:400].split())
         if held.get(session, 0) >= PER_SESSION or copy in copies:
@@ -917,6 +908,40 @@ def _search(c, query, n, scope, width, own=False, **asked):
         if len(out) == n:
             break
     return out
+
+
+def _scored(c, query, total, limits, hidden, alike):
+    """``(scores, rows, words)`` of the candidates for one wording of a question."""
+    seen = {}                                   # token -> messages that hold it
+    for tok in dict.fromkeys(_query_tokens(query)):
+        row = c.execute("SELECT doc FROM tokv WHERE term=?", (tok,)).fetchone()
+        if row:
+            seen[tok] = row[0]
+        elif _HEX.fullmatch(tok):               # may still start a longer commit id
+            seen[tok] = 1
+    picked = _picked(seen)
+    words = _word_weights(query, seen, total)
+    scores = _message_scores(c, picked, limits)
+    for rid, value in alike.items():
+        scores[rid] = scores.get(rid, 0.0) + gotgan_vectors.WEIGHT * value
+    if not scores:
+        return {}, {}, words
+    rows = {r[0]: r for r in c.execute(
+        f"SELECT id, provider, session, ts, role, body FROM chunks WHERE id IN "
+        f"({','.join('?' * len(scores))})", tuple(scores))}
+    talk = _conversation_scores(c, picked, hidden) if picked else {}
+    whole = sum(weight for _forms, weight in words) or 1.0
+    for rid, r in list(rows.items()):
+        body = r[5].lower()
+        share = sum([w for forms, w in words if any([f in body for f in forms])]) / whole
+        if not share and rid not in alike:   # shares syllables with the question, not a word
+            del rows[rid]
+            continue
+        near, _at, held = _together(_marks(body, words), NEAR)
+        scores[rid] += (talk.get(r[2] or "", 0.0) + WORD_SHARE * share
+                        + (NEAR_SHARE * near / whole if held > 1 else 0.0)
+                        + RECENCY_SHARE * _recency(r[3]) / RECENCY_WEIGHT)
+    return scores, rows, words
 
 
 def _short_ids(word):
@@ -1144,6 +1169,8 @@ def _parser():
     a.add_argument("--scope", default="")
     s = sub.add_parser("search")
     s.add_argument("query")
+    s.add_argument("--also", action="append", default=[], metavar="WORDS",
+                   help="the same question in other words; repeat it, 2 to 4 help most")
     s.add_argument("-n", type=int, default=3)
     s.add_argument("--scope", default="")
     s.add_argument("--since", type=_time(False), help="2026-12-20, today, yesterday, 12h, 2d, 1w")
@@ -1169,7 +1196,7 @@ def main(argv=None):
     if args.cmd == "index":
         print(json.dumps(index_dir(args.provider, args.dir, args.scope), ensure_ascii=False))
     elif args.cmd == "search":
-        hits = search(args.query, args.n, args.scope, width=args.width, own=args.own,
+        hits = search(args.query, args.n, args.scope, width=args.width, own=args.own, also=args.also,
                       since=args.since, until=args.until, role=args.role)
         print(json.dumps(hits, ensure_ascii=False) if args.json else "\n".join(format_lines(hits, True)))
         if hits and not args.json:

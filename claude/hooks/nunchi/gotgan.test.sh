@@ -322,6 +322,33 @@ ok "show -B/-A set how many, and stop at the ends" '[ "$(python3 "$GG" show "$nu
 ok "show of an unknown number is empty, rc 1" 'out="$(python3 "$GG" show 99999999)"; [ $? = 1 ] && [ -z "$out" ]'
 ok "words said together outrank the same words far apart" '[ "$(hits "천왕성 망원경 렌즈" 1)" = near ]'
 
+# ---- 6f-3. one question in several wordings (#3401) ----------------------------------
+python3 - "$TMP/claude/v2" <<'PY'
+import json, sys
+root = sys.argv[1]
+def w(name, *rows):
+    with open(f"{root}/{name}.jsonl", "w", encoding="utf-8") as fh:
+        for ts, text in rows:
+            fh.write(json.dumps({"type": "user", "sessionId": name, "timestamp": ts, "message": {"content": text}},
+                                ensure_ascii=False) + "\n")
+w("asked", ("2026-10-02T00:00:00Z", "금성탐사 일정표 초안"))
+w("worded", ("2026-10-20T00:00:00Z", "샛별관측 로켓발사 계획서"))
+w("fits1", ("2026-10-02T00:00:00Z", "수정렌즈 받침대 연마"))
+w("fits2", ("2026-10-02T00:00:00Z", "받침대 덮개 조립"))
+w("fits3", ("2026-10-02T00:00:00Z", "수정렌즈 덮개 도색"))
+w("in-all", ("2026-10-02T00:00:00Z", "수정렌즈 받침대 덮개"))
+w("crowd", *[("2026-10-02T00:00:00Z", f"샛별관측 {i}번째 기록") for i in range(5)])
+PY
+python3 "$GG" index claude "$TMP/claude" >/dev/null
+also() { python3 "$GG" search "$@" -n 10 --json | python3 -c "import json,sys; print(' '.join(h['session'] for h in json.load(sys.stdin)))"; }
+ok "a wording finds what the question misses" '[ "$(also 금성탐사)" = asked ] && also 금성탐사 --also 샛별관측 | qgrep worded'
+ok "the best hit of the question stays first, whatever the wordings agree on" '[ "$(also 금성탐사 --also "샛별관측 로켓발사" --also "로켓발사 계획서" | cut -d" " -f1,2)" = "asked worded" ]'
+ok "a message every wording half fits comes before the ones that fit a single wording" '[ "$(also "수정렌즈 받침대 연마" | cut -d" " -f1)" = fits1 ] && [ "$(also 없는낱말임 --also "수정렌즈 받침대 연마" --also "받침대 덮개 조립" --also "수정렌즈 덮개 도색" | cut -d" " -f1)" = in-all ]'
+ok "one conversation still holds at most two places" '[ "$(also 금성탐사 --also "샛별관측 기록" --also "번째 기록" | tr " " "\n" | grep -c "^crowd$")" = 2 ]'
+ok "the filters hold for every wording" '[ "$(also 금성탐사 --also 샛별관측 --also 로켓발사 --since 2026-10-15)" = worded ]'
+ok "a blank or repeated wording changes nothing" '[ "$(python3 "$GG" search 금성탐사 --json)" = "$(python3 "$GG" search 금성탐사 --also "" --also " " --also 금성탐사 --json)" ]'
+ok "the excerpt shows the words of the wording that found it" 'python3 "$GG" search 없는낱말임 --also 꼬리표식 -n 1 2>/dev/null | qgrep 꼬리표식'
+
 # ---- 6f'. what must not leave (or enter) the store --------------------------------
 # Built at run time, so no secret-like or phone-like literal is committed.
 FAKE_KEY="gh""p_$(printf 'a1B2%.0s' 1 2 3 4 5 6 7 8)"
@@ -383,7 +410,7 @@ PY
 u() { GOTGAN_DB="$TMP/up/nh/gotgan.db" python3 "$GG" "$@"; }
 tables() { python3 -c "import sqlite3,sys; print(' '.join(sorted(r[0] for r in sqlite3.connect(sys.argv[1]).execute(\"SELECT name FROM sqlite_master WHERE name IN ('tok','stok','chunks_tri','chunks_bi')\"))))" "$TMP/up/nh/gotgan.db"; }
 ok "a v1 store is searched as it is, and not changed by a search" 'grep -q "배정 문의" <<<"$(u search 배정)" && [ "$(tables)" = "chunks_bi chunks_tri" ]'
-ok "a v1 store refuses filters instead of ignoring them" '! u search 배정 --role user >/dev/null 2>&1'
+ok "a v1 store refuses filters and other wordings instead of ignoring them" '! u search 배정 --role user >/dev/null 2>&1 && ! u search 배정 --also 문의 >/dev/null 2>&1'
 ok "status reads a v1 store" 'u status | qgrep "\"schema\": \"1\""'
 ok "an upgrade cut short leaves the v1 store usable" 'GOTGAN_DB="$TMP/up/nh/gotgan.db" python3 - "$HERE" <<PY && [ "$(tables)" = "chunks_bi chunks_tri" ] && grep -q "배정 문의" <<<"$(u search 배정)"
 import sys
