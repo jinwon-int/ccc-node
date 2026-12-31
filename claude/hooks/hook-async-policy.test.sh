@@ -3,7 +3,7 @@
 #
 # An async hook cannot block, and its additionalContext arrives a turn late, so
 # only record-only hooks (no stdout) may be async. Hooks that warn or report
-# (tool-streak, agent-trust-watch, post-edit-lint) must stay synchronous. Both
+# (tool-streak, agent-trust-watch, post-edit-lint, skill-action-hint) must stay synchronous. Both
 # registration files (settings overlay and plugin hooks.json) must agree.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -31,7 +31,7 @@ plugin="$(table "$PLUGIN")"
 ok "both registration files declare the same hooks and async flags" '[ -n "$overlay" ] && [ "$overlay" = "$plugin" ]'
 ok "async hooks are exactly audit.sh and skill-usage-log.sh" \
   '[ "$(awk "\$NF==\"true\"{print \$1, \$2}" <<<"$overlay")" = "$(printf "PostToolUse audit.sh\nPostToolUse skill-usage-log.sh")" ]'
-for h in tool-streak.sh agent-trust-watch.sh post-edit-lint.sh; do
+for h in tool-streak.sh agent-trust-watch.sh post-edit-lint.sh skill-action-hint.sh; do
   ok "$h stays synchronous (it emits context)" "grep -qx \"PostToolUse $h\\( PostToolUse\\)\\? false\" <<<\"\$overlay\""
 done
 
