@@ -172,9 +172,11 @@ seed constraint user "DATED-RULE 지난해 규칙"
 seed context node "DATED-BROKEN 시각을 읽을 수 없는 행"
 python3 - "$NUNCHI_DB" <<'PY'
 import sqlite3, sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 c = sqlite3.connect(sys.argv[1])
-year = datetime.now(timezone.utc).year
+# The assembler runs with TZ=Asia/Seoul below, so "this year" is Seoul's: with
+# the UTC year this failed on January 1 from 00:00 to 09:00 KST.
+year = datetime.now(timezone(timedelta(hours=9))).year
 for mark, at in (("DATED-DECISION", f"{year}-06-15T16:30:00+00:00"),
                  ("DATED-PROGRESS", f"{year}-06-15T14:30:00+00:00"),
                  ("DATED-RULE", f"{year - 1}-06-15T03:00:00+00:00"),
@@ -183,7 +185,7 @@ for mark, at in (("DATED-DECISION", f"{year}-06-15T16:30:00+00:00"),
 c.commit()
 PY
 # shellcheck disable=SC2034  # read via eval inside ok()
-last_year="$(($(date -u +%Y) - 1))"
+last_year="$(($(TZ=Asia/Seoul date +%Y) - 1))"
 TZ=Asia/Seoul run_asm 8192 ""
 ok "F-08b fact lines end with the local record date" \
   'grep -q "DATED-DECISION 이번 해 기록 (06-16 기록)$" <<<"$ASM" && grep -q "DATED-PROGRESS 머지 대기 중 (06-15 기록)$" <<<"$ASM"'
