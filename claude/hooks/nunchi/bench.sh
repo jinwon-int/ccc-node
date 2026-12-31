@@ -92,6 +92,11 @@ if [ "${CCC_NUNCHI_AUDIENCE_SCOPED:-0}" = 1 ] \
     *) [ "$max_scopes" -ge 1 ] && [ "$max_scopes" -le 64 ] || max_scopes=64 ;;
   esac
   rc=0
+  # gotgan keeps one store per node with the room written on each message, so a
+  # child that only gets the room's NUNCHI_HOME looks for a store that is not
+  # there and grades every question without excerpts (0 of 48, #2885).
+  # Hand it the node's store together with the room it may read.
+  node_gotgan="${GOTGAN_DB:-${NUNCHI_HOME:-$HOME/.nunchi}/gotgan.db}"
   while IFS= read -r scope_root; do
     # Bench a scope only once it has a fact store. A scope that has never
     # ingested would otherwise emit a full sheet of "기록 없음" and be counted
@@ -106,6 +111,8 @@ if [ "${CCC_NUNCHI_AUDIENCE_SCOPED:-0}" = 1 ] \
       NUNCHI_HOME="$scope_root/nunchi" \
       NUNCHI_DB="$scope_root/nunchi/facts.db" \
       NUNCHI_SNAPSHOT="$scope_root/nunchi/snapshot.md" \
+      GOTGAN_DB="$node_gotgan" \
+      GOTGAN_ROOM="$scope" \
       bash "$0" || rc=1
   done < <(python3 - "$audience_root" "$max_scopes" <<'PY'
 import os

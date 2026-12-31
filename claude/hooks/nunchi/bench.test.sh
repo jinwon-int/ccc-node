@@ -591,8 +591,10 @@ if cmd == "metrics":
     print("stub metrics")
 else:
     print("DBSEEN=" + os.environ.get("NUNCHI_DB", "unset"))
+    print("GOTGANSEEN=" + os.environ.get("GOTGAN_DB", "unset") + " ROOM=" + os.environ.get("GOTGAN_ROOM", "unset"))
 PY
 
+env -u GOTGAN_DB -u GOTGAN_ROOM \
 HOME="$s_home" CCC_STATE_DIR="$s_state" NUNCHI_HOME="$s_unscoped" \
   NUNCHI_BENCH_QSET="$s_hooks/bench-qset.tsv" CCC_NODE=scoped-node \
   CCC_NUNCHI_AUDIENCE_SCOPED=1 CCC_NUNCHI_AUDIENCE_ROOT="$s_root" \
@@ -612,6 +614,9 @@ ok "the private scope is graded against its own DB, not \$HOME/.nunchi" \
   'grep -q "DBSEEN=$s_priv/nunchi/facts.db" "$s_priv_out"'
 ok "the shared scope is graded against its own DB" \
   'grep -q "DBSEEN=$s_shared/nunchi/facts.db" "$s_shared_out"'
+ok "each scope searches the node's gotgan store, limited to its own room" \
+  'grep -q "GOTGANSEEN=$s_unscoped/gotgan.db ROOM=${s_priv##*/}$" "$s_priv_out" \
+   && grep -q "GOTGANSEEN=$s_unscoped/gotgan.db ROOM=shared$" "$s_shared_out"'
 ok "a scope that has never ingested is skipped, not scored as failure" \
   '[ -z "$(find "$s_root/private-$(printf "b%.0s" $(seq 32))/nunchi" -name "bench-*.md" -print -quit)" ]'
 ok "each sheet records its opaque scope and kind, and no fact bodies" \
