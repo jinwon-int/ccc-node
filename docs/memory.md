@@ -570,8 +570,9 @@ get?") is answered from the Wiki and nunchi even when the transcript would
 settle it. `hooks/recall-hint.sh` (`UserPromptSubmit`, after the skill router)
 is the push side for that one decision. When the operator's own words carry a
 recall cue (「지난번」, 「뭐였지」, 「전에 … 했던」, 「어제 … 했는데」, "last
-time", …) it injects one line naming the search command. Nothing is searched or
-invoked, and the Wiki-first order is unchanged.
+time", …) it injects one line naming the search command, and what to do when it
+finds nothing: add other wordings (`--also`) or narrow the time (`--since`, #3401).
+Nothing is searched or invoked, and the Wiki-first order is unchanged.
 
 It is on only where the gotgan store exists and its managed refresh finished
 within the last 48 hours. It stays silent for unattended print runs

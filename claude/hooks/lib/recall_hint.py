@@ -199,7 +199,8 @@ def suggest(raw: str) -> str:
     _bump_seen(True)
     _append_hint(str(hook.get("session_id") or ""), cue[0], "gotgan")
     line = (f"🧭 회상 신호(「{cue[1]}」): 지난 세션의 대화 원문이 필요하면 곳간에서 `{SEARCH}`로 찾아볼 수 있습니다. "
-            "글자로 찾으므로 고유한 낱말을 넣습니다. Wiki 우선 순서는 그대로이고, 결과는 그 시점 원문이라 운영 단정 전에 라이브로 다시 확인합니다.")
+            "글자로 찾으므로 고유한 낱말을 넣습니다. 안 나오면 `--also \"<다른 표현>\"`을 2~4개 붙여 다시 찾고, "
+            "「지난주쯤」 같은 말은 `--since 2w`로 좁힙니다(그래도 없으면 기간을 넓힙니다). Wiki 우선 순서는 그대로이고, 결과는 그 시점 원문이라 운영 단정 전에 라이브로 다시 확인합니다.")
     return json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": line}},
                       ensure_ascii=False)
 
