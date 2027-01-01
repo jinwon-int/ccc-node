@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -187,6 +188,62 @@ class MineTest(unittest.TestCase):
             self.assertEqual(mine.main(["node", "--json", "--node", "n1", "--days", "36500"]), 0)
         self.assertEqual(json.loads(out.getvalue())["rows"][0]["target"], "tool.py")
         self.assertEqual(before, sorted((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in self.root.iterdir()))
+
+    def prompts(self, session: str, texts: list, days_ago: float = 1, **row: object) -> None:
+        stamp = (NOW - timedelta(days=days_ago)).isoformat().replace("+00:00", "Z")
+        with open(self.root / f"{session}.jsonl", "a", encoding="utf-8") as out:
+            for text in texts:
+                self.serial += 1
+                out.write(json.dumps({"type": "user", "entrypoint": "sdk-py", "uuid": f"u{self.serial}", "sessionId": session,
+                                      "timestamp": stamp, "message": {"content": text}, **row}, ensure_ascii=False) + "\n")
+        os.utime(self.root / f"{session}.jsonl", (NOW.timestamp(), NOW.timestamp()))
+
+    def owner_rows(self) -> dict:
+        return {r["error"]: (r["fails"], r["sessions"]) for r in self.report()["rows"] if r["target"] == mine.OWNER}
+
+    def test_owner_messages_are_counted_by_kind(self) -> None:
+        self.prompts("s1", ["한국어로 해 줘", "계속 진행", "버블 다 보고서형태로 다시 줘", "현황판 갱신하자"])
+        self.prompts("s1", ["한국어로 해 줘"], days_ago=2)
+        self.assertEqual(self.owner_rows(), {"answer in Korean": (2, 2), "keep going": (1, 1), "send it again": (1, 1),
+                                             "use the report format": (1, 1)})
+        self.assertEqual(sum(self.report()["uses"][mine.OWNER].values()), 5)
+
+    def test_only_what_the_owner_typed_counts(self) -> None:
+        self.prompts("s1", ["<task-notification>한국어로", "[external_event: x] 한국어로", "1. (권장) 한국어로 답하기",
+                            "> 한국어로 해 줘", "한국어로 " + "가" * mine.OWNER_MAX])
+        self.prompts("s2", ["한국어로 해 줘"], isMeta=True)
+        self.prompts("s3", ["한국어로 해 줘"], entrypoint="cli")
+        self.assertEqual(self.owner_rows(), {})
+
+    def test_quoted_message_in_a_reply_is_dropped(self) -> None:
+        head = "[답장 대상 #12 · 이름]\n"
+        self.prompts("s1", [head + "한국어로 쓰겠습니다.\n\n좋아", head + "결과입니다.\n\n다시 보내줘"])
+        self.assertEqual(self.owner_rows(), {"send it again": (1, 1)})
+
+    def test_owner_rows_survive_the_cut_and_come_first(self) -> None:
+        self.prompts("s1", ["계속 진행"] * 2)
+        self.prompts("s2", ["계속 진행"])
+        for session in ("a", "b"):
+            self.log(session, [(WRONG, True, REFUSED)] * 5)
+        report = self.report()
+        self.assertEqual(json.loads(mine.pack(report, limit=len(mine.pack({**report, "rows": report["rows"][:1]})) + 5))["rows"][0]["target"],
+                         mine.OWNER)
+        shown = mine.fleet_report([self.packed()], [], [])["candidates"]
+        self.assertEqual([c["target"] for c in shown], [mine.OWNER, "tool.py"])
+
+    def test_correction_notes_are_counted_without_their_text(self) -> None:
+        path = self.root / "facts.db"
+        with mock.patch.dict(os.environ, {"NUNCHI_DB": str(path)}):
+            self.assertIsNone(self.report()["correction_notes"])
+            with contextlib.closing(sqlite3.connect(path)) as db, db:
+                db.execute("CREATE TABLE peer_facts (kind TEXT, fact TEXT, evidence TEXT, created_at TEXT)")
+                db.executemany("INSERT INTO peer_facts VALUES (?, 'SECRET', ?, ?)", [
+                    ("correction", "s1", "2026-06-19T01:00:00+00:00"), ("correction", "s1", "2026-06-19T05:00:00+00:00"),
+                    ("correction", "s2", "2026-06-19T01:00:00+00:00"), ("fact", "s3", "2026-06-19T01:00:00+00:00"),
+                    ("correction", "s4", "2026-01-01T01:00:00+00:00")])
+            packed = mine.pack(self.report())
+        self.assertEqual(json.loads(packed)["correction_notes"], 2)
+        self.assertNotIn("SECRET", packed)
 
     def test_shipped_fixes_are_readable(self) -> None:
         fixes = mine.load_fixes(mine.DEFAULT_FIXES)

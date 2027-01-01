@@ -16,6 +16,12 @@ One-off failures are only counted. A command that failed without printing an
 error (``grep`` without a match, ``git diff --exit-code``) is not a failure
 here; it is counted under ``no_error_text``.
 
+The same table also holds what the owner had to say again in the chat bridge
+(target ``(owner message)``): "answer in Korean", "send it again". Only the kind
+and the count leave the log. Notes of kind ``correction`` in nunchi, where a
+session wrote down that it had been wrong, are counted and not sorted: on the
+notes that were read, keywords put most of them in no kind or in a wrong one.
+
 READ-ONLY, and body-free: rows carry command shapes (``gh pr view``), error
 lines with names, paths, quotes, numbers and Korean text masked, option names
 and counts. Command lines, file names outside scripts and conversation text
@@ -31,11 +37,13 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import fnmatch
 import json
 import os
 import re
 import socket
+import sqlite3
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -52,6 +60,16 @@ EXPECTED_WITHOUT_FIX = 3.0
 MAX_JSON = 18_000  # ccc_fleet_run.py cuts a node's output at 20,000 characters
 SEVERAL = "(several commands)"
 ALL = "*"  # every tool call: the base for a failure that no single command owns
+OWNER = "(owner message)"
+# Short messages only. A kind that also matched ordinary questions was left out ("that is wrong").
+OWNER_KINDS = [(kind, re.compile(pattern)) for kind, pattern in (
+    ("answer in Korean", r"한국어로|한글로|영어로 (?:답|말|하|나오)"),
+    ("keep going", r"^(?:계속 ?)?(?:진행|진행해|진행하자|계속)(?: ?줘)?[.!]?$"),
+    ("send it again", r"다시 (?:보내|올려|붙여|줘)"),
+    ("use the report format", r"보고서 ?(?:형태|형식|스타일|처럼)"),
+    ("why not now", r"왜.{0,30}(?:나중|내일|늦게|멈춰|기다)|(?:지금|바로).{0,15}(?:하면|진행하면|적용하면) 안"))]
+OWNER_MAX = 200
+REPLY_HEAD = re.compile(r"^\[답장 대상 #\d+ · [^\n]*\]\n")
 DEFAULT_FIXES = Path(__file__).resolve().parents[1] / "docs" / "failure-fixes.json"
 
 # program -> how many plain words after it belong to the command's shape
@@ -192,8 +210,10 @@ def set_aside(target: str, template: str) -> Optional[str]:
     return None
 
 
-def hint(template: str) -> str:
+def hint(target: str, template: str) -> str:
     """Where to look first. A hint for the reader, not a decision."""
+    if target == OWNER:
+        return "what came just before it"
     if DENIED.search(template):
         return "guard message"
     if re.search(r"command not found|No module named|No such file", template):
@@ -307,6 +327,58 @@ def scan(calls: List[Call], rows: Dict[Tuple[str, str], Dict[str, Any]], uses: D
                 break
 
 
+def owner_text(content: Any) -> str:
+    """What the owner typed in one bridge prompt; "" for anything the bridge or a job wrote."""
+    text = _text(content).strip()
+    if REPLY_HEAD.match(text):
+        text = text.split("\n\n")[-1]  # the quoted message comes first
+    elif text.startswith(("<", "[", "This session is being continued", "The user sent")):
+        return ""
+    text = "\n".join(x for x in text.splitlines() if not x.startswith(">")).strip()
+    return "" if len(text) > OWNER_MAX or re.match(r"\d+\. ", text) else text  # "1. …" is a chosen option
+
+
+def scan_owner(path: Path, since: float, until: float, seen: Set[str], rows: Dict[Tuple[str, str], Dict[str, Any]],
+               uses: Dict[str, collections.Counter]) -> None:
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for raw in handle:
+            if '"sdk-py"' not in raw or '"user"' not in raw or "tool_result" in raw:
+                continue
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                continue
+            when, key = _epoch(row.get("timestamp")), "prompt:" + str(row.get("uuid"))
+            if row.get("type") != "user" or row.get("entrypoint") != "sdk-py" or row.get("isMeta") or row.get("isSidechain") \
+                    or when is None or not since <= when <= until or key in seen:
+                continue
+            seen.add(key)
+            text = owner_text((row.get("message") or {}).get("content"))
+            if not text:
+                continue
+            day = datetime.fromtimestamp(when, KST).date().isoformat()
+            uses[OWNER][day] += 1
+            for kind, pattern in OWNER_KINDS:
+                if pattern.search(text):
+                    found = rows[OWNER, kind]
+                    found["fails"] += 1
+                    found["sessions"].add((row.get("sessionId"), day))  # a bridge session lasts for weeks
+                    found["days"][day] += 1
+
+
+def correction_notes(since: float) -> Optional[int]:
+    """Sessions (per day) that noted a correction in nunchi; None when there is no readable database."""
+    path = Path(os.environ.get("NUNCHI_DB") or Path.home() / ".nunchi" / "facts.db")
+    start = datetime.fromtimestamp(since, timezone.utc).isoformat()
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+            found = db.execute("SELECT COUNT(DISTINCT substr(created_at, 1, 10) || evidence) FROM peer_facts "
+                               "WHERE kind = 'correction' AND created_at >= ?", (start,)).fetchone()
+        return int(found[0])
+    except sqlite3.Error:
+        return None
+
+
 def log_root() -> Path:
     base = os.environ.get("CLAUDE_HOME") or os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
     return Path(base) / "projects"
@@ -323,6 +395,7 @@ def node_report(root: Path, name: str, days: int, now: float) -> Dict[str, Any]:
             if path.stat().st_mtime < since:
                 continue
             scan(read_calls(path, since, now, seen), rows, uses, counts)
+            scan_owner(path, since, now, seen, rows, uses)
             counts["files"] += 1
         except OSError:
             counts["unreadable_files"] += 1
@@ -331,10 +404,11 @@ def node_report(root: Path, name: str, days: int, now: float) -> Dict[str, Any]:
     return {
         "schema": SCHEMA, "node": name, "since": start.isoformat(),
         "until": datetime.fromtimestamp(now, KST).date().isoformat(), "counts": dict(counts),
+        "correction_notes": correction_notes(since),
         "uses": {t: dict(uses[t]) for t in sorted(targets) if uses.get(t)},
         "rows": sorted(({"target": t, "error": e, "fails": r["fails"], "sessions": len(r["sessions"]),
                          "days": dict(r["days"]), "paired": r["paired"], "changes": dict(r["changes"].most_common(6))}
-                        for (t, e), r in rows.items()), key=lambda r: (-r["fails"], r["target"], r["error"])),
+                        for (t, e), r in rows.items()), key=lambda r: (r["target"] != OWNER, -r["fails"], r["target"], r["error"])),
         "rows_dropped": 0,
     }
 
@@ -449,10 +523,11 @@ def fleet_report(reports: List[Dict[str, Any]], fixes: List[Dict[str, str]], exp
         candidates.append({
             "target": target, "error": error, "fails": r["fails"], "sessions": r["sessions"], "nodes": len(r["nodes"]),
             "last": max(r["days"]), "paired": r["paired"], "changes": dict(r["changes"].most_common(4)),
-            "look_at": hint(error),
+            "look_at": hint(target, error),
             "fix": next((i for t, e, i in known if fnmatch.fnmatchcase(target, t) and e.search(error)), None)})
-    candidates.sort(key=lambda c: (-c["nodes"], -c["fails"], c["target"]))
-    return {"schema": "ccc-failure-mine-fleet/1", "nodes": sorted(have), "missing_nodes": sorted(set(expect) - have),
+    candidates.sort(key=lambda c: (c["target"] != OWNER, -c["nodes"], -c["fails"], c["target"]))
+    notes = {r["node"]: r.get("correction_notes") for r in reports}
+    return {"schema": "ccc-failure-mine-fleet/1", "correction_notes": notes, "nodes": sorted(have), "missing_nodes": sorted(set(expect) - have),
             "rows_dropped": sum(r["rows_dropped"] for r in reports), "kinds": len(rows), "set_aside": dict(aside), "candidates": candidates,
             "fixes": [check_fix(f, rows, uses) for f in fixes]}
 
@@ -477,6 +552,8 @@ def render_fleet(report: Dict[str, Any], top: int) -> str:
         out.append(f"NOT READ: {', '.join(report['missing_nodes'])} — their failures are missing, not zero")
     if report["rows_dropped"]:
         out.append(f"{report['rows_dropped']} rare rows did not fit in a node's output")
+    notes = [n for n in report["correction_notes"].values() if n is not None]
+    out.append(f"sessions that noted a correction: {sum(notes)} on {len(notes)} nodes (read them on the node)")
     if report["set_aside"]:
         out.append("set aside: " + " · ".join(f"{k} {n}" for k, n in sorted(report["set_aside"].items())))
     out += ["", *_table(["nodes", "fails", "last", "target", "error", "worked next", "what changed", "look at", "fix"],

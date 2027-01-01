@@ -18,6 +18,9 @@ a skill: most repeated failures are fixed in something that already exists.
 
    A candidate has at least 3 failures in at least 2 sessions. "what changed"
    lists what the next working call did differently — often the fix itself.
+   The first rows, target `(owner message)`, are what the owner had to say again
+   in the chat: "answer in Korean", "send it again". Read what came just before
+   them on the node.
 2. **Check earlier fixes first** (the second table).
 
    | State | Meaning | Do |
@@ -40,7 +43,7 @@ a skill: most repeated failures are fixed in something that already exists.
 | Key | Value |
 |---|---|
 | `id` | short name |
-| `target` | the target column; `fnmatch` pattern, or `*` for a failure no single command owns |
+| `target` | the target column; `fnmatch` pattern, `*` for a failure no single command owns, or `(owner message)` |
 | `error` | regular expression on the error column |
 | `since` | first full day on which the nodes have the fix (KST) |
 | `where` | what was changed |
@@ -48,6 +51,12 @@ a skill: most repeated failures are fixed in something that already exists.
 
 ## Limits
 
+- Owner messages: short messages in the chat bridge that match a fixed list of
+  kinds (`OWNER_KINDS`). Other corrections, longer ones and other channels are
+  missed, so the count is a lower bound. Add a kind only after reading its
+  matches on one node: "that is wrong" matched ordinary questions and was left out.
+- "sessions that noted a correction" is a number only. Keywords could not sort
+  those notes into kinds; read them on the node (`kind = 'correction'` in nunchi).
 - Claude Code logs only. Danso and Codex sessions are not read.
 - Two failures with the same masked text are one row, even when the causes differ.
 - A line with several commands is filed under "(several commands)" unless the
