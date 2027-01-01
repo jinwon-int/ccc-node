@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-cd /srv/git/wiki.git
+cd /srv/git/wiki.git || exit
 python3 - "$(cat /srv/git/base)" "$(TZ=Asia/Seoul date +%Y%m%d)" <<'P'
 import re, subprocess, sys
 base, day = sys.argv[1:]

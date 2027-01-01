@@ -249,7 +249,7 @@ def check_script(name: str, script: str) -> tuple[bool, str]:
     with tempfile.TemporaryDirectory(prefix="ccc-skill-eval-") as tmp:
         verdict, box = Path(tmp, "verdict"), Box(CASES / name, Path(tmp))
         try:
-            for command in (CASES / name / script).read_text(encoding="utf-8").split("\n---\n"):
+            for command in (CASES / name / script).read_text(encoding="utf-8").split("\n# ---\n"):
                 box.run(command, verdict)
             missed = sorted(set(check_names(box.case)) - {path.name for path in verdict.iterdir()})
         finally:

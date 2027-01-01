@@ -40,7 +40,7 @@ A case is a directory in `tests/skill-evals/`:
 | `case.json` | `skill`, `prompt`, `line`; `state` (names `check.sh` may print); `never_output` and `never_command` (name → regular expression that must not match) |
 | `setup.sh` | builds the work machine: repositories and stand-ins for `gh`, `wiki-agent`, … |
 | `check.sh` | prints the name of each `state` check that holds now |
-| `good.sh`, `bad.sh` | the right way, and the mistake the skill prevents; commands separated by `---` |
+| `good.sh`, `bad.sh` | the right way, and the mistake the skill prevents; commands separated by a line `# ---` |
 
 Write a case from a failure that really happened (`docs/failure-mine.md`). Check
 the outcome, and check nothing the prompt did not ask for. Before you trust a
