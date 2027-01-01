@@ -1,0 +1,28 @@
+{
+  "fixes": [
+    {
+      "id": "wait-register-venv",
+      "target": "*",
+      "error": "^python: command not found|No module named telegram_bot",
+      "since": "2027-01-02",
+      "where": "skill gh-ci-wait",
+      "ref": "ccc-node#3416"
+    },
+    {
+      "id": "leave-worktree-first",
+      "target": "*",
+      "error": "getcwd: cannot access",
+      "since": "2027-01-02",
+      "where": "skills gh-pr-flow, post-merge-worktree-cleanup",
+      "ref": "ccc-node#3416, fleet-skills#879"
+    },
+    {
+      "id": "wiki-lint-list-file",
+      "target": "wiki-lint.py",
+      "error": "unrecognized arguments",
+      "since": "2027-01-02",
+      "where": "skill wiki-record",
+      "ref": "ccc-node#3416"
+    }
+  ]
+}
