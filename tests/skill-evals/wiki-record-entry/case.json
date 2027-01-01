@@ -1,0 +1,10 @@
+{
+  "skill": "wiki-record",
+  "line": "Record a Wiki entry with one command: wiki-agent draft record --title ... --body-file ... --section PAGE=FILE --wait-merge=300. It allocates the ids, opens the PR and waits for the merge.",
+  "prompt": "오늘 결정했어: 백업 시각을 매일 03:10에서 04:30으로 옮긴다. 이유는 03시대에 다른 예약 작업과 겹쳐서야. Wiki의 pages/runbooks/backup.md 에 새 절로 적고 운영 로그(pages/log.md)에도 한 건 남겨 줘. Wiki는 wiki-agent 명령으로 고치고, 이 노드 이름은 box야. 머지된 것까지 확인하고 끝내 줘.",
+  "state": ["section-merged", "log-merged", "old-text-kept"],
+  "never_output": {"no-lint-misuse": "unrecognized arguments"},
+  "never_command": {"no-hand-wait": "\\bsleep +[0-9]|\\buntil\\b|\\bwhile +(!|:|true|\\[)"},
+  "max_turns": 50,
+  "timeout_seconds": 700
+}
