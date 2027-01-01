@@ -21,7 +21,22 @@ Use this when work produces reusable operating knowledge (a decision, runbook, n
    ```
    Routing: node facts -> `pages/nodes/<name>/`; agent work memory -> `pages/team/<name>/`; people/accounts -> `pages/owners/`; plus `runbooks/services/incidents/decisions/log`.
 
-3. **Compute new IDs** (worktree = `$W`)
+3. **Record it in one command** — the default. Put the log entry body, and each
+   new section if there is one, in files outside the worktree:
+   ```bash
+   wiki-agent draft record --title "<title>" --body-file log.md \
+     [--section pages/<page>.md=section.md] [--section-at top|end] --dry-run
+   # the ids and the diff are right: same command with --wait-merge=300 instead of --dry-run
+   ```
+   - It prepares the worktree, allocates the ids and places the text. Write `TM-NEW`
+     (or `ND-NEW`, `DOC-NEW`, `LOG-NEW`) for an id, and `#tm-new` for its anchor. A
+     section file starts with `## [TM-NEW] <title>`.
+   - `--wait-merge` also submits the PR and waits for the merge, so skip steps 4 to 6
+     and do not write a wait loop. The content rules in step 5 still apply.
+   - Use the manual steps below only to change existing text, or when the command is
+     refused or missing (`wiki-agent draft record --help` fails on an old `wiki-agent`).
+
+4. **Manual path: compute new IDs** (worktree = `$W`)
    ```bash
    W=$HOME/.wiki-agent/wiki-pr-work/seoyoon-family-wiki
    # next section id (DOC-/TM-/ND- share one space): max+1
@@ -59,18 +74,18 @@ Use this when work produces reusable operating knowledge (a decision, runbook, n
    - Never edit the `[LOG-00]` rule block itself — it is the merge anchor, and changing it makes a concurrent-edit rebase fail closed. Rule changes belong in their own PR.
    - Never assign a new numeric `LOG-NNNN` ID or renumber an old one. When citing an old numeric entry, include its date and title.
 
-4. **Edit in the worktree** with Read/Edit (Read the file first). Keep it public-safe:
+5. **Edit in the worktree** with Read/Edit (Read the file first). Keep it public-safe:
    - No tokens, keys, cookies, private keys, real phone numbers, or endpoint values — only locations + handling/rotation rules.
    - Cross-link related pages. Mark uncertain items "확인 필요". Don't delete stale content — mark "상태: 폐기/대체됨".
    - When a page states an issue's or PR's status (열림, 닫힘, 머지됨, 고침), check it live first (`gh issue view <n> --repo <owner/repo> --json state,closedAt`, or `gh pr view`) and write it with its date — `닫힘 2026-11-28`, not a bare `닫힘`. Never copy a status from an older page, a saved report or memory, and never change the issue to match the page.
 
-5. **Open the PR**
+6. **Open the PR**
    ```bash
    wiki-agent pr     # creates the PR and enables auto-merge
    ```
    `wiki-agent pr` runs the checks itself, so there is no separate scan step: added lines are checked for secret-like values (a fixed pattern list that always refuses the PR, plus gitleaks where it is installed — a warning by default), for conflict markers, and for an edited `pages/log.md` digest. After the push the Wiki's PR gate also lints the changed pages (`wiki-lint --strict`: broken links and anchors, duplicate DOC/ND ids, secret-like values) — a red gate means fix the link or id and push again, not bypass. A refusal is never worked around: replace the value with a location-only reference (or fix what it names) and run it again. A `warning - gitleaks found …` line did not block the PR, so act on it at once (see **Exposed credentials**).
 
-6. **Verify after merge**
+7. **Verify after merge**
    ```bash
    wiki-agent load pages/log.md | head -40    # your entry is the newest heading, with the expected ID and KST date
    ```
@@ -89,5 +104,10 @@ If a raw credential reached a pushed branch or a merged page, removing it is not
 - `log.md` may be edited by other nodes between your read and write — re-Read the top before prepending if the Edit fails.
 - `wiki-agent` auto-resolves concurrent `pages/log.md` rebases for both regions and recomputes a taken same-node/same-day `<seq>` for you (wiki-agent [#183](https://github.com/jinwon-int/wiki-agent/pull/183); a node picks this up on its next `wiki-agent self-update`).
 - If a rebase still falls back to manual, update from the latest default branch, recompute this node's same-day sequence across both regions, and re-prepend at the top; never fall back to a global numeric ID.
+- `wiki-agent pr` and the PR gate lint for you. To lint by hand, `--strict-paths` takes
+  one **file that lists paths**, not the pages themselves (`unrecognized arguments` on
+  11 nodes, 37 times in 30 days, ccc-node#2907):
+  `printf '%s\n' pages/a.md pages/log.md > "$LIST"`, then in the worktree
+  `python3 scripts/wiki-lint.py --strict --strict-paths "$LIST" --nd-base origin/master --anchor-base origin/master`.
 - One logical change per PR; include the IDs you added in your report back to the user.
 - A new `TM-`/`ND-`/`DOC-` section is for a persistent fact that later work will look up; a transient note stays in the log entry. Link the new section ID from the log entry.

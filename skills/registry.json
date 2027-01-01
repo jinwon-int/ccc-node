@@ -142,7 +142,7 @@
       "name": "bridge-safe-detached-run",
       "source": "skills/bridge-safe-detached-run",
       "status": "active",
-      "tree_sha256": "f9280a4e6502fde037c74a67c6bab6cd301997cf924cf7cabdcc6058e9e9101d"
+      "tree_sha256": "5b2a093d2eea7e8629273a62cb3d1f0ce24ce793d8a9afeb82128a125b754738"
     },
     {
       "audience": "claude",
@@ -307,7 +307,7 @@
       "name": "gh-ci-wait",
       "source": "skills/gh-ci-wait",
       "status": "active",
-      "tree_sha256": "998f3d6f3dfa243826bd88f93e251825bea7e2b493e6abb8fbe4b3a6a1c43c4a"
+      "tree_sha256": "6ff54ede956812a2ae7d2f0433ce5cd14900ef360b511a7a690a44c5117598d4"
     },
     {
       "audience": "claude",
@@ -318,7 +318,7 @@
       "name": "gh-pr-flow",
       "source": "skills/gh-pr-flow",
       "status": "active",
-      "tree_sha256": "03050649cbdbbcf55659189699cdf55c91412626d54c4606259e594f02bb1840"
+      "tree_sha256": "7b6c58f7981aa5c4eecb6f60106032a782a8218826cf6fabcc6121e75ed7a3f6"
     },
     {
       "audience": "claude",
@@ -505,7 +505,7 @@
       "name": "wiki-record",
       "source": "skills/wiki-record",
       "status": "active",
-      "tree_sha256": "92c3d69c4573a30f889d1843c489d23262892423fc4988c788572c1df4227624"
+      "tree_sha256": "25f40e3f690e1039ca5e0274c25d95f08a61a27cd8400acab0a19c68bdb9cc42"
     }
   ]
 }
