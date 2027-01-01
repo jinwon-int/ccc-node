@@ -466,5 +466,61 @@ p3="$(jq -nc --arg p "$REQ2960" '{prompt:$p, session_id:"sess-2960-c"}')"
 out_old="$(printf '%s' "$p3" | bash "$TMP/old-tree/skill-router.sh" 2>/dev/null)"
 ok "#2960: without the launcher the hook falls back to the module" '[ -n "$out_old" ] && [ "$out_old" = "$out_mod" ]'
 
+# ---- #3403: a skill suggested again and again, never opened, is held back ---------------
+SUG="$CCC_STATE_DIR/skill-router/suggestions.jsonl"
+USE="$CCC_STATE_DIR/skill-usage/usage.jsonl"; mkdir -p "${USE%/*}"
+cp "$SUG" "$TMP/sug.bak"
+BRIDGE_MD="$SKILLS/bridge-restart-detached/SKILL.md"
+ago() { date -u -d "-$1" +%Y-%m-%dT%H:%M:%SZ; }
+offered() { # offered <count> <age> — replace the ledger with that many bridge suggestions
+  local ts i; ts="$(ago "$2")"; : > "$SUG"
+  for ((i = 0; i < $1; i++)); do
+    printf '{"candidates": [{"name": "bridge-restart-detached", "score": 9.1}], "session": "h", "ts": "%s"}\n' "$ts" >> "$SUG"
+  done
+}
+used() { printf '{"ts":"%s","skill":"%s","tool":"%s","runtime":"claude"}\n' "$(ago "$3")" "$1" "$2"; }
+top() { names | head -1; }
+touch -d '60 days ago' "$BRIDGE_MD"
+used wiki-operating-log Skill '2 days' > "$USE"
+offered 9 '3 days'; run_hook "$REQ" sess-h1
+ok "#3403: nine ignored suggestions are not enough" '[ "$(top)" = bridge-restart-detached ]'
+offered 10 '3 days'; rm -f "$SKIPS"; run_hook "$REQ" sess-h2
+ok "#3403: ten ignored suggestions hold the skill back" '[ "$rc" = 0 ] && [ -z "$out" ]'
+ok "#3403: … counted as history, with no suggestion row and no last-session file" \
+  '[ "$(reason_count history)" = 1 ] && [ "$(sug_rows)" = 10 ] && [ ! -e "$CCC_STATE_DIR/skill-router/last-sess-h2.json" ]'
+out="$(python3 "$MOD" report --days 7 --json)"
+ok "#3403: a held-back prompt stays in the scored denominator" 'jq -e ".skipped.history == 1 and .prompts_scored == 1" <<<"$out" >/dev/null'
+run_hook "hwpx 한글 보고서를 기관 양식 그대로 만들어줘" sess-h3
+ok "#3403: other skills are still suggested" '[ "$(top)" = hwpx-report-build ]'
+offered 10 '3 days'
+CCC_SKILL_ROUTER_HISTORY=0 run_hook "$REQ" sess-h4
+ok "#3403: CCC_SKILL_ROUTER_HISTORY=0 turns the gate off" '[ "$(top)" = bridge-restart-detached ]'
+offered 10 '29 days'; run_hook "$REQ" sess-h5
+ok "#3403: suggestions older than the window are forgotten" '[ "$(top)" = bridge-restart-detached ]'
+offered 10 '3 days'
+for tool in Skill Read Bash; do
+  { used wiki-operating-log Skill '2 days'; used bridge-restart-detached "$tool" '20 days'; } > "$USE"
+  offered 10 '3 days'; run_hook "$REQ" "sess-h6-$tool"
+  ok "#3403: one use through $tool in the window keeps the skill" '[ "$(top)" = bridge-restart-detached ]'
+done
+{ used wiki-operating-log Skill '2 days'; used bridge-restart-detached Skill '40 days'; } > "$USE"
+offered 10 '3 days'; run_hook "$REQ" sess-h7
+ok "#3403: a use before the window does not" '[ -z "$out" ]'
+touch -d '1 day ago' "$BRIDGE_MD"; run_hook "$REQ" sess-h8
+ok "#3403: a skill file changed since then starts afresh" '[ "$(top)" = bridge-restart-detached ]'
+touch -d '60 days ago' "$BRIDGE_MD"
+# A silent usage ledger looks the same as an unused skill: hold nothing back.
+for case in missing empty stale garbage; do
+  case "$case" in
+    missing) rm -f "$USE" ;;
+    empty) : > "$USE" ;;
+    stale) used wiki-operating-log Skill '40 days' > "$USE" ;;
+    garbage) printf 'not json\n[1]\n' > "$USE" ;;
+  esac
+  offered 10 '3 days'; run_hook "$REQ" "sess-h9-$case"
+  ok "#3403: a $case usage ledger holds nothing back" '[ "$rc" = 0 ] && [ "$(top)" = bridge-restart-detached ]'
+done
+rm -f "$USE"; cp "$TMP/sug.bak" "$SUG"
+
 echo "----"; echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

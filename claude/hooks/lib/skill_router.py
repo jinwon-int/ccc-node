@@ -38,11 +38,15 @@ candidate has to earn its line:
   ``CLAUDE_CODE_ENTRYPOINT`` in ``CCC_SKILL_ROUTER_SKIP_ENTRYPOINTS``, default
   ``sdk-cli``) are skipped: nobody there picks a skill, the prompt is machine
   text, and on a real fleet they produced 95 % of all suggestions (#2748). A
-  pipeline that does want routing sets ``CCC_SKILL_ROUTER_UNATTENDED=allow``.
+  pipeline that does want routing sets ``CCC_SKILL_ROUTER_UNATTENDED=allow``;
+* a skill this node was offered ``HISTORY_MIN_SUGGESTIONS`` times in
+  ``HISTORY_WINDOW_DAYS`` days and never opened is held back
+  (``ignored_names``, #3403; off: ``CCC_SKILL_ROUTER_HISTORY=0``).
 
 Every prompt the hook sees leaves one body-free row in ``skips.jsonl`` unless it
-got a suggestion: the reason it was skipped, or ``no-candidates`` when it was
-scored and nothing qualified. ``report`` turns them into the denominator the
+got a suggestion: the reason it was skipped, ``no-candidates`` when it was
+scored and nothing qualified, or ``history`` when all that qualified was held
+back. ``report`` turns them into the denominator the
 suggestion rate needs.
 
 The index spans every runtime's skill root, but ``suggest`` only offers the
@@ -219,8 +223,12 @@ MAX_SKIPS_BYTES = 512 * 1024
 #: ``sdk-ts``) and the interactive CLI (``cli``) keep routing.
 DEFAULT_SKIP_ENTRYPOINTS = ("sdk-cli",)
 #: Reasons in the order ``report`` prints them; ``no-candidates`` is a scored prompt.
-SKIP_REASONS = ("unattended", "short", "long", "slash-command", "approval", "choice-echo", "probe", "no-candidates")
+SKIP_REASONS = ("unattended", "short", "long", "slash-command", "approval", "choice-echo", "probe", "history", "no-candidates")
 INDEX_FILE = "index.json"
+#: History gate (#3403): a skill suggested this often on this node within the
+#: window and opened not once is left out until the window forgets it.
+HISTORY_WINDOW_DAYS = 28
+HISTORY_MIN_SUGGESTIONS = 10
 OFF_FILE = "skill-router.off"
 
 
@@ -929,6 +937,64 @@ def _note_skip(sdir: str, reason: str) -> None:
         pass
 
 
+def _skill_changed_at(name: str, roots: Iterable[Tuple[str, str]]) -> Optional[float]:
+    """SKILL.md mtime in the first root that holds ``name`` (the copy the index scores)."""
+    for _, root in roots:
+        try:
+            return os.stat(os.path.join(root, name, "SKILL.md")).st_mtime
+        except OSError:
+            continue
+    return None
+
+
+def ignored_names(names: Iterable[str], env: Dict[str, str], *, now: Optional[float] = None) -> set:
+    """The ``names`` this node keeps suggesting and never opens (#3403).
+
+    Counted from the two body-free ledgers: at least ``HISTORY_MIN_SUGGESTIONS``
+    suggestions inside the window and no use of any kind (Skill tool, or a read
+    of the SKILL.md) in that window. Only suggestions made after the skill file
+    last changed count, so a rewritten or merged skill starts afresh. While a
+    skill is held back it gathers no new suggestions, so it returns by itself
+    once the old ones leave the window.
+
+    Fails open: without a use on record in the window, a silent usage ledger
+    cannot be told from an unused skill, and nothing is held back.
+    """
+    if (env.get("CCC_SKILL_ROUTER_HISTORY") or "1").strip().lower() in ("0", "false", "no", "off"):
+        return set()
+    wanted = set(names)
+    now = time.time() if now is None else now
+    stamp = "%Y-%m-%dT%H:%M:%SZ"
+    since = time.strftime(stamp, time.gmtime(now - HISTORY_WINDOW_DAYS * 86400))
+    sdir = state_dir(env)
+    usage = _read_jsonl(os.path.join(os.path.dirname(sdir), "skill-usage", "usage.jsonl"))
+    used = {str(row.get("skill") or "") for row in usage if str(row.get("ts") or "") >= since}
+    wanted -= used
+    if not used or not wanted:
+        return set()
+    seen: Dict[str, List[str]] = {}
+    for row in _read_jsonl(os.path.join(sdir, SUGGESTIONS_FILE)):
+        ts = str(row.get("ts") or "")
+        if ts < since:
+            continue
+        for cand in row.get("candidates") or []:
+            name = cand.get("name") if isinstance(cand, dict) else None
+            if name in wanted:
+                seen.setdefault(name, []).append(ts)
+    ignored = set()
+    roots = skill_roots(env)
+    for name, stamps in seen.items():
+        if len(stamps) < HISTORY_MIN_SUGGESTIONS:
+            continue
+        changed = _skill_changed_at(name, roots)
+        if changed is None:
+            continue
+        floor = time.strftime(stamp, time.gmtime(changed))
+        if sum(ts >= floor for ts in stamps) >= HISTORY_MIN_SUGGESTIONS:
+            ignored.add(name)
+    return ignored
+
+
 def cmd_suggest(argv: List[str]) -> int:
     """UserPromptSubmit hook body: hook JSON on stdin, hookSpecificOutput (or nothing) on stdout."""
     env = os.environ
@@ -962,6 +1028,11 @@ def cmd_suggest(argv: List[str]) -> int:
     rows = candidates_for(prompt, index, exclude=core_names(env), allowed=allowed)
     if not rows:
         _note_skip(state_dir(env), "no-candidates")
+        return 0
+    ignored = ignored_names([row["name"] for row in rows], env)
+    rows = [row for row in rows if row["name"] not in ignored]
+    if not rows:
+        _note_skip(state_dir(env), "history")
         return 0
     ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     names = [row["name"] for row in rows]
@@ -1074,7 +1145,8 @@ def build_report(suggestions: List[Dict[str, Any]], usage: List[Dict[str, Any]],
     # skip row in the window: suggestions older than the skip ledger have no denominator.
     first_skip = min((str(r.get("ts") or "") for r in skips or [] if str(r.get("ts") or "") >= since), default=None)
     sug_counted = [r for r in sug if first_skip is not None and str(r.get("ts") or "") >= first_skip]
-    scored = len(sug_counted) + skipped.get("no-candidates", 0) if first_skip is not None else None
+    unsuggested = skipped.get("no-candidates", 0) + skipped.get("history", 0)
+    scored = len(sug_counted) + unsuggested if first_skip is not None else None
     use = [r for r in usage if str(r.get("ts") or "") >= since and r.get("tool") == "Skill"]
     suggested_counts: Dict[str, int] = {}
     for rec in sug:
