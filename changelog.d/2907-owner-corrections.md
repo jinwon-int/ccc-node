@@ -1,0 +1,1 @@
+- `ccc_failure_mine.py` also counts what the owner had to say again in the chat ("answer in Korean", "send it again"), by kind and without the text, and whether it stopped after a fix (#2907).

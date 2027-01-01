@@ -23,6 +23,22 @@
       "since": "2027-01-02",
       "where": "skill wiki-record",
       "ref": "ccc-node#3416"
+    },
+    {
+      "id": "status-command-form",
+      "target": "ccc_issue_status.py",
+      "error": "takes no positional argument",
+      "since": "2027-01-03",
+      "where": "message of the guard in front of ccc_issue_status.py",
+      "ref": "ccc-node#3419"
+    },
+    {
+      "id": "korean-after-model-change",
+      "target": "(owner message)",
+      "error": "^answer in Korean$",
+      "since": "2026-12-23",
+      "where": "main model Opus 5.5 -> 5.6, no text changed",
+      "ref": "ccc-node#3035"
     }
   ]
 }
