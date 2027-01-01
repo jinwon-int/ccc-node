@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Preserve the Termux/Tailscale control plane under Android memory pressure.
-# Only provider and memory-refresh children are terminated; bridge/sshd/crond
-# and the native A2A supervisor remain untouched.
+# Only provider processes (with the commands and MCP servers they started) and
+# memory-refresh children are terminated; bridge/sshd/crond and the native A2A
+# supervisor remain untouched.
 #
 # Currently gongyung-specific: this guard exists because that node is a
 # Galaxy S20 FE phone (5.5GiB RAM) subject to Android OOM/thermal pressure
@@ -112,8 +113,67 @@ stale_provider_pids=()
 current_uid="$(id -u)"
 oldest_provider_age_sec=0
 
+# Test seam: CCC_RESOURCE_TEST_CANDIDATES only narrows the scan to the listed
+# pids, so a test can exercise the real kill path without touching the host.
+candidate_pids() {
+  if [ -n "${CCC_RESOURCE_TEST_CANDIDATES:-}" ]; then
+    # shellcheck disable=SC2086  # a space-separated pid list
+    printf '%s\n' ${CCC_RESOURCE_TEST_CANDIDATES}
+  else
+    pgrep -f "$1" 2>/dev/null || true
+  fi
+}
+
+# True when the pid *runs* a Claude binary: `claude.exe.real` (npm wrapper) or
+# `claude.native` (the bridge's pinned CLI), directly or through the glibc
+# loader (`ld-linux-*.so.N [--library-path DIR] PROGRAM`). A shell or ssh whose
+# arguments merely mention one of those names is not a provider.
+is_provider_pid() {
+  local argv=() i=0
+  mapfile -d '' -t argv 2>/dev/null <"/proc/$1/cmdline" || return 1
+  [ "${#argv[@]}" -gt 0 ] || return 1
+  if [[ "${argv[0]##*/}" == ld-linux* ]]; then
+    i=1
+    while [[ "${argv[i]:-}" == --* ]]; do
+      case "${argv[i]}" in
+        --library-path | --preload | --audit | --argv0 | --glibc-hwcaps-prepend | --glibc-hwcaps-mask | --inhibit-rpath) i=$((i + 2)) ;;
+        *) i=$((i + 1)) ;;
+      esac
+    done
+  fi
+  case "${argv[i]:-}" in
+    claude.exe.real | */claude.exe.real | claude.native | */claude.native) return 0 ;;
+  esac
+  return 1
+}
+
+# The given pids followed by all their descendants, from one process snapshot
+# taken before any signal (an orphan is re-parented and can no longer be found).
+# The guard itself is left out, for a manual run from inside a provider session.
+with_descendants() {
+  [ "$#" -gt 0 ] || return 0
+  if [ "$dry_run" = 1 ] && [ -n "${CCC_RESOURCE_TEST_PIDS:-}" ]; then
+    printf '%s\n' "$@"
+    return 0
+  fi
+  printf '%s\n' "$@"
+  ps -e -o pid=,ppid= 2>/dev/null | awk -v roots="$*" -v self="$$" '
+    { kids[$2] = kids[$2] " " $1 }
+    END {
+      n = split(roots, queue, " ")
+      for (i = 1; i <= n; i++) seen[queue[i]] = 1
+      for (i = 1; i <= n; i++) {
+        m = split(kids[queue[i]], child, " ")
+        for (j = 1; j <= m; j++) {
+          if (child[j] in seen || child[j] == self) continue
+          seen[child[j]] = 1; queue[++n] = child[j]; print child[j]
+        }
+      }
+    }'
+}
+
 collect_owned_pids() {
-  local pattern="$1" pid uid_line cmdline
+  local pattern="$1" kind="${2:-}" pid uid_line cmdline
   if [ "$dry_run" = 1 ] && [ -n "${CCC_RESOURCE_TEST_PIDS:-}" ]; then
     for pid in ${CCC_RESOURCE_TEST_PIDS}; do
       is_uint "$pid" && printf '%s\n' "$pid"
@@ -127,12 +187,13 @@ collect_owned_pids() {
     [ "$uid_line" = "$current_uid" ] || continue
     cmdline="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
     [[ "$cmdline" =~ $pattern ]] || continue
+    [ "$kind" != provider ] || is_provider_pid "$pid" || continue
     printf '%s\n' "$pid"
-  done < <(pgrep -f "$pattern" 2>/dev/null || true)
+  done < <(candidate_pids "$pattern")
 }
 
 while IFS= read -r pid; do [ -n "$pid" ] && provider_pids+=("$pid"); done \
-  < <(collect_owned_pids 'claude\.exe\.real')
+  < <(collect_owned_pids 'claude\.(exe\.real|native)' provider)
 if ! { [ "$dry_run" = 1 ] && [ -n "${CCC_RESOURCE_TEST_PIDS:-}" ]; }; then
   while IFS= read -r pid; do [ -n "$pid" ] && refresh_pids+=("$pid"); done \
     < <(collect_owned_pids '(/\.claude/hooks/refresh-memory\.sh|ccc_memory_index\.py)')
@@ -231,7 +292,9 @@ terminate_pids() {
 if [ "$severe" = true ] && { [ "$trip_count" -ge "$trip_required" ] || [ "$emergency" = true ]; }; then
   mode=protected
   action="terminate-provider"
-  terminate_pids "${provider_pids[@]}"
+  # A runaway command is a child of the provider and would outlive it.
+  mapfile -t provider_tree < <(with_descendants "${provider_pids[@]}")
+  terminate_pids "${provider_tree[@]}"
   terminate_pids "${refresh_pids[@]}"
   trip_count=0
 elif [ "$pressure" = true ] && [ "${#stale_provider_pids[@]}" -gt 0 ]; then
@@ -240,7 +303,8 @@ elif [ "$pressure" = true ] && [ "${#stale_provider_pids[@]}" -gt 0 ]; then
   # used to fire this unconditionally, killing healthy in-progress turns
   # (observed: xhigh-effort turns >15min with 2GB+ free, no pressure at all).
   action="terminate-stale-provider"
-  terminate_pids "${stale_provider_pids[@]}"
+  mapfile -t provider_tree < <(with_descendants "${stale_provider_pids[@]}")
+  terminate_pids "${provider_tree[@]}"
 fi
 
 now="$(date -Is)"

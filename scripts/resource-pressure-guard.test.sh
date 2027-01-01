@@ -59,6 +59,64 @@ out="$(run_guard 600000 50000 60)"
 ok "emergency: action=terminate-provider" 'grep -q "\"action\":\"terminate-provider\"" <<<"$out"'
 ok "emergency: terminated=1" 'grep -q "\"terminated\":1" <<<"$out"'
 
+# ---- real processes: which pids are providers, and what the severe path ends --
+# The bridge runs `ld-linux-*.so.N --library-path DIR .../claude.native ...`; the
+# guard only knew `claude.exe.real`, so a live chat was counted as providers=0.
+# CCC_RESOURCE_TEST_CANDIDATES keeps the (real) kill inside these fixtures.
+gone() { # <pid> -> 0 when it exited (a zombie counts as exited)
+  local st; st="$(awk '/^State:/{print $2}' "/proc/$1/status" 2>/dev/null)"
+  [ -z "$st" ] || [ "$st" = Z ]
+}
+wait_file() { local _; for _ in $(seq 50); do [ -s "$1" ] && return 0; sleep 0.1; done; return 1; }
+run_guard_real() { # <mem_kb> <dry_run> <pid>...
+  local mem="$1" dry="$2"; shift 2
+  CCC_RESOURCE_GUARD_DRY_RUN="$dry" CCC_RESOURCE_TEST_CANDIDATES="$*" \
+  CCC_RESOURCE_SAMPLE_MEM_KB="$mem" CCC_RESOURCE_SAMPLE_THERMAL_MC=50000 \
+  CCC_RESOURCE_GUARD_ROOT="$TMP/root-real-$RANDOM" \
+  CCC_RESOURCE_GUARD_LOCK_DIR="$TMP/lock-real-$RANDOM" bash "$G" test
+}
+mkdir -p "$TMP/bin" "$TMP/real"
+bash_bin="$(readlink -f "$(command -v bash)")"
+cp "$bash_bin" "$TMP/bin/claude.native"; cp "$bash_bin" "$TMP/bin/claude.exe.real"
+# A provider with a command below it, which has a child of its own.
+# shellcheck disable=SC2016  # expanded by the fixture shells, not here
+tree='echo $$ >"$1.top"; bash -c '\''echo $$ >"$1.cmd"; sleep 300 & echo $! >"$1.leaf"; wait'\'' x "$1" & wait'
+loader="$(ls /lib64/ld-linux*.so.* /lib/ld-linux*.so.* "${PREFIX:-/nonexistent}"/glibc/lib/ld-linux*.so.* 2>/dev/null | head -1)"
+
+"$TMP/bin/claude.exe.real" -c "$tree" x "$TMP/real/exe" >/dev/null 2>&1 &
+if [ -n "$loader" ] && "$loader" --library-path "${loader%/*}" "$TMP/bin/claude.native" -c : 2>/dev/null; then
+  "$loader" --library-path "${loader%/*}" "$TMP/bin/claude.native" -c "$tree" x "$TMP/real/nat" >/dev/null 2>&1 &
+else
+  echo "note: no usable glibc loader, running claude.native directly"
+  "$TMP/bin/claude.native" -c "$tree" x "$TMP/real/nat" >/dev/null 2>&1 &
+fi
+# Mentions both names in its arguments but runs neither.
+bash -c 'echo $$ >"$1"; sleep 300; :' x "$TMP/real/bystander" /x/claude.native claude.exe.real >/dev/null 2>&1 &
+disown -a
+wait_file "$TMP/real/exe.leaf"; okc $? "fixture: claude.exe.real tree started"
+wait_file "$TMP/real/nat.leaf"; okc $? "fixture: claude.native tree started"
+wait_file "$TMP/real/bystander"; okc $? "fixture: bystander started"
+exe="$(cat "$TMP/real/exe.top")"; nat="$(cat "$TMP/real/nat.top")"; by="$(cat "$TMP/real/bystander")"
+
+# shellcheck disable=SC2034  # consumed inside the quoted ok() assertions below
+out="$(run_guard_real 2200000 1 "$exe" "$nat" "$by")"
+ok "providers: both Claude binaries count, a mention in arguments does not" \
+  'grep -q "\"providers\":2," <<<"$out"'
+# shellcheck disable=SC2034  # consumed inside the quoted ok() assertions below
+out="$(run_guard_real 1200000 0 "$exe" "$nat" "$by")"
+ok "warning pressure alone ends no provider" \
+  'grep -q "\"terminated\":0" <<<"$out" && ! gone "$exe" && ! gone "$nat"'
+# shellcheck disable=SC2034  # consumed inside the quoted ok() assertions below
+out="$(run_guard_real 600000 0 "$exe" "$nat" "$by")"
+ok "emergency: both providers and everything below them are signalled" \
+  'grep -q "\"terminated\":6" <<<"$out"'
+left=""
+for f in exe.top exe.cmd exe.leaf nat.top nat.cmd nat.leaf; do gone "$(cat "$TMP/real/$f")" || left="$left $f"; done
+ok "emergency: no provider, command or grandchild is left" '[ -z "$left" ]'
+ok "emergency: the bystander survives" '! gone "$by"'
+# shellcheck disable=SC2046  # one pid per file
+kill $(cat "$TMP"/real/*) $(pgrep -P "$by") 2>/dev/null
+
 # ---- single-run lock (#2749) --------------------------------------------------
 # The lock is an exclusive create, not mkdir(1): Ubuntu 26.04's uutils mkdir let
 # concurrent creators of one path all succeed. `mkstub` models that with a
