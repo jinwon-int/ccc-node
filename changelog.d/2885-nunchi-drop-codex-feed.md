@@ -1,0 +1,1 @@
+- **nunchi: the Codex collection lane is gone (#2885).** `codex-feed.sh` and `install-nunchi.sh --codex` are removed; no node ran them. A leftover cron line is stripped by the next `--apply`. The Codex main runtime's memory loader and the gotgan reader for old Codex transcripts stay.

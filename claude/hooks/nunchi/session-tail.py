@@ -71,56 +71,27 @@ def text_blocks(content, allowed):
     )
 
 
-def codex_message(d):
-    item = d.get("payload") or {}
-    if not isinstance(item, dict):
-        return None, "", False
-    if d.get("type") == "response_item" and item.get("type") == "message":
-        role = {"user": "USER", "assistant": "AGENT"}.get(str(item.get("role")))
-        return role, text_blocks(item.get("content"), {"input_text", "output_text"}), True
-    if d.get("type") == "event_msg":
-        role = {"user_message": "USER", "agent_message": "AGENT"}.get(str(item.get("type")))
-        return role, item.get("message", ""), False
-    return None, "", False
-
-
 def read(provider, path, root):
-    raw = read_tail(provider, path, root)
-    messages, legacy = [], []
-    for line in raw.splitlines():
+    if provider != "piri":
+        raise ValueError("provider")
+    messages = []
+    for line in read_tail(provider, path, root).splitlines():
         try:
             d = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(d, dict):
+        if not isinstance(d, dict) or d.get("type") != "message":
             continue
-        modern = True
-        if provider == "codex":
-            role, text, modern = codex_message(d)
-            if (
-                role == "USER"
-                and isinstance(text, str)
-                and text.rstrip().endswith("[nunchi-codex-feed-816]")
-            ):
-                return ""
-        elif provider == "piri":
-            if d.get("type") != "message":
-                continue
-            item = d.get("message") or {}
-            if not isinstance(item, dict):
-                continue
-            role = {"user": "USER", "assistant": "AGENT"}.get(str(item.get("role")))
-            text = text_blocks(item.get("content"), {"text"})
-        else:
-            raise ValueError("provider")
-        if role and isinstance(text, str) and text.strip():
-            (messages if modern else legacy).append(role + ": " + tr.truncate(text, MESSAGE_CHARS))
-    # Older Codex duplicates messages as event_msg; prefer the native message
-    # representation when present, never tool results or hidden reasoning.
-    chosen = messages or legacy
-    window = "\n".join(chosen[-MESSAGE_WINDOW:])
-    if len(chosen) > MESSAGE_WINDOW:
-        older = "\n".join(chosen[:-MESSAGE_WINDOW])
+        item = d.get("message") or {}
+        if not isinstance(item, dict):
+            continue
+        role = {"user": "USER", "assistant": "AGENT"}.get(str(item.get("role")))
+        text = text_blocks(item.get("content"), {"text"})
+        if role and text.strip():
+            messages.append(role + ": " + tr.truncate(text, MESSAGE_CHARS))
+    window = "\n".join(messages[-MESSAGE_WINDOW:])
+    if len(messages) > MESSAGE_WINDOW:
+        older = "\n".join(messages[:-MESSAGE_WINDOW])
         window = tr.marker(len(older) + 1) + "\n" + window
     return tr.truncate(window, TOTAL_CHARS)
 
