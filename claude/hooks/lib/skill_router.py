@@ -22,6 +22,9 @@ A suggestion that does not fit is worse than none (#2748: at the first
 thresholds 0 of 6 suggestions on 14 days of real prompts fitted), so a
 candidate has to earn its line:
 
+* only the operator's own words are read: a chat reply carries the message it
+  answers in front (#3120), and that text is dropped first (``owner_text``,
+  #3362);
 * evidence is counted per prompt *concept* — one word the operator wrote,
   however many English tokens the synonym map gives it;
 * two distinctive concepts must be shared and hit the skill's name — or
@@ -181,6 +184,9 @@ MAX_SKILL_BYTES = 128 * 1024
 # load. scripts/skill_name_copies_test.py fails when the copy drifts.
 _NAME_RE = re.compile(r"\A(?=[a-z0-9-]{1,64}\Z)[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9+#.]*")
+# First line of a chat reply (#3120); the same header as ``parse_reply`` in
+# bridge/core/hande/question_ledger.py.
+_REPLY_HEAD_RE = re.compile(r"\[답장 대상 #[0-9]{1,18} · [^\n]*\]\n")
 _APPROVAL_WORDS = frozenset({"승인", "approve", "approved", "ok", "okay", "yes", "네", "응", "좋아", "진행", "go"})
 _STOPWORDS = frozenset(
     """
@@ -717,6 +723,34 @@ def candidates_for(
 # --- hook: suggest -----------------------------------------------------------------
 
 
+def owner_text(prompt: str) -> str:
+    """The operator's own words: a chat reply without the message it answers.
+
+    A reply arrives as ``[답장 대상 #seq · name]`` + the original message + a
+    blank line + the answer (#3120), or as leading ``>`` quote lines + the
+    answer. The attached text is the assistant's: scoring it echoes the previous
+    turn back and hides the option marker ``_is_choice_echo`` looks for (#3362).
+    After a header the answer is the last paragraph, or "" when no blank line
+    sets it apart. Any other prompt comes back unchanged.
+
+    A copy of ``delegated_reply.answer_body``: loading that module adds ~10 ms to
+    a hook that needs ~15. skill-router.test.sh fails when the two, or the
+    bridge's ``parse_reply``, stop agreeing.
+    """
+    text = prompt.replace("\r\n", "\n")
+    head = _REPLY_HEAD_RE.match(text)
+    if head:
+        _, gap, answer = text[head.end():].rstrip().rpartition("\n\n")
+        return answer if gap else ""
+    if not text.lstrip().startswith(">"):
+        return prompt
+    lines = text.split("\n")
+    start = 0
+    while start < len(lines) and (not lines[start].strip() or lines[start].lstrip().startswith(">")):
+        start += 1
+    return "\n".join(lines[start:])
+
+
 def _skip_reason(prompt: str) -> Optional[str]:
     text = (prompt or "").strip()
     if len(text) < MIN_PROMPT_CHARS:
@@ -913,6 +947,7 @@ def cmd_suggest(argv: List[str]) -> int:
     prompt = payload.get("prompt") or payload.get("user_prompt") or ""
     if not isinstance(prompt, str):
         return 0
+    prompt = owner_text(prompt)
     reason = _skip_reason(prompt)
     if reason:
         _note_skip(state_dir(env), reason)
