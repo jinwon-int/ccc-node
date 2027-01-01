@@ -31,18 +31,24 @@ those; the continuation turn must ask for the usual approvals.
 ## Register (inside the turn)
 
 **Danso:** use the command in the AGENTS.md section "Waiting for CI or a merge
-queue", not the `python -m …` lines in this file. Danso tools start with an
-empty environment and no `python`, so those lines fail (rc 127). The options are
+queue", not the command lines in this file. Danso tools start with an
+empty environment, so those lines can fail. The options are
 the same, and the same prefix runs `list`, `cancel` and `ack`. If AGENTS.md has
 no such section, do not promise to continue by yourself. If registration fails,
 keep to the polling limits in AGENTS.md: a background watcher dies with the tool
 call.
 
 ```bash
-python -m telegram_bot.core.external_wait_cli register \
+for d in /opt/ccc-node "$HOME/ccc-node"; do [ -x "$d/bridge/venv/bin/python" ] && break; done
+(cd "$d" && bridge/venv/bin/python -m telegram_bot.core.external_wait_cli register \
   --repo owner/name --pr <number> --head-sha <exact-head-sha> \
-  --summary "<one-line next step>"
+  --summary "<one-line next step>")
 ```
+
+Keep the first line and the venv path. The module is installed only in the
+bridge venv, so a bare `python` or `python3` fails with `command not found` or
+`No module named 'telegram_bot'` (10 nodes, 84 times in 30 days, #2907).
+`list`, `cancel` and `ack` take the same prefix.
 
 - Pin the **exact head SHA** you mean (`git rev-parse HEAD`, or
   `gh pr view <n> --json headRefOid --jq .headRefOid`). A newer push supersedes
@@ -92,9 +98,10 @@ register the run itself instead of polling it with a background loop that
 dies with the turn (and that no status line ever shows):
 
 ```bash
-python -m telegram_bot.core.external_wait_cli register \
+for d in /opt/ccc-node "$HOME/ccc-node"; do [ -x "$d/bridge/venv/bin/python" ] && break; done
+(cd "$d" && bridge/venv/bin/python -m telegram_bot.core.external_wait_cli register \
   --repo owner/name --source actions-run --run-id <databaseId> \
-  --summary "<one-line next step>"
+  --summary "<one-line next step>")
 ```
 
 - Take the run id from `gh run list --workflow <file> --limit 1 --json databaseId`

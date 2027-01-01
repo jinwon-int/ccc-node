@@ -62,7 +62,8 @@ Rules:
 > restarts. Outside a turn it prints `bridge wait not armed (route-unavailable)`
 > and the job registry entry still stands. Opt out with `--no-wait` or
 > `CCC_DETACHED_JOBS_NO_WAIT=1`; arm by hand with
-> `python -m telegram_bot.core.external_wait_cli register --source detached-job --unit <job> --log <LOG> --summary "…"`.
+> `(cd <ccc-node checkout> && bridge/venv/bin/python -m telegram_bot.core.external_wait_cli register --source detached-job --unit <job> --log <LOG> --summary "…")`
+> (a bare `python` has no such module; `gh-ci-wait` shows how to find the checkout).
 
 **Detaching the work is not enough — the watcher must not be the only record**
 (ccc-node #1258). A `Monitor` until-loop or a bounded `for` poll runs as a child
@@ -269,10 +270,10 @@ Two traps, both silent (#2710):
   wait by hand and say what keeps it alive:
 
   ```bash
-  python -m telegram_bot.core.external_wait_cli register \
+  (cd <ccc-node checkout> && bridge/venv/bin/python -m telegram_bot.core.external_wait_cli register \
     --source detached-job --unit <job> --log "$LOG" \
     --scheduled-at "<when the timer fires>" [--scope user] \
-    --summary "<next step>" --timeout-seconds <seconds>
+    --summary "<next step>" --timeout-seconds <seconds>)
   ```
 
   `--scheduled-at` makes the monitor treat an armed `<job>.timer` as "not
