@@ -1101,14 +1101,17 @@ def build_durable_units(
 
     Same wrapper as the transient schedule, plus a cleanup that disables the
     timer and deletes both files once the run has announced itself, so a
-    one-shot durable job leaves nothing behind.
+    one-shot durable job leaves nothing behind. ``--now`` matters: a plain
+    ``disable`` leaves the elapsed timer loaded, and once its file is gone it
+    stays ``not-found active`` until the next reboot. Stopping the timer does
+    not stop the service this cleanup runs in.
     """
     unit_dir = unit_dir or durable_unit_dir(user=user)
     service_path = os.path.join(unit_dir, f"{unit}.service")
     timer_path = os.path.join(unit_dir, f"{unit}.timer")
     ctl = "systemctl --user" if user else "systemctl"
     cleanup = (
-        f"{ctl} disable {shlex.quote(unit + '.timer')} >/dev/null 2>&1; "
+        f"{ctl} disable --now {shlex.quote(unit + '.timer')} >/dev/null 2>&1; "
         f"rm -f {shlex.quote(timer_path)} {shlex.quote(service_path)}; "
         f"{ctl} daemon-reload >/dev/null 2>&1 || true"
     )

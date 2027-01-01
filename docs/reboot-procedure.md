@@ -94,8 +94,8 @@ the job's script directory.
 `detached_jobs.py schedule --durable` writes the job as a persistent pair —
 `<unit>.service` (oneshot) + `<unit>.timer` (`Persistent=true`) under
 `/etc/systemd/system` (or `~/.config/systemd/user` with `--user`) — enables the
-timer, and has the wrapper disable the timer and delete both files after the
-run. Such a job survives a reboot with no export/restore step; a run whose time
+timer, and has the wrapper stop and disable the timer and delete both files after
+the run. Such a job survives a reboot with no export/restore step; a run whose time
 passed while the node was down fires once at the next boot. `export-timers`
 lists it as `armed` with `durable: true`, and `restore-timers` never replays it
 (if its timer has vanished it is reported, not re-armed).

@@ -1,0 +1,1 @@
+- **`detached_jobs.py schedule --durable` no longer leaves a dead timer behind (#2827).** The cleanup after the run disabled the timer and deleted its unit files but never stopped it, so systemd kept it as `not-found active` until the next reboot. The wrapper now runs `disable --now`; the job's own service is not interrupted.
