@@ -485,3 +485,23 @@ async def test_claude_extractor_passes_no_model_without_a_usable_selector(tmp_pa
 
     assert _recorded_model(record) is None
     assert backend.effective_model == "provider-default"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("wiki_enabled", [True, False])
+async def test_prompt_says_when_wiki_output_is_disabled(tmp_path: Path, wiki_enabled: bool) -> None:
+    """Unprompted, a model proposes candidates and the parser drops every fact."""
+    executable, record = _argv_recording_stub(tmp_path)
+    backend = RuntimeCliDistillBackend(
+        "claude",
+        executable=str(executable),
+        model="sonnet",
+        wiki_enabled=wiki_enabled,
+        environment={"PATH": str(Path(sys.executable).parent)},
+        temp_root=tmp_path,
+    )
+    await backend.extract(
+        build_extraction_input(_snapshot(), trigger=DistillTrigger.EXPLICIT, provider="danso")
+    )
+    told = "Return wiki_candidates as [] exactly." in record.read_text(encoding="utf-8")
+    assert told is not wiki_enabled

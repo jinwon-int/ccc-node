@@ -383,12 +383,17 @@ Requires native Danso supporting `--no-tools` (Danso PR #37) as well as the
 system-context flag. Keep audience-scoped memory and configure, for example:
 
 ```dotenv
-CCC_MEMORY_DISTILL_PROVIDER=danso
-CCC_MEMORY_DISTILL_MODEL=gpt-5.6-luna
+CCC_MEMORY_DISTILL_PROVIDER=claude
 CCC_MEMORY_DISTILL_CHECKPOINT_TURNS=4
 CCC_MEMORY_DISTILL_CHECKPOINT_AGE_SECONDS=1800
-CCC_USAGE_BUDGET_TOKENS_DANSO=1000000
+CCC_USAGE_BUDGET_TOKENS_CLAUDE=1000000
 ```
+
+Claude then extracts the Danso conversations with the newest Sonnet
+(`CCC_MEMORY_DISTILL_MODEL` overrides it); the node needs a logged-in Claude
+CLI. The transcript, journal and audience routing stay Danso's. To extract
+with Danso itself, set `CCC_MEMORY_DISTILL_PROVIDER=danso`, a model, and
+`CCC_USAGE_BUDGET_TOKENS_DANSO` instead.
 
 Completed-turn checkpoints, `/distill`, `/new`, provider changes and shutdown
 use a separate `danso-distill-journal` durable queue; prior Codex/Piri jobs stay untouched. Age is checked at turn completion. A finite

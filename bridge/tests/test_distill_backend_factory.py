@@ -62,3 +62,12 @@ def test_legacy_codex_cost_override_applies_only_to_codex() -> None:
         "provider-default",
         120.0,
     )
+
+
+def test_claude_extractor_defaults_to_sonnet_not_the_main_model(monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-opus-5-6")
+    assert resolve_distill_model_timeout(settings(), "claude")[0] == "sonnet"
+    backend = build_distill_backend(settings(), provider="claude", wiki_enabled=False)
+    assert backend.effective_model == "sonnet"
+    pinned = settings(memory_distill_model="claude-haiku-5-5")
+    assert resolve_distill_model_timeout(pinned, "claude")[0] == "claude-haiku-5-5"

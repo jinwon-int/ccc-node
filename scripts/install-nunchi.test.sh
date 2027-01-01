@@ -184,18 +184,14 @@ for bad in 0 1.5 abc -0.5; do
     '[ "$rc" = 2 ] && ! grep -q "NUNCHI_JUDGE_MIN_CONFIDENCE=$bad " "$cron_store"'
 done
 
-# --- #2271: auto-mode judge is Claude-only; the GPT fallback is opt-in -------
-out="$(run_install --apply --codex --judge --allow-drop-optins 2>&1)"; rc=$?
-ok "a Codex-runtime node stamps NUNCHI_JUDGE_PROVIDER=codex on the judge line" \
-  '[ "$rc" = 0 ] && grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_PROVIDER=codex "'
-out="$(run_install --apply --claude --judge 2>&1)"; rc=$?
-ok "a Claude node keeps auto (no provider stamp) and no Codex fallback" \
-  '[ "$rc" = 0 ] && ! grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_PROVIDER=" && ! grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_CODEX_FALLBACK"'
-out="$(CCC_NUNCHI_JUDGE_CODEX_FALLBACK=1 run_install --apply --claude --judge 2>&1)"; rc=$?
-ok "CCC_NUNCHI_JUDGE_CODEX_FALLBACK=1 opts the judge line into the Codex fallback" \
-  '[ "$rc" = 0 ] && grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_CODEX_FALLBACK=1 "'
-out="$(CCC_NUNCHI_JUDGE_CODEX_FALLBACK=yes run_install --apply --claude --judge 2>&1)"; rc=$?
-ok "an invalid CCC_NUNCHI_JUDGE_CODEX_FALLBACK is a hard error (exit 2)" '[ "$rc" = 2 ]'
+# --- every lane judges with Claude; codex is not a judge backend -------------
+for lane in codex claude; do
+  out="$(run_install --apply --$lane --judge --allow-drop-optins 2>&1)"; rc=$?
+  ok "the $lane lane judges with Claude (no provider stamp)" \
+    '[ "$rc" = 0 ] && ! grep "judge-batch.py" "$cron_store" | qgrep "NUNCHI_JUDGE_PROVIDER="'
+done
+out="$(CCC_NUNCHI_JUDGE_PROVIDER=codex run_install --apply --claude --judge 2>&1)"; rc=$?
+ok "CCC_NUNCHI_JUDGE_PROVIDER=codex is a hard error (exit 2)" '[ "$rc" = 2 ]'
 run_install --apply --codex --judge >/dev/null 2>&1
 
 # --- APPLY mode (#1264): dry-run is the default and apply is opt-in per node.
@@ -262,7 +258,7 @@ run_install --apply --codex --allow-drop-optins >/dev/null 2>&1
 # --- Conflict-sweep (#2479): opt-in daily line. Flag-only by construction
 # (review=1 + pair ledger, never closes), so the cron always runs --apply and
 # there is no separate APPLY flag. Same replay contract as --judge (#1264).
-unset NUNCHI_SYNTH_ORDER NUNCHI_PIRI NUNCHI_PIRI_ARGS NUNCHI_SYNTH_CLAUDE_MODEL CCC_NUNCHI_CONFLICT_SWEEP
+unset NUNCHI_SYNTH_CLAUDE_MODEL CCC_NUNCHI_CONFLICT_SWEEP
 ok "plain --apply installs no conflict-sweep line (opt-in)" \
   '! grep -q " conflict-sweep " "$cron_store"'
 out="$(run_install --apply --codex --conflict-sweep 2>&1)"; rc=$?
@@ -305,11 +301,6 @@ cp "$cron_store" "$TMP/cron.before"
 out="$(CCC_NUNCHI_CONFLICT_SWEEP=yes run_install --apply --codex 2>&1)"; rc=$?
 ok "an invalid CCC_NUNCHI_CONFLICT_SWEEP exits 2 and leaves the crontab untouched" \
   '[ "$rc" = 2 ] && grep -q "CCC_NUNCHI_CONFLICT_SWEEP=.yes. invalid (0|1)" <<<"$out" && cmp -s "$TMP/cron.before" "$cron_store"'
-out="$(NUNCHI_SYNTH_ORDER="piri,claude" NUNCHI_PIRI_ARGS="--provider openai-codex --model gpt-x" run_install --apply --codex --conflict-sweep 2>&1)"; rc=$?
-ok "per-node synthesis knobs set at install time are stamped on the sweep line" \
-  '[ "$rc" = 0 ] && grep " conflict-sweep " "$cron_store" | qgrep "NUNCHI_SYNTH_ORDER=piri,claude NUNCHI_PIRI_ARGS='"'"'--provider openai-codex --model gpt-x'"'"' "'
-ok "synthesis knobs stay off the other managed lines" \
-  '[ "$(grep -c "NUNCHI_SYNTH_ORDER" "$cron_store")" = 1 ]'
 out="$(NUNCHI_SYNTH_CLAUDE_MODEL=claude-haiku-5-5 run_install --apply --codex --conflict-sweep 2>&1)"; rc=$?
 ok "#2824 a pinned claude synthesis model is stamped on the sweep line" \
   '[ "$rc" = 0 ] && grep " conflict-sweep " "$cron_store" | qgrep "NUNCHI_SYNTH_CLAUDE_MODEL=claude-haiku-5-5 "'

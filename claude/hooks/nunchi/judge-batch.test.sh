@@ -3,7 +3,7 @@
 # Isolated via NUNCHI_DB/NUNCHI_HOME/CCC_STATE_DIR overrides; the judge CLI is
 # ALWAYS a PATH stub (default: exits unavailable) so no test can ever hit a
 # real Claude or Codex provider — no network, no cost. Matrix mirrors the contract:
-# deterministic-first clear, Claude-first/Codex-fallback judge paths,
+# deterministic-first clear, Claude-only judge paths,
 # fail-closed human, freshness moat, CAP, flock, dry-run vs APPLY, backup +
 # append-only body-free audit, scoped fan-out.
 set -uo pipefail
@@ -388,7 +388,9 @@ ok "mutual identical rows yield exactly one proposal" \
   '[ "$(grep -c "nunchi.py merge $idm2 --into $idm1" "$CCC_STATE_DIR/nunchi-review-report.md")" = 1 ] && ! grep -q "merge $idm1 " "$CCC_STATE_DIR/nunchi-review-report.md"'
 ok "run line counts the deduplicated proposals" 'printf "%s" "$out" | qgrep "3 g3-duplicate"'
 
-# ---- 11. Codex adapter: isolated strict-output fallback (#1278) ------------
+# ---- 11. Codex is not a judge backend (owner decision 2027-01-01) ----------
+# A failed Claude verdict fails closed to human; neither a leftover fallback
+# switch nor a leftover provider setting starts codex.
 reset_db
 cat >"$TMP/bin/claude" <<'STUB'
 #!/usr/bin/env bash
@@ -397,112 +399,26 @@ exit 1
 STUB
 cat >"$TMP/bin/codex" <<'STUB'
 #!/usr/bin/env bash
-set -u
-stub_root="$(cd "$(dirname "$0")/.." && pwd)"
-args_file="$stub_root/codex-args"
-cwd_file="$stub_root/codex-cwd"
-env_file="$stub_root/codex-env"
-: >"$args_file"
-output=""
-while [ "$#" -gt 0 ]; do
-  printf '%s\n' "$1" >>"$args_file"
-  if [ "$1" = "--output-last-message" ] && [ "$#" -ge 2 ]; then
-    output="$2"
-    shift
-    printf '%s\n' "$1" >>"$args_file"
-  fi
-  shift
-done
+touch "$(cd "$(dirname "$0")/.." && pwd)/codex-ran"
 cat >/dev/null
-[ -n "$output" ] || exit 2
-case "$(cat "$stub_root/codex-mode" 2>/dev/null || printf valid)" in
-  bad) printf '%s\n' 'not-json' >"$output" ;;
-  extra) printf '%s\n' '{"verdict":"clear","rationale":"same fact","supersede_proposal":null,"unexpected":true}' >"$output" ;;
-  long) printf '{"verdict":"clear","rationale":"%s","supersede_proposal":null}\n' "$(printf '%201s' '' | tr ' ' x)" >"$output" ;;
-  missingprop) printf '%s\n' '{"verdict":"clear","rationale":"same fact"}' >"$output" ;;
-  *) printf '%s\n' '{"verdict":"clear","rationale":"same fact","supersede_proposal":null}' >"$output" ;;
-esac
-printf '%s\n' "$PWD" >"$cwd_file"
-env | sort >"$env_file"
 STUB
 chmod +x "$TMP/bin/claude" "$TMP/bin/codex"
 export TELEGRAM_BOT_TOKEN="synthetic-must-not-cross"
-# shellcheck disable=SC2034  # idc1 is read via eval inside ok()
-idc1="$(seed dungae "Codex 폴백 형제 갈등" "$OLD" 1 1 dc1)"
-seed dungae "Codex 폴백 형제 갈등" "$OLD" 1 0 dc2 >/dev/null
-out="$(run_batch NUNCHI_JUDGE_APPLY=1 NUNCHI_JUDGE_CODEX_FALLBACK=1)"
-ok "auto mode falls back from failed Claude to Codex when opted in (#2271)" '[ "$(review_of "$idc1")" = 0 ]'
-ok "Codex is the body-free audit winner" \
-  'grep -q '\''"backend": "codex"'\'' "$NUNCHI_HOME/judge-audit.jsonl" && grep -q '\''"claude:exit-1"'\'' "$NUNCHI_HOME/judge-audit.jsonl"'
-ok "Codex adapter uses the isolated strict-output contract" \
-  'grep -qx -- "--ephemeral" "$TMP/codex-args" && grep -qx -- "--ignore-user-config" "$TMP/codex-args" && grep -qx -- "--ignore-rules" "$TMP/codex-args" && grep -qx -- "read-only" "$TMP/codex-args" && grep -qx -- "--output-schema" "$TMP/codex-args" && grep -qx -- "--output-last-message" "$TMP/codex-args" && grep -q "/nunchi-judge-" "$TMP/codex-cwd"'
-ok "Codex adapter never receives Claude-only flags" \
-  '! grep -qx -- "--tools" "$TMP/codex-args" && ! grep -qx -- "--permission-mode" "$TMP/codex-args" && ! grep -qx -- "--append-system-prompt" "$TMP/codex-args"'
-ok "Codex adapter strips unrelated fleet secrets from the child environment" \
-  '! grep -q "TELEGRAM_BOT_TOKEN\|synthetic-must-not-cross" "$TMP/codex-env"'
-ok "winning Codex backend appears in the local report" \
-  'grep -q "judge backends: claude=0, codex=1" "$CCC_STATE_DIR/nunchi-review-report.md"'
-
-# #2271: without the opt-in, auto mode is Claude-only — a failed Claude
-# verdict fails closed to human and Codex/GPT is never spawned.
-reset_db
-rm -f "$TMP/codex-args"
 # shellcheck disable=SC2034  # idg1 is read via eval inside ok()
 idg1="$(seed peer-g "GPT 폴백 차단 형제 갈등" "$OLD" 1 1 dg1)"
 seed peer-g "GPT 폴백 차단 형제 갈등" "$OLD" 1 0 dg2 >/dev/null
-out="$(run_batch NUNCHI_JUDGE_APPLY=1)"
-ok "auto mode without the opt-in never spawns Codex (no GPT fallback)" \
-  '[ "$(review_of "$idg1")" = 1 ] && [ ! -e "$TMP/codex-args" ] && ! grep -q '\''"backend": "codex"'\'' "$NUNCHI_HOME/judge-audit.jsonl"'
-ok "the Claude failure is still audited body-free" \
+out="$(run_batch NUNCHI_JUDGE_APPLY=1 NUNCHI_JUDGE_CODEX_FALLBACK=1)"
+ok "a failed Claude verdict stays with the human" '[ "$(review_of "$idg1")" = 1 ]'
+ok "the Claude failure is audited body-free" \
   'grep -q '\''"claude:exit-1"'\'' "$NUNCHI_HOME/judge-audit.jsonl"'
-out="$(run_batch NUNCHI_JUDGE_APPLY=1 NUNCHI_JUDGE_CODEX_FALLBACK=yes)"
-ok "only the literal 1 opts in (any other value keeps GPT off)" '[ ! -e "$TMP/codex-args" ]'
-
-# A structurally invalid Codex response must not clear a flag, even in APPLY.
 reset_db
-# shellcheck disable=SC2034  # idc3 is read via eval inside ok()
-idc3="$(seed dungae "Codex 오류 형제 갈등" "$OLD" 1 1 dc3)"
-seed dungae "Codex 오류 형제 갈등" "$OLD" 1 0 dc4 >/dev/null
-printf '%s\n' bad >"$TMP/codex-mode"
-out="$(run_batch NUNCHI_JUDGE_APPLY=1 NUNCHI_JUDGE_PROVIDER=codex)"
-ok "invalid Codex output fails closed to human" '[ "$(review_of "$idc3")" = 1 ]'
-ok "invalid Codex failure class is sanitized in audit" \
-  'grep -q '\''"codex:no-json"'\'' "$NUNCHI_HOME/judge-audit.jsonl" && ! grep -q "not-json" "$NUNCHI_HOME/judge-audit.jsonl"'
-
-# Defense in depth: the local parser independently enforces the checked-in
-# schema instead of trusting an external CLI to reject extra fields.
-reset_db
-# shellcheck disable=SC2034  # idc5 is read via eval inside ok()
-idc5="$(seed dungae "Codex 스키마 형제 갈등" "$OLD" 1 1 dc5)"
-seed dungae "Codex 스키마 형제 갈등" "$OLD" 1 0 dc6 >/dev/null
-printf '%s\n' extra >"$TMP/codex-mode"
-out="$(run_batch NUNCHI_JUDGE_APPLY=1 NUNCHI_JUDGE_PROVIDER=codex)"
-ok "local parser rejects schema-extra Codex output fail-closed" '[ "$(review_of "$idc5")" = 1 ]'
-ok "schema failure is body-free in audit" \
-  'grep -q '\''"codex:schema-invalid:extra=1"'\'' "$NUNCHI_HOME/judge-audit.jsonl" && ! grep -q "unexpected" "$NUNCHI_HOME/judge-audit.jsonl"'
-
-reset_db
-# shellcheck disable=SC2034  # idc7 is read via eval inside ok()
-idc7="$(seed dungae "Codex 길이 형제 갈등" "$OLD" 1 1 dc7)"
-seed dungae "Codex 길이 형제 갈등" "$OLD" 1 0 dc8 >/dev/null
-printf '%s\n' long >"$TMP/codex-mode"
+# shellcheck disable=SC2034  # idg3 is read via eval inside ok()
+idg3="$(seed peer-g "옛 설정 형제 갈등" "$OLD" 1 1 dg3)"
+seed peer-g "옛 설정 형제 갈등" "$OLD" 1 0 dg4 >/dev/null
 # shellcheck disable=SC2034  # out is read via eval inside ok()
 out="$(run_batch NUNCHI_JUDGE_APPLY=1 NUNCHI_JUDGE_PROVIDER=codex)"
-ok "local parser rejects overlong Codex rationale fail-closed" '[ "$(review_of "$idc7")" = 1 ]'
-ok "overlong output body is absent from audit" \
-  'grep -q '\''"codex:rationale-too-long"'\'' "$NUNCHI_HOME/judge-audit.jsonl" && ! grep -q "xxxxxxxxxxxxxxxx" "$NUNCHI_HOME/judge-audit.jsonl"'
-
-# #2267: the absent-proposal default is Claude-only. Codex enforces the schema
-# in its CLI, so a Codex answer without the key is a broken backend.
-reset_db
-# shellcheck disable=SC2034  # idc9 is read via eval inside ok()
-idc9="$(seed peer-k "Codex 제안 누락 형제 갈등" "$OLD" 1 1 dc9)"
-seed peer-k "Codex 제안 누락 형제 갈등" "$OLD" 1 0 dc10 >/dev/null
-printf '%s\n' missingprop >"$TMP/codex-mode"
-# shellcheck disable=SC2034  # out is read via eval inside ok()
-out="$(run_batch NUNCHI_JUDGE_APPLY=1 NUNCHI_JUDGE_PROVIDER=codex)"
-ok "codex clear without proposal key still fails closed" \
-  '[ "$(review_of "$idc9")" = 1 ] && grep -q '\''"codex:schema-invalid:missing=supersede_proposal"'\'' "$NUNCHI_HOME/judge-audit.jsonl" && ! grep -q "proposal-defaulted" "$NUNCHI_HOME/judge-audit.jsonl"'
+ok "a leftover NUNCHI_JUDGE_PROVIDER=codex judges nothing" '[ "$(review_of "$idg3")" = 1 ]'
+ok "codex is never started for a verdict" '[ ! -e "$TMP/codex-ran" ]'
 
 # ---- #1336: TTL-imminent observation evidence is annotated, not silent -----
 TTLFIX="$TMP/ttl-fixture.py"

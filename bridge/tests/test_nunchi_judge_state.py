@@ -216,11 +216,11 @@ def test_budget_refuses_symlink_without_touching_target(judge, tmp_path, target)
 def test_each_fallback_consumes_a_shared_call_and_exhaustion_stops_dispatch(judge, monkeypatch, tmp_path):
     monkeypatch.setattr(judge, "DAILY_CAP", 1)
     monkeypatch.setattr(judge, "STATE", str(tmp_path / "state"))
-    monkeypatch.setattr(judge, "judge_candidates", lambda: [("claude", "fake"), ("codex", "fake")])
+    monkeypatch.setattr(judge, "judge_candidates", lambda: [("claude", "fake"), ("danso", "fake")])
     monkeypatch.setattr(judge, "candidate_available", lambda *args: True)
     calls = []
     monkeypatch.setattr(judge, "_claude_judge", lambda *args: (calls.append("claude") or None, "timeout"))
-    monkeypatch.setattr(judge, "_codex_judge", lambda *args: pytest.fail("cap bypassed by fallback"))
+    monkeypatch.setattr(judge, "_danso_judge", lambda *args: pytest.fail("cap bypassed by fallback"))
     item = (1, "session:fixture", "fact", "synthetic policy", 1, "2020-01-01", None)
     result = judge.judge_item(item, [(2, "synthetic sibling", 0.7)])
     assert result["backend"] is None and calls == ["claude"]
@@ -245,12 +245,12 @@ def test_quota_wait_is_not_a_provider_failure_and_reopens_at_kst_midnight(judge,
 
 @pytest.mark.parametrize("first_available", [False, True])
 def test_auto_fallback_distinguishes_skipped_cli_from_real_failed_call(judge, conn, monkeypatch, first_available):
-    monkeypatch.setattr(judge, "judge_candidates", lambda: [("claude", "fake"), ("codex", "fake")])
-    monkeypatch.setattr(judge, "candidate_available", lambda provider, command: first_available or provider == "codex")
+    monkeypatch.setattr(judge, "judge_candidates", lambda: [("claude", "fake"), ("danso", "fake")])
+    monkeypatch.setattr(judge, "candidate_available", lambda provider, command: first_available or provider == "danso")
     budgets = iter([(True, 0), (False, 0)] if first_available else [(False, 0)])
     monkeypatch.setattr(judge.judge_state, "call_budget", lambda *args, **kwargs: next(budgets))
     monkeypatch.setattr(judge, "_claude_judge", lambda *args: (None, "timeout"))
-    monkeypatch.setattr(judge, "_codex_judge", lambda *args: pytest.fail("exhausted budget invoked Codex"))
+    monkeypatch.setattr(judge, "_danso_judge", lambda *args: pytest.fail("exhausted budget invoked the second backend"))
     queue, _, _ = judge.fetch_queue(conn)
     decision = judge.triage_queue(conn, queue)[0]
     assert decision["provider_calls"] == int(first_available)

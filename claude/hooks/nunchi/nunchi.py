@@ -2110,10 +2110,13 @@ CLAUDE_SYNTH_ISOLATION = (
 # target moves with CLI updates (2026-11-16 on one node: claude-haiku-5-5 on CLI
 # 2.1.322), so a node can pin a fixed id with NUNCHI_SYNTH_CLAUDE_MODEL and
 # bench.sh records the model and CLI version it ran with. The default stays
-# the alias: a pinned id breaks silently (falls through to codex) once that
-# model is retired, so pinning is a per-node choice. A value that is not a
-# plain model token (or starts with "-") is ignored rather than passed to argv.
+# the alias, so every node follows the newest Haiku without an edit. A value
+# that is not a plain model token (or starts with "-") is ignored rather than
+# passed to argv.
 DEFAULT_SYNTH_CLAUDE_MODEL = "haiku"
+# Owner decision 2027-01-01: the fleet does not use Codex, so synthesis is
+# Claude-only. When the first model cannot answer, this one is asked instead.
+SYNTH_FALLBACK_MODEL = "sonnet"
 _SYNTH_MODEL_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$")
 
 
@@ -2125,78 +2128,15 @@ def synth_claude_model():
 
 
 def _synth_candidates():
-    """Backends to try, in order. claude stays first for backward compatibility."""
-    return (
-        ("claude", ["claude", "-p", "{prompt}", *CLAUDE_SYNTH_ISOLATION,
-                    "--model", synth_claude_model()]),
-        ("codex", ["codex", "exec", "--skip-git-repo-check", "{prompt}"]),
-    )
+    """Claude models to try, in order (owner decision 2027-01-01: no Codex/pi)."""
+    def claude(model):
+        return ["claude", "-p", "{prompt}", *CLAUDE_SYNTH_ISOLATION, "--model", model]
 
-
-def _apply_synth_order(candidates):
-    """Reorder synthesis candidates per NUNCHI_SYNTH_ORDER (2026-09-01 incident).
-
-    Comma-separated backend names (claude/codex/piri). Named backends run in
-    the listed order; unlisted backends keep their default order after them.
-    Unknown names are ignored — a typo degrades to the shipped order, never to
-    "no backend". Unset/empty env keeps the default (claude first).
-
-    Why: gongyung and nosuk shared one Anthropic Max account whose weekly pool
-    died mid-fleet on 2026-08-31 while gongyung's openai-codex channel (pi
-    harness) was healthy — but the order was hardcoded, so the only fix was a
-    node-local patch the next ccc-node update would revert. This makes the
-    ordering per-node config instead.
-    """
-    raw = os.environ.get("NUNCHI_SYNTH_ORDER", "")
-    if not raw.strip():
-        return candidates
-    wanted, seen = [], set()
-    for part in raw.split(","):
-        name = part.strip().lower()
-        if name and name not in seen:
-            wanted.append(name)
-            seen.add(name)
-    by_name = dict(candidates)
-    ordered = [(n, by_name[n]) for n in wanted if n in by_name]
-    ordered += [(n, t) for n, t in candidates if n not in seen]
-    return ordered
-
-
-def _piri_candidate():
-    """Resolve the pi harness entry, or None when the node has no usable pi.
-
-    pi carries its own provider auth (~/.piri/agent/auth.json) and talks to the
-    model API directly, so on a node whose pi is logged in, synthesis can answer
-    even when the claude/codex CLIs are expired or quota-capped (gongyung:
-    claude weekly limit + dead codex auth, working openai-codex via pi).
-    pi manages its own token refresh — no credential is shared or transformed
-    across tools, so the node's working pi channel is never put at risk.
-    Probes, in order: `pi` on PATH; the fleet checkout run from source via
-    tsx — the exact invocation the fleet bridges use — then a built dist
-    (~/piri, /opt/piri). NUNCHI_PIRI=0 opts a node out entirely.
-    """
-    if os.environ.get("NUNCHI_PIRI", "") == "0":
-        return None
-    import shutil
-    exe = shutil.which("pi")
-    if exe:
-        return [exe]
-    node = shutil.which("node")
-    if not node:
-        return None
-    repo = os.path.expanduser("~/piri")
-    tsx = os.path.join(repo, "node_modules", "tsx", "dist", "cli.mjs")
-    src = os.path.join(repo, "packages", "coding-agent", "src", "cli.ts")
-    tsconfig = os.path.join(repo, "tsconfig.json")
-    if os.path.isfile(tsx) and os.path.isfile(src) and os.path.isfile(tsconfig):
-        return [node, tsx, "--tsconfig", tsconfig, src]
-    # A user-local checkout outranks the fleet /opt install: it is the more
-    # specific choice, and it keeps the resolution testable under a fake HOME.
-    for dist in (os.path.join(repo, "packages", "coding-agent", "dist", "cli.js"),
-                 "/opt/piri/packages/coding-agent/dist/cli.js"):
-        if os.path.isfile(dist):
-            return [node, dist]
-    return None
+    model = synth_claude_model()
+    candidates = [("claude", claude(model))]
+    if model != SYNTH_FALLBACK_MODEL:
+        candidates.append((f"claude-{SYNTH_FALLBACK_MODEL}", claude(SYNTH_FALLBACK_MODEL)))
+    return candidates
 
 
 # ccc-node#2397: a claude CLI killed with SIGKILL inside its ~0.5 s OAuth
@@ -2269,10 +2209,10 @@ def run_with_graceful_timeout(args, *, timeout, input=None, capture_output=False
 def _run_synth_backend(name, argv, env):
     """Run one backend. Returns (text, reason) — reason is None when usable.
 
-    #1082: presence of a CLI never implied it was authenticated. On a codex or
-    piri node the claude binary ships but has no credentials, so the old
+    #1082: presence of a CLI never implied it was authenticated. On some
+    nodes the claude binary ships but has no credentials, so the old
     presence-only choice locked synthesis onto a backend that could only answer
-    "Not logged in" — while an authenticated codex sat unused on the same host.
+    "Not logged in".
     """
     try:
         out = run_with_graceful_timeout(
@@ -2280,12 +2220,6 @@ def _run_synth_backend(name, argv, env):
     except subprocess.TimeoutExpired:
         return "", "timeout"
     text = out.stdout.strip()
-    if name == "codex":
-        # codex exec prints session log lines; the answer is the final block.
-        # Tied to the backend that actually ran, not to which CLIs exist —
-        # otherwise a fallback to codex would skip this and return a log line.
-        lines = [ln for ln in text.splitlines() if ln.strip()]
-        text = lines[-1] if lines else ""
     text = text or out.stderr.strip()
     if out.returncode != 0:
         return text, f"exit-{out.returncode}"
@@ -2433,24 +2367,7 @@ def llm_synthesize(prompt):
     import shutil
     env = {**os.environ, "CLAUDE_DISTILL_INFLIGHT": "1"}
     attempts, last_text = [], ""
-    candidates = list(_synth_candidates())
-    piri_argv = _piri_candidate()
-    if piri_argv:
-        # pi harness backend: the flags strip the agent harness to a bare
-        # one-shot LLM call — no tools, no extensions/skills/templates, no
-        # context files, no session litter. The node's pi provider settings
-        # (settings.json) decide which model answers.
-        # NUNCHI_PIRI_ARGS — per-node provider/model override appended before
-        # the prompt (e.g. gongyung: --provider openai-codex --model
-        # gpt-5.6-sol, because its pi default provider kimi-coding is logged
-        # out while the openai-codex channel carries fresh auth).
-        import shlex
-        piri_args = shlex.split(os.environ.get("NUNCHI_PIRI_ARGS", ""))
-        candidates.append(("piri", piri_argv + [
-            "-p", "--no-session", "--no-tools", "--no-extensions",
-            "--no-skills", "--no-prompt-templates", "--no-context-files",
-        ] + piri_args + ["{prompt}"]))
-    candidates = _apply_synth_order(candidates)
+    candidates = _synth_candidates()
     primary = next((n for n, t in candidates if shutil.which(t[0])), None)
     for name, template in candidates:
         if not shutil.which(template[0]):
@@ -2464,7 +2381,7 @@ def llm_synthesize(prompt):
         last_text = text or last_text
     _record_backend_outcome(primary, None, ", ".join(attempts) or "no candidates present")
     if not attempts:
-        return "(합성 백엔드 없음: claude/codex/piri 부재)"
+        return "(합성 백엔드 없음: claude 부재)"
     # Every present backend failed. Name them so the failure is diagnosable
     # instead of surfacing one CLI's notice as if it were an answer.
     return f"(합성 백엔드 사용 불가: {', '.join(attempts)}) {last_text}".strip()
@@ -3259,7 +3176,7 @@ def _snapshot_header(c):
     backend_state, backend_detail = backend_health_state()
     if backend_state == "outage":
         lines.append(
-            f"- ⚠⚠ nunchi 합성 백엔드 전멸(claude·codex 모두 실패: {backend_detail}) —"
+            f"- ⚠⚠ nunchi 합성 백엔드 전멸(claude haiku·sonnet 모두 실패: {backend_detail}) —"
             " `nunchi.py backend-status`로 확인")
     elif backend_state == "degraded":
         lines.append(

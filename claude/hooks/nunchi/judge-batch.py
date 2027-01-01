@@ -7,7 +7,7 @@ an LLM is not needed for. So the batch FIRST re-runs the write gate's own
 sibling-conflict rule (G3, _conflict_review: same-observed open sibling with
 >= 0.6 token overlap) at batch time. An item with no live conflicting sibling
 is cleared without any LLM call; only items with a live conflict go to the
-judge (Claude, opt-in isolated Codex fallback #2271, strict rubric). The semantic
+judge (Claude only, strict rubric). The semantic
 contract is nunchi.py's
 write gate itself — this script imports it instead of copying the rule, so the
 two can never drift.
@@ -32,9 +32,8 @@ Guard rails (issue #1204 contract):
   second copy of the rule in SQL, and clears itself the moment the owner
   supplies the reason.
 - judge failure / unparseable verdict is fail-closed (human-approval)
-- auto mode never spends GPT unless NUNCHI_JUDGE_CODEX_FALLBACK=1 (#2271);
-  Claude verdicts use CLI structured output (NUNCHI_JUDGE_CLAUDE_STRUCTURED=0
-  opts out)
+- Codex is not a judge backend (owner decision 2027-01-01); Claude verdicts
+  use CLI structured output (NUNCHI_JUDGE_CLAUDE_STRUCTURED=0 opts out)
 - NUNCHI_JUDGE_APPLY=1 to mutate; default is dry-run
 - NUNCHI_JUDGE_PROVIDER=typesafe swaps the free-text JSON contract for a typed
   decision (TypeSafe Jev): the backend returns a chosen verdict plus a
@@ -99,14 +98,6 @@ JUDGE_MODEL = os.environ.get("NUNCHI_JUDGE_MODEL", "haiku")
 # "high" via settings env) only buys longer rationales that overflow the
 # 200-char contract.
 JUDGE_EFFORT = os.environ.get("NUNCHI_JUDGE_EFFORT", "low").strip() or "low"
-JUDGE_CODEX_MODEL = os.environ.get("NUNCHI_JUDGE_CODEX_MODEL", "").strip()
-# #2271 — auto mode is Claude-only unless the Codex/GPT fallback is opted into.
-# Measured after #2249/#2251: every remaining auto-mode GPT call was a Claude
-# verdict that failed the free-text contract, not a Claude outage. The owner
-# decision (2026-10-12) is that auxiliary pipelines do not silently spend GPT;
-# a failed Claude verdict fails closed to human instead. An explicit
-# NUNCHI_JUDGE_PROVIDER=codex (a Codex-primary node) is unaffected.
-JUDGE_CODEX_FALLBACK = os.environ.get("NUNCHI_JUDGE_CODEX_FALLBACK", "0").strip() == "1"
 # #2271 — Claude verdicts use the CLI's structured output (--json-schema), so
 # the key set is enforced by the CLI instead of hoped for in prose. Opt-out
 # for a CLI without the flag.
@@ -171,7 +162,7 @@ DUP_THRESHOLD = bounded_float_env(
     os.environ, "NUNCHI_G3_DUP_THRESHOLD", 0.85, 0.6, 1.0, clamp=True)
 
 VERDICTS = ("clear", "conflict", "human")
-PROVIDERS = ("claude", "codex", "danso", "typesafe")
+PROVIDERS = ("claude", "danso", "typesafe")
 # TypeSafe Jev (typed decision backend). Pinned in code, never taken from the
 # environment: the endpoint is where a bearer key is sent, so a redirectable /
 # overridable URL would be a key-exfiltration seam.
@@ -181,27 +172,6 @@ TYPESAFE_MAX_BYTES = 64 * 1024
 # Bound on the g5 ids echoed into the report/audit. The backlog count is exact;
 # the id list is a sample so a 141-item backlog cannot bloat either artifact.
 _DEFERRED_SAMPLE = 10
-_CODEX_ENV_NAMES = (
-    "HOME",
-    "CODEX_HOME",
-    "CODEX_SQLITE_HOME",
-    "CODEX_API_KEY",
-    "CODEX_ACCESS_TOKEN",
-    "CODEX_CA_CERTIFICATE",
-    "SSL_CERT_FILE",
-    "RUST_LOG",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
-    "LANG",
-    "LC_ALL",
-    "LC_CTYPE",
-)
 
 
 def now():
@@ -549,8 +519,6 @@ def _provider_for_command(command):
     name = os.path.basename(command).lower()
     if name == "claude" or name.startswith("claude-"):
         return "claude"
-    if name == "codex" or name.startswith("codex-"):
-        return "codex"
     return None
 
 
@@ -558,10 +526,8 @@ def judge_candidates():
     """Ordered provider commands; unknown configuration has no candidates.
 
     An explicit command keeps the pre-#1278 single-backend override semantics.
-    With no override, auto mode is Claude-only; it falls back to Codex after
-    an invocation/output failure only when NUNCHI_JUDGE_CODEX_FALLBACK=1
-    (#2271 — opt-in, so no auxiliary GPT spend by default). A valid `human`
-    verdict is a result, not a failure, so it never spends a second model call.
+    With no override, auto mode is Claude-only: a failed Claude verdict fails
+    closed to human instead of spending another model call (#2271).
 
     `typesafe` (Jev) is opt-in only and deliberately NOT part of `auto`: auto is
     what every unattended cron already runs, and silently re-routing it the
@@ -582,11 +548,8 @@ def judge_candidates():
                     else (_provider_for_command(JUDGE_CMD_OVERRIDE) or "claude"))
         return [(provider, JUDGE_CMD_OVERRIDE)]
     if JUDGE_PROVIDER == "auto":
-        # #2271: the GPT fallback is opt-in; default auto is Claude-only.
-        providers = ("claude", "codex") if JUDGE_CODEX_FALLBACK else ("claude",)
-    else:
-        providers = (JUDGE_PROVIDER,)
-    return [(provider, provider) for provider in providers]
+        return [("claude", "claude")]
+    return [(JUDGE_PROVIDER, JUDGE_PROVIDER)]
 
 
 def _private_file_text(path, limit=4096):
@@ -643,7 +606,7 @@ def claude_environment():
     2026-11-22 to 12-25). Same file, override and rules as bench.sh: only when
     the variable is unset, parsed and never sourced, last assignment wins. The
     value goes to the claude child only — never into os.environ, the audit,
-    the report or the Codex fallback.
+    the report.
     """
     env = dict(os.environ)
     if env.get("CLAUDE_CODE_OAUTH_TOKEN"):
@@ -817,8 +780,7 @@ def _claude_judge(command, prompt):
     schema = _claude_schema_argument() if JUDGE_CLAUDE_STRUCTURED else None
     if schema:
         # #2271: CLI-enforced key set. Haiku dropped a null supersede_proposal
-        # key in free text, which failed the contract and spent the GPT
-        # fallback; structured output always carries it.
+        # key in free text, which failed the contract; structured output always carries it.
         argv.extend(("--output-format", "json", "--json-schema", schema))
     else:
         argv.extend(("--output-format", "text"))
@@ -888,92 +850,6 @@ def _claude_structured_payload(stdout):
     if isinstance(result, str) and result.strip():
         return result, None
     return None, "empty"
-
-
-def _codex_environment(private_root):
-    """Minimal provider environment; unrelated fleet secrets never cross."""
-    environment = {
-        name: os.environ[name]
-        for name in _CODEX_ENV_NAMES
-        if name in os.environ
-    }
-    environment.update({
-        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-        "TMPDIR": private_root,
-        "TERM": "dumb",
-        "NO_COLOR": "1",
-    })
-    return environment
-
-
-def _codex_judge(command, prompt):
-    """Run Codex in a private, ephemeral, read-only strict-output boundary."""
-    if not os.path.isfile(JUDGE_SCHEMA):
-        return None, "schema-missing"
-    try:
-        with tempfile.TemporaryDirectory(prefix="nunchi-judge-") as private_root:
-            os.chmod(private_root, 0o700)
-            output = os.path.join(private_root, "verdict.json")
-            descriptor = os.open(
-                output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
-            )
-            os.close(descriptor)
-            argv = [command, "exec"]
-            if JUDGE_CODEX_MODEL:
-                argv.extend(("--model", JUDGE_CODEX_MODEL))
-            argv.extend((
-                "--ephemeral",
-                "--ignore-user-config",
-                "--ignore-rules",
-                "--sandbox", "read-only",
-                "--skip-git-repo-check",
-                "--output-schema", JUDGE_SCHEMA,
-                "--output-last-message", output,
-                "--color", "never",
-                "--config", 'approval_policy="never"',
-                "-",
-            ))
-            proc = subprocess.run(
-                argv,
-                input=f"{JUDGE_SYSTEM}\n\n{prompt}",
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=JUDGE_TIMEOUT,
-                cwd=private_root,
-                env=_codex_environment(private_root),
-            )
-            if proc.returncode != 0:
-                return None, f"exit-{proc.returncode}"
-            meta = os.lstat(output)
-            if (
-                not stat.S_ISREG(meta.st_mode)
-                or meta.st_nlink != 1
-                or meta.st_uid != os.geteuid()
-                or stat.S_IMODE(meta.st_mode) & 0o077
-                or meta.st_size == 0
-                or meta.st_size > 4096
-            ):
-                return None, "output-unsafe"
-            flags = (
-                os.O_RDONLY
-                | getattr(os, "O_CLOEXEC", 0)
-                | getattr(os, "O_NOFOLLOW", 0)
-            )
-            descriptor = os.open(output, flags)
-            opened = os.fstat(descriptor)
-            if (opened.st_dev, opened.st_ino) != (meta.st_dev, meta.st_ino):
-                os.close(descriptor)
-                return None, "output-unsafe"
-            with os.fdopen(descriptor, encoding="utf-8") as fh:
-                result = fh.read(4097)
-    except OSError:
-        return None, "spawn-failed"
-    except subprocess.TimeoutExpired:
-        return None, "timeout"
-    if not result.strip():
-        return None, "empty"
-    return result, None
 
 
 # --- TypeSafe Jev: a typed decision, so there is no text to parse ----------
@@ -1178,12 +1054,10 @@ def _parse_judge_result(output, truncate_rationale=False,
     ``truncate_rationale`` (Claude only, #2248): the Claude CLI has no schema
     enforcement on this path, and Haiku keeps overshooting the 200-char
     rationale even when isolated and told 160 — every such verdict used to
-    fail closed and fall through to the Codex/GPT fallback. The rationale is
+    fail closed. The rationale is
     display text for the audit/report, so an otherwise valid verdict keeps it
     cut to the limit instead. The key set, the verdict rubric and the
-    supersede proposal (a human's decision input) stay strict. Codex enforces
-    the schema in its CLI, so an overlong Codex field still means a broken
-    backend and still fails closed.
+    supersede proposal (a human's decision input) stay strict.
 
     ``default_absent_proposal`` (Claude only, #2267): measured after #2251,
     Haiku drops the ``supersede_proposal`` key on verdicts that have nothing
@@ -1268,10 +1142,8 @@ def judge_item(item, siblings):
             return parsed
         if provider == "claude":
             output, failure = _claude_judge(command, prompt)
-        elif provider == "danso":
-            output, failure = _danso_judge(command, prompt)
         else:
-            output, failure = _codex_judge(command, prompt)
+            output, failure = _danso_judge(command, prompt)
         if failure:
             attempts.append(f"{provider}:{failure}")
             continue
@@ -1371,7 +1243,7 @@ def confidence_below_gate(decision):
     1. Gate unset (default 0.0) -> never holds anything. The gate is an add-on;
        with no threshold configured this function is a constant False and the
        apply path is exactly what it was before it existed.
-    2. ``confidence is None`` -> never holds. The claude/codex backends answer
+    2. ``confidence is None`` -> never holds. The claude/danso backends answer
        in free text and report no confidence at all; treating a missing
        confidence as 0.0 would mean setting any threshold silently froze the
        CLI backends' clears. None means "not measured", not "measured low".

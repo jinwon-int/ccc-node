@@ -232,10 +232,11 @@ def _configuration(settings: Settings) -> tuple[str, Path]:  # noqa: C901 -- pro
     """Validate locally, without creating state or contacting any provider."""
     _validate_memory(settings)
     danso_operator_rules_files(settings)
-    if settings.memory_distill_provider == "danso" and settings.bridge_memory_mode != "audience-scoped":
+    if (settings.memory_distill_provider in {"danso", "claude"}
+            and settings.bridge_memory_mode != "audience-scoped"):
         raise ValueError("Danso extraction requires audience-scoped memory")
-    if settings.memory_distill_provider not in {"auto", "off", "danso"}:
-        raise ValueError("Danso requires CCC_MEMORY_DISTILL_PROVIDER=auto, off or danso")
+    if settings.memory_distill_provider not in {"auto", "off", "danso", "claude"}:
+        raise ValueError("Danso requires CCC_MEMORY_DISTILL_PROVIDER=auto, off, danso or claude")
     if settings.danso_auth_mode == "zai" and settings.danso_model == "gpt-6-astra":
         # Issue #70: the zai default model follows the auth mode.
         settings.danso_model = "glm-5.3-flash"
