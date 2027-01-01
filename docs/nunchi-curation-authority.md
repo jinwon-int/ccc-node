@@ -75,7 +75,7 @@ that class.
 
 A constraint stored under a `session:<id>` peer is usually about that session: "the APK expires
 11-18 16:15", "this review needs an independent re-check on another node". The snapshot fills its
-constraint block newest-first (#2216), so those rules keep taking budget after the session is
+constraint block newest-first after owner-stated rules (#2216, #3413), so those rules keep taking budget after the session is
 over. On 2026-11-20 on one node, 629 of 810 open constraints were `session:*`; 625 of them came
 from sessions with no transcript activity for 7+ days, and they held 20 of the 49 snapshot
 constraint lines.
