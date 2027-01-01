@@ -13,7 +13,10 @@ pass=0; fail=0
 ok()  { if eval "$2"; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: $1"; fi; }
 okc() { if [ "$1" = 0 ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: $2 (rc=$1)"; fi; }
 
-TMP="$(mktemp -d)"
+# shellcheck source=claude/hooks/lib/test-stub.sh
+. "$HERE/../claude/hooks/lib/test-stub.sh"
+ccc_test_reset_hook_env
+TMP="$(ccc_test_tmpdir)" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
 # ---- portability -------------------------------------------------------------
