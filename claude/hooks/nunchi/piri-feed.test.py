@@ -31,6 +31,8 @@ def message(text, role='user'):
 
 class CollectorTests(unittest.TestCase):
     def setUp(self):
+        # The reader accepts owner-only Piri transcripts, whatever the caller's umask.
+        self.addCleanup(os.umask, os.umask(0o077))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -87,6 +89,13 @@ print(json.dumps({'honcho':[{'kind':'fact','text':'A synthetic fact','subject':'
         self.assertEqual(reader.read('piri', self.source, self.sessions), 'USER: real user\nAGENT: real assistant')
         with self.assertRaises(ValueError):
             reader.read('codex', self.source, self.sessions)
+
+    def test_transcript_readable_by_others_is_rejected(self):
+        self.source.chmod(0o644)
+        with self.assertRaises(ValueError):
+            reader.read('piri', self.source, self.sessions)
+        self.run_feed()
+        self.assertEqual(self.stored(), 0)
 
     def test_cuts_carry_the_shared_render_truncation_marker(self):
         # #2388: a message cut at 800 chars or a dropped older window must say
