@@ -177,11 +177,14 @@ def _python(argv: List[str]) -> str:
     key = (real.name, argv[2])
     if real.parent not in script_dirs() or key not in SCRIPT_SPECS:
         return "only `ccc-work-board.py my-brief` and `ccc_issue_status.py show|set` from the ccc-node scripts folder are allowed"
-    opts, positional, why = parse_options(argv[3:], SCRIPT_SPECS[key])
+    spec = SCRIPT_SPECS[key]
+    opts, positional, why = parse_options(argv[3:], spec)
     if opts is None:
-        return why
+        return f"{why} (allowed: {' '.join(spec)})"
     if positional:
-        return "this command takes no positional argument"
+        # Name the form that works: `show … 12` was retried as is until the run gave up (#2907).
+        fix = "; name the issue as `--issue <number>`" if "--issue" in spec else ""
+        return "this command takes no positional argument" + fix
     return repo_ok(opts.get("--repo")) if key in NEEDS_REPO else ""
 
 

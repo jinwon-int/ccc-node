@@ -1,0 +1,1 @@
+- **brief run: a refused status command now names the form that works (#2907).** `ccc_issue_status.py show --repo … 12` was refused with "takes no positional argument" and no hint that the number goes after `--issue`; an unknown option now lists the allowed ones. What is allowed has not changed. Applies on the next self-update; no bridge restart.
