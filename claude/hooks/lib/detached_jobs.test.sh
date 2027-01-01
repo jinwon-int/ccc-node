@@ -906,8 +906,8 @@ rc=$?
 ok "#2827A: the unescaped wrapper runs the job, keeps its exit code, writes EXIT= and a notice" \
   '[ "$rc" = 4 ] && grep -q "^ran /home/sched$" "$TMP/dur-a.log" && tail -1 "$TMP/dur-a.log" | qgrep -x "EXIT=4" \
    && ls "$CCC_PUSH_SPOOL"/*DetachedJob-dur-a-*.json >/dev/null 2>&1'
-ok "#2827A: after the run the wrapper disables the timer and deletes both unit files" \
-  '[ ! -e "$UD/dur-a.service" ] && [ ! -e "$UD/dur-a.timer" ] && grep -qx "disable dur-a.timer " "$DLOG"'
+ok "#2827A: after the run the wrapper stops and disables the timer (no not-found/active leftover) and deletes both unit files" \
+  '[ ! -e "$UD/dur-a.service" ] && [ ! -e "$UD/dur-a.timer" ] && grep -qx "disable --now dur-a.timer " "$DLOG"'
 
 python3 "$MOD" schedule --unit dur-g --at "$DFUT" --log "$TMP/dur-g.log" --durable --registry "$DREG" -- true >/dev/null 2>&1
 rm -f "$UD/dur-g.timer" "$UD/dur-g.service"
@@ -919,7 +919,7 @@ ok "#2827A: restore-timers reports a durable job whose timer vanished and does n
 
 out="$(python3 "$MOD" schedule --unit dur-u --at "$DFUT" --log "$TMP/dur-u.log" --durable --user --print -- true)"
 ok "#2827A: --durable --user targets the user manager in the steps and the cleanup" \
-  'grep -q "systemctl --user daemon-reload && systemctl --user enable --now dur-u.timer" <<<"$out" && grep -q "systemctl --user disable" <<<"$out"'
+  'grep -q "systemctl --user daemon-reload && systemctl --user enable --now dur-u.timer" <<<"$out" && grep -q "systemctl --user disable --now" <<<"$out"'
 unset CCC_DETACHED_UNIT_DIR DURABLE_CTL_LOG
 
 # ---- #3186: --issue posts the verdict where the check is tracked -------------
