@@ -458,9 +458,10 @@ gh api graphql \
 # then register the queue wait (#2603) — it watches the PR state AND the queue
 # entry, ends merged / evicted (names the failed group run) / closed, shows the
 # ⏳ Waiting line, and resumes the conversation:
-python -m telegram_bot.core.external_wait_cli register \
+for d in /opt/ccc-node "$HOME/ccc-node"; do [ -x "$d/bridge/venv/bin/python" ] && break; done
+(cd "$d" && bridge/venv/bin/python -m telegram_bot.core.external_wait_cli register \
   --repo <owner/repo> --pr <n> --head-sha "$head_sha" \
-  --source merge-queue --summary "<one-line next step after the queue result>"
+  --source merge-queue --summary "<one-line next step after the queue result>")
 # fallback ONLY if registration fails (route-unavailable) — never both:
 bash "$HOME/.claude/skills/gh-pr-flow/merge-queue-watch.sh" --repo <owner/repo> --pr <n>
 ```
@@ -603,10 +604,16 @@ and leave classic protection (required checks, approval count,
    when it is clean:
 
    ```bash
+   cd <main checkout>                      # leave the worktree first
    git -C <worktree> status --porcelain    # must print nothing
    git worktree remove <worktree>          # never --force
    git worktree list
    ```
+
+   Do not remove the directory the shell stands in. Later commands in the same
+   call can then fail with `getcwd: cannot access parent directories`, so the
+   checks after the removal are not reliable (12 nodes, 40 times in 30 days, #2907).
+   The same holds for `rm -r` on a temporary directory.
 
    Uncommitted or unpushed work in it means stop and report, not `--force`.
    On a shared host `git worktree list` also shows other sessions' worktrees;
