@@ -54,6 +54,18 @@ ok "other python"                   'denied "python3 -c pass" && denied "python3
 ok "helper binary swap"             'denied "python3 $S/ccc_issue_status.py set --repo example-org/a --issue 1 --waiting node --gh-bin /tmp/evil" && denied "python3 $S/ccc-work-board.py my-brief --node n1 --wiki-agent-bin /tmp/evil" && denied "python3 $S/ccc-work-board.py my-brief --node n1 --file /etc/passwd"'
 ok "status helper other org"        'denied "python3 $S/ccc_issue_status.py set --repo someone-else/a --issue 1 --waiting node"'
 
+# 2b. a refusal names the form that works (#2907)
+reason() {
+  python3 - "$1" <<'PY' | python3 "$H" | python3 -c 'import json,sys; print(json.load(sys.stdin)["hookSpecificOutput"]["permissionDecisionReason"])'
+import json, sys
+print(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": sys.argv[1]}}))
+PY
+}
+ok "issue number without --issue"   'reason "python3 $S/ccc_issue_status.py show --repo example-org/alpha 12" | qgrep -F -- "name the issue as \`--issue <number>\`"'
+ok "unknown option lists the allowed ones" 'reason "python3 $S/ccc_issue_status.py show --help" | qgrep -F -- "option --help is not allowed here (allowed: --repo --issue)"'
+ok "no --issue hint where it does not exist" '! reason "python3 $S/ccc-work-board.py my-brief n1" | qgrep -F -- "--issue" && reason "python3 $S/ccc-work-board.py my-brief n1" | qgrep "takes no positional argument"'
+ok "the hint never repeats the argument" '! reason "python3 $S/ccc_issue_status.py show --repo example-org/alpha SECRETARG" | qgrep SECRETARG'
+
 # 3. shell tricks are refused before the command is looked at
 ok "chaining"                       'denied "gh issue view 12 --repo example-org/alpha; rm -rf /" && denied "gh issue view 12 --repo example-org/alpha && echo x" && denied "gh issue view 12 --repo example-org/alpha || true"'
 ok "pipe and redirection"           'denied "gh issue view 12 --repo example-org/alpha | sh" && denied "gh issue view 12 --repo example-org/alpha > /tmp/x" && denied "gh issue comment 12 --repo example-org/alpha --body x < /etc/passwd"'
