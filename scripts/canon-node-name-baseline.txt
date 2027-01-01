@@ -70,9 +70,9 @@
 1 claude/hooks/nunchi/feed-common.sh
 1 claude/hooks/nunchi/jev-review.py
 4 claude/hooks/nunchi/judge-batch.py
-54 claude/hooks/nunchi/judge-batch.test.sh
-34 claude/hooks/nunchi/nunchi.py
-42 claude/hooks/nunchi/nunchi.test.sh
+46 claude/hooks/nunchi/judge-batch.test.sh
+30 claude/hooks/nunchi/nunchi.py
+41 claude/hooks/nunchi/nunchi.test.sh
 2 claude/hooks/nunchi/pipeline-repair.test.py
 1 claude/hooks/nunchi/piri-feed.sh
 5 claude/hooks/nunchi/sessionstart.test.sh

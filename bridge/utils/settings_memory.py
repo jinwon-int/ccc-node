@@ -202,8 +202,9 @@ class MemorySettingsMixin:
         default="provider-default",
         alias="CCC_MEMORY_DISTILL_MODEL",
         description=(
-            "Provider-neutral extractor model. provider-default lets the selected "
-            "runtime use its configured default model."
+            "Provider-neutral extractor model. provider-default means the newest "
+            "Sonnet for the claude extractor and the configured default model of "
+            "every other runtime."
         ),
     )
     memory_distill_timeout_seconds: float = Field(

@@ -21,19 +21,11 @@ JB="$ROOT/claude/hooks/nunchi/judge-batch.py"
 export HOME="$TMP/home"; mkdir -p "$HOME/.nunchi" "$TMP/bin" "$TMP/state"
 export NUNCHI_DB="$TMP/facts.db" NUNCHI_HOME="$TMP/home/.nunchi" CCC_STATE_DIR="$TMP/state"
 export GOTGAN_EMBED=off
-unset TYPESAFE_API_KEY NUNCHI_SYNTH_ORDER NUNCHI_PIRI_BIN
+unset TYPESAFE_API_KEY
 export TYPESAFE_API_KEY_FILE="$TMP/no-such-key-file"
-# No real provider may ever be reached: codex is always shadowed (claude by write_judge), the pi
-# harness backend is off, and the no-backend case runs python by absolute path with an empty PATH.
-export NUNCHI_PIRI=0
+# No real provider may ever be reached: claude is always shadowed (write_judge), and the no-backend case runs python by absolute path with an empty PATH.
 PY3="$(command -v python3)"
 STUBPATH="$TMP/bin:/usr/bin:/bin"
-cat >"$TMP/bin/codex" <<'SH'
-#!/usr/bin/env bash
-cat >/dev/null
-exit 127
-SH
-chmod 755 "$TMP/bin/codex"
 CALLS="$TMP/calls"
 # Judge stub: flags exactly the pairs whose OLDER line mentions Seattle and NEWER mentions Austin
 # (the STALE shape: no shared word); counts its invocations.
@@ -170,12 +162,7 @@ cat >"$TMP/bin/claude" <<'SH'
 cat >/dev/null
 exit 1
 SH
-cat >"$TMP/bin/codex" <<'SH'
-#!/usr/bin/env bash
-cat >/dev/null
-exit 127
-SH
-chmod 755 "$TMP/bin/claude" "$TMP/bin/codex"
+chmod 755 "$TMP/bin/claude"
 PATH="$TMP/bin:$PATH" NUNCHI_JUDGE_APPLY=1 python3 "$JB" >/dev/null 2>&1
 ok "judge-batch keeps the sweep flag (partner is its live sibling)" '[ "$(q "SELECT review FROM peer_facts WHERE id=$b")" = 1 ]'
 ok "judge-batch still clears a lonely flag deterministically" '[ "$(q "SELECT review FROM peer_facts WHERE id=$lone")" = 0 ]'

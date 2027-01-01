@@ -89,14 +89,8 @@ JUDGE_APPLY="${CCC_NUNCHI_JUDGE_APPLY:-0}"
 # produce a cron line the batch would reject into fail-closed human mode.
 JUDGE_PROVIDER="${CCC_NUNCHI_JUDGE_PROVIDER:-}"
 case "$JUDGE_PROVIDER" in
-  ""|auto|claude|codex|danso|typesafe) ;;
-  *) echo "CCC_NUNCHI_JUDGE_PROVIDER='$JUDGE_PROVIDER' invalid (auto|claude|codex|danso|typesafe)" >&2; exit 2 ;;
-esac
-# #2271 — auto-mode judge never falls back to Codex/GPT unless opted in here.
-JUDGE_CODEX_FALLBACK="${CCC_NUNCHI_JUDGE_CODEX_FALLBACK:-0}"
-case "$JUDGE_CODEX_FALLBACK" in
-  0|1) ;;
-  *) echo "CCC_NUNCHI_JUDGE_CODEX_FALLBACK='$JUDGE_CODEX_FALLBACK' invalid (0|1)" >&2; exit 2 ;;
+  ""|auto|claude|danso|typesafe) ;;
+  *) echo "CCC_NUNCHI_JUDGE_PROVIDER='$JUDGE_PROVIDER' invalid (auto|claude|danso|typesafe)" >&2; exit 2 ;;
 esac
 # Confidence gate for apply-mode verdicts (judge-batch reads it at runtime).
 # 0.0 = gate off (the default); a stamped value must be a sane float in (0,1].
@@ -283,10 +277,7 @@ if [ -n "$TARGET_USER" ] && [ "$TARGET_USER" != "$(id -un)" ]; then
     CCC_NUNCHI_MEMPALACE_REFRESH_TIMEOUT_SEC="${CCC_NUNCHI_MEMPALACE_REFRESH_TIMEOUT_SEC:-3300}" \
     CCC_NUNCHI_JUDGE="$JUDGE" CCC_NUNCHI_JUDGE_APPLY="$JUDGE_APPLY" \
     CCC_NUNCHI_JUDGE_PROVIDER="$JUDGE_PROVIDER" CCC_NUNCHI_JUDGE_MIN_CONFIDENCE="$JUDGE_MIN_CONFIDENCE" \
-    CCC_NUNCHI_JUDGE_CODEX_FALLBACK="$JUDGE_CODEX_FALLBACK" \
     CCC_NUNCHI_CONFLICT_SWEEP="$CONFLICT_SWEEP" \
-    NUNCHI_SYNTH_ORDER="${NUNCHI_SYNTH_ORDER:-}" NUNCHI_PIRI="${NUNCHI_PIRI:-}" \
-    NUNCHI_PIRI_ARGS="${NUNCHI_PIRI_ARGS:-}" \
     NUNCHI_SYNTH_CLAUDE_MODEL="${NUNCHI_SYNTH_CLAUDE_MODEL:-}" \
     NUNCHI_SWEEP_DIR="${NUNCHI_SWEEP_DIR:-}" \
     bash "$0" "${ORIGINAL_ARGS[@]}"
@@ -1189,8 +1180,7 @@ case "$ACTION" in
     # #832 — Mon 11:07, after the z.ai weekly quota reset (Mon 10:00 KST). The
     # old 08:07 slot ran while the previous week's pool was still exhausted and
     # produced contaminated sheets on nosuk/gongyung (2026-08-24 and 08-31,
-    # #1210). The claude→codex→piri fallback chain (#1385) limits the damage,
-    # but a post-reset slot keeps the primary backend consistent week to week.
+    # #1210). The sonnet fallback limits the damage, but a post-reset slot keeps the primary backend consistent week to week.
     append_cron_line "7 11 * * 1 CCC_STATE_DIR=$(cron_quote "$STATE") ${scoped_env}${backend_env}NUNCHI_HOME=$(cron_quote "$NUNCHI_DIR") NUNCHI_DB=$(cron_quote "$NUNCHI_DB_PATH") NUNCHI_SNAPSHOT=$(cron_quote "$NUNCHI_SNAPSHOT_PATH") $(cron_quote "$bash_bin") $(cron_quote "$HOOKS/bench.sh") >> $(cron_quote "$NUNCHI_DIR/bench.cron.log") 2>&1 $MARK gen=$GEN"
     echo "weekly bench cron added (Mon 11:07, post-quota-reset)"
     if [ "$JUDGE" = 1 ]; then
@@ -1204,13 +1194,9 @@ case "$ACTION" in
       judge_apply_env=""
       if [ "$JUDGE_APPLY" = 1 ]; then judge_apply_env="NUNCHI_JUDGE_APPLY=1 "; fi
       judge_provider_env=""
-      if [ -z "$JUDGE_PROVIDER" ] && [ "$resolved_provider" = danso ]; then JUDGE_PROVIDER=danso; fi
-      # #2271: auto mode is Claude-only now, so a Codex-runtime node judges
-      # with its own runtime instead of failing closed on a Claude it may not
-      # be logged in to.
-      if [ -z "$JUDGE_PROVIDER" ] && [ "$resolved_provider" = codex ]; then JUDGE_PROVIDER=codex; fi
+      # Every lane, danso included, judges with Claude (owner decision
+      # 2027-01-01); CCC_NUNCHI_JUDGE_PROVIDER is the only way to change it.
       if [ -n "$JUDGE_PROVIDER" ] && [ "$JUDGE_PROVIDER" != auto ]; then judge_provider_env="NUNCHI_JUDGE_PROVIDER=$JUDGE_PROVIDER "; fi
-      if [ "$JUDGE_CODEX_FALLBACK" = 1 ]; then judge_provider_env+="NUNCHI_JUDGE_CODEX_FALLBACK=1 "; fi
       if [ "$JUDGE_PROVIDER" = danso ]; then
         judge_provider_env+="CCC_NUNCHI_JUDGE_BRIDGE_ROOT=$(cron_quote "$(cd "$NUNCHI_SELF_DIR/.." && pwd)") "
       fi
@@ -1246,24 +1232,20 @@ case "$ACTION" in
       # overlap free (already-judged pairs are never asked again).
       # --max-pairs 100: the 2026-10-23 real-DB measurement saw ~67 new
       # pairs/day on one node, i.e. ~4 batched Haiku calls per night.
-      # Backend: conflict-sweep judges through llm_synthesize (claude → codex →
-      # pi, first that answers), NOT through judge-batch's provider switch, so
+      # Backend: conflict-sweep judges through llm_synthesize (claude haiku →
+      # sonnet, first that answers), NOT through judge-batch's provider switch, so
       # there is no NUNCHI_JUDGE_PROVIDER equivalent to stamp. The only
-      # per-node knobs that chain reads are NUNCHI_SYNTH_ORDER / NUNCHI_PIRI /
-      # NUNCHI_PIRI_ARGS / NUNCHI_SYNTH_CLAUDE_MODEL (#2824); cron starts without the operator's env, so they are
-      # stamped here when set at install time (and replayed by self-update
+      # per-node knob is NUNCHI_SYNTH_CLAUDE_MODEL (#2824); cron starts without
+      # the operator's env, so it is stamped here when set at install time (and replayed by self-update
       # from the same env). With no usable backend the sweep fails closed:
       # exit 1, no flag, no ledger row, the pairs are asked again next run.
       sweep_synth_env=""
-      if [ -n "${NUNCHI_SYNTH_ORDER:-}" ]; then sweep_synth_env+="NUNCHI_SYNTH_ORDER=$(cron_quote "$NUNCHI_SYNTH_ORDER") "; fi
-      if [ -n "${NUNCHI_PIRI:-}" ]; then sweep_synth_env+="NUNCHI_PIRI=$(cron_quote "$NUNCHI_PIRI") "; fi
-      if [ -n "${NUNCHI_PIRI_ARGS:-}" ]; then sweep_synth_env+="NUNCHI_PIRI_ARGS=$(cron_quote "$NUNCHI_PIRI_ARGS") "; fi
       # #2824 — a pinned claude synthesis model, same stamping rule.
       if [ -n "${NUNCHI_SYNTH_CLAUDE_MODEL:-}" ]; then sweep_synth_env+="NUNCHI_SYNTH_CLAUDE_MODEL=$(cron_quote "$NUNCHI_SYNTH_CLAUDE_MODEL") "; fi
       append_cron_line "53 4 * * * CCC_STATE_DIR=$(cron_quote "$STATE") ${sweep_synth_env}${scoped_env}NUNCHI_HOME=$(cron_quote "$NUNCHI_DIR") NUNCHI_DB=$(cron_quote "$NUNCHI_DB_PATH") NUNCHI_SNAPSHOT=$(cron_quote "$NUNCHI_SNAPSHOT_PATH") $(cron_quote "$python3_bin") $(cron_quote "$HOOKS/nunchi.py") conflict-sweep --apply --since-days 2 --max-pairs 100 >> $(cron_quote "$NUNCHI_DIR/conflict-sweep.cron.log") 2>&1 $MARK gen=$GEN"
       echo "daily conflict-sweep cron added (04:53, flag review=1 only, never closes)"
       if [ "$resolved_provider" = danso ]; then
-        echo "note: conflict-sweep judges via claude/codex/pi, not danso — without one of them on this node it fails closed (writes nothing)" >&2
+        echo "note: conflict-sweep judges via claude, not danso — without it on this node it fails closed (writes nothing)" >&2
       fi
     fi
     if [ "$resolved_provider" = "claude" ]; then

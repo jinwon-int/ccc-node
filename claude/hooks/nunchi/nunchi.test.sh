@@ -835,35 +835,36 @@ mrows="$(python3 -c "import sqlite3;print(sqlite3.connect('$MDB').execute('SELEC
 ok "pre-gate rows survive migration" '[ "$mrows" = 1 ]'
 
 # ---- #1082: synthesis backend must be chosen by "can answer", not "exists" ---
-# A codex/piri node ships the claude binary without credentials. Presence-only
-# selection locked synthesis onto it and returned the login notice as an answer,
-# while an authenticated codex sat unused on the same host.
+# Presence-only selection returned the login notice as an answer. Synthesis is
+# Claude-only (owner decision 2027-01-01): Haiku first, Sonnet when Haiku cannot
+# answer. codex and pi are on PATH here to prove they are never started.
 synth_bin="$TMP/bin-synth"; mkdir -p "$synth_bin"
-cat > "$synth_bin/claude" <<'EOF'
+# synth_stub <dir> <haiku action> <sonnet action> — one claude stub, two models.
+synth_stub() {
+  cat > "$1/claude" <<EOF
 #!/usr/bin/env bash
-echo "Not logged in · Please run /login"
+case " \$* " in
+  *" --model sonnet "*) $3 ;;
+  *) $2 ;;
+esac
 EOF
-cat > "$synth_bin/codex" <<'EOF'
-#!/usr/bin/env bash
-echo "session log line"
-echo "CODEX-ANSWER"
-EOF
-chmod +x "$synth_bin/claude" "$synth_bin/codex"
-out="$(PATH="$synth_bin:/usr/bin:/bin" NUNCHI_PIRI=0 HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
-ok "logged-out claude falls back to an authenticated codex" \
-  'grep -q "CODEX-ANSWER" <<<"$out" && ! grep -q "Not logged in" <<<"$out"'
-ok "codex fallback still takes the final block, not a session log line" \
-  '! grep -q "session log line" <<<"$out"'
+  chmod +x "$1/claude"
+}
+LOGGED_OUT='echo "Not logged in · Please run /login"'
+for other in codex pi; do
+  printf '#!/usr/bin/env bash\ntouch "%s/other-backend-ran"\necho OTHER-ANSWER\n' "$TMP" > "$synth_bin/$other"
+  chmod +x "$synth_bin/$other"
+done
+synth_stub "$synth_bin" "$LOGGED_OUT" 'echo "SONNET-ANSWER"'
+out="$(PATH="$synth_bin:/usr/bin:/bin" HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
+ok "an unusable haiku falls back to sonnet" \
+  'grep -q "SONNET-ANSWER" <<<"$out" && ! grep -q "Not logged in" <<<"$out"'
 
-# A healthy claude must still win — the fallback must not reorder the default.
-cat > "$synth_bin/claude" <<'EOF'
-#!/usr/bin/env bash
-echo "CLAUDE-ANSWER"
-EOF
-chmod +x "$synth_bin/claude"
-out="$(PATH="$synth_bin:/usr/bin:/bin" NUNCHI_PIRI=0 HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
-ok "a healthy claude is still preferred over codex" \
-  'grep -q "CLAUDE-ANSWER" <<<"$out" && ! grep -q "CODEX-ANSWER" <<<"$out"'
+# A healthy haiku must still win.
+synth_stub "$synth_bin" 'echo "HAIKU-ANSWER"' 'echo "SONNET-ANSWER"'
+out="$(PATH="$synth_bin:/usr/bin:/bin" HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
+ok "a healthy haiku is preferred over sonnet" \
+  'grep -q "HAIKU-ANSWER" <<<"$out" && ! grep -q "SONNET-ANSWER" <<<"$out"'
 
 # #2824 — the claude synthesis model comes from NUNCHI_SYNTH_CLAUDE_MODEL
 # (default: the "haiku" alias); a value that is not a plain model token never
@@ -877,11 +878,11 @@ for arg in "$@"; do
 done
 EOF
 chmod +x "$synth_bin/claude"
-out="$(PATH="$synth_bin:/usr/bin:/bin" NUNCHI_PIRI=0 HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
+out="$(PATH="$synth_bin:/usr/bin:/bin" HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
 ok "#2824 claude synthesis defaults to the haiku alias" 'grep -q "CLAUDE-MODEL:haiku" <<<"$out"'
-out="$(PATH="$synth_bin:/usr/bin:/bin" NUNCHI_PIRI=0 NUNCHI_SYNTH_CLAUDE_MODEL=claude-haiku-5-5 HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
+out="$(PATH="$synth_bin:/usr/bin:/bin" NUNCHI_SYNTH_CLAUDE_MODEL=claude-haiku-5-5 HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
 ok "#2824 NUNCHI_SYNTH_CLAUDE_MODEL pins the claude synthesis model" 'grep -q "CLAUDE-MODEL:claude-haiku-5-5" <<<"$out"'
-out="$(PATH="$synth_bin:/usr/bin:/bin" NUNCHI_PIRI=0 NUNCHI_SYNTH_CLAUDE_MODEL="--dangerously-skip-permissions" HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
+out="$(PATH="$synth_bin:/usr/bin:/bin" NUNCHI_SYNTH_CLAUDE_MODEL="--dangerously-skip-permissions" HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
 ok "#2824 a non-token model value falls back to the default" \
   'grep -q "CLAUDE-MODEL:haiku" <<<"$out" && ! grep -q "dangerously" <<<"$out"'
 out="$(NUNCHI_SYNTH_CLAUDE_MODEL=claude-haiku-5-5 HOME="$TMP/home" python3 "$NP" synth-model 2>&1)"
@@ -890,117 +891,24 @@ out="$(NUNCHI_SYNTH_CLAUDE_MODEL="a b" HOME="$TMP/home" python3 "$NP" synth-mode
 ok "#2824 synth-model prints the default for an invalid value" '[ "$out" = "haiku" ]'
 
 # A non-zero exit is a distinct failure mode from a login notice.
-cat > "$synth_bin/claude" <<'EOF'
-#!/usr/bin/env bash
-echo "boom"; exit 3
-EOF
-chmod +x "$synth_bin/claude"
-out="$(PATH="$synth_bin:/usr/bin:/bin" NUNCHI_PIRI=0 HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
-ok "a crashing backend also falls through to the next candidate" \
-  'grep -q "CODEX-ANSWER" <<<"$out"'
-
-# ---- piri (pi harness) as the last synthesis candidate (#gongyung fallback) --
-# pi carries its own provider auth, so a node whose claude is quota-capped and
-# whose codex auth is dead still has a working synthesis lane through pi. The
-# flags must strip the harness to a bare one-shot call, and NUNCHI_PIRI=0 must
-# be able to turn the candidate off entirely.
-cat > "$synth_bin/pi" <<'EOF'
-#!/usr/bin/env bash
-# fail unless the sweep passed the harness-stripping flags
-for arg in "$@"; do
-  case "$arg" in
-    --no-session|--no-tools|--no-extensions|--no-skills|--no-prompt-templates|--no-context-files) ;;
-    -p) ;;
-    *) printf 'PIRI-GOT:%s\n' "$arg" ;;
-  esac
-done
-echo "PIRI-ANSWER"
-EOF
-chmod +x "$synth_bin/pi"
-cat > "$synth_bin/claude" <<'EOF'
-#!/usr/bin/env bash
-echo "Not logged in · Please run /login"
-EOF
-cat > "$synth_bin/codex" <<'EOF'
-#!/usr/bin/env bash
-echo "Not logged in · Please run /login"
-EOF
-chmod +x "$synth_bin/claude" "$synth_bin/codex"
+synth_stub "$synth_bin" 'echo "boom"; exit 3' 'echo "SONNET-ANSWER"'
 out="$(PATH="$synth_bin:/usr/bin:/bin" HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
-ok "expired claude+codex fall through to a working piri" \
-  'grep -q "PIRI-ANSWER" <<<"$out"'
-ok "pi runs as a bare one-shot call (prompt reaches the model, no harness noise)" \
-  'grep -q "PIRI-GOT:" <<<"$out" && grep -q "PIRI-ANSWER" <<<"$out"' 
-out="$(PATH="$synth_bin:/usr/bin:/bin" NUNCHI_PIRI_ARGS="--provider openai-codex --model gpt-5.6-sol" HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
-ok "NUNCHI_PIRI_ARGS overrides reach the pi invocation" \
-  'grep -q "PIRI-GOT:--provider" <<<"$out" && grep -q "PIRI-GOT:gpt-5.6-sol" <<<"$out"'
-out="$(PATH="$synth_bin:/usr/bin:/bin" NUNCHI_PIRI=0 HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
-ok "NUNCHI_PIRI=0 turns the candidate off" \
-  '! grep -q "PIRI-ANSWER" <<<"$out" && grep -q "합성 백엔드 사용 불가" <<<"$out"'
+ok "a crashing haiku also falls through to sonnet" 'grep -q "SONNET-ANSWER" <<<"$out"'
 
-# ordering: a healthy claude still outranks piri.
-cat > "$synth_bin/claude" <<'EOF'
-#!/usr/bin/env bash
-echo "CLAUDE-ANSWER"
-EOF
-chmod +x "$synth_bin/claude"
-out="$(PATH="$synth_bin:/usr/bin:/bin" HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
-ok "a healthy claude still outranks piri" \
-  'grep -q "CLAUDE-ANSWER" <<<"$out" && ! grep -q "PIRI-ANSWER" <<<"$out"'
+# A node pinned to sonnet has no second model to ask: one attempt, not two.
+synth_stub "$synth_bin" 'echo "HAIKU-ANSWER"' 'echo "boom"; exit 3'
+out="$(PATH="$synth_bin:/usr/bin:/bin" NUNCHI_SYNTH_CLAUDE_MODEL=sonnet HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
+ok "a sonnet-pinned node asks sonnet once" \
+  'grep -q "claude:exit-3" <<<"$out" && ! grep -q "claude-sonnet:" <<<"$out"'
 
-# a crashing piri is named in the final notice instead of masking the outage.
-cat > "$synth_bin/claude" <<'EOF'
-#!/usr/bin/env bash
-echo "Not logged in · Please run /login"
-EOF
-cat > "$synth_bin/pi" <<'EOF'
-#!/usr/bin/env bash
-echo "pi boom"; exit 1
-EOF
-chmod +x "$synth_bin/claude" "$synth_bin/pi"
-out="$(PATH="$synth_bin:/usr/bin:/bin" HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
-ok "a crashing piri is named in the all-backends-failed notice" \
-  'grep -q "claude:unavailable" <<<"$out" && grep -q "piri:exit-1" <<<"$out"'
-
-# Repo probes: the fleet runs pi from a checkout — built dist (/opt/piri or
-# ~/piri) or tsx-from-source. HOME-scoped fakes prove both resolutions wire
-# into the same candidate without any real pi on PATH. The probe needs node;
-# CI keeps it in /usr/local/bin, outside this suite's constrained PATH, so a
-# wrapper pinned to the host's real node goes on PATH instead.
-real_node="$(command -v node)"
-printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real_node" > "$synth_bin/node"
-chmod +x "$synth_bin/node"
-rm -f "$synth_bin/pi"
-mkdir -p "$TMP/home/piri/packages/coding-agent/dist"
-printf 'console.log("PIRI-DIST-ANSWER")\n' > "$TMP/home/piri/packages/coding-agent/dist/cli.js"
-out="$(PATH="$synth_bin:/usr/bin:/bin" HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
-ok "a ~/piri built dist resolves the piri candidate" \
-  'grep -q "PIRI-DIST-ANSWER" <<<"$out"'
-
-rm -rf "$TMP/home/piri/packages/coding-agent/dist"
-mkdir -p "$TMP/home/piri/node_modules/tsx/dist" "$TMP/home/piri/packages/coding-agent/src"
-printf 'console.log("PIRI-TSX-ANSWER")\n' > "$TMP/home/piri/node_modules/tsx/dist/cli.mjs"
-: > "$TMP/home/piri/packages/coding-agent/src/cli.ts"
-printf '{}\n' > "$TMP/home/piri/tsconfig.json"
-out="$(PATH="$synth_bin:/usr/bin:/bin" HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
-ok "a tsx-from-source checkout resolves the piri candidate" \
-  'grep -q "PIRI-TSX-ANSWER" <<<"$out"'
-rm -rf "$TMP/home/piri"
-
-# When every present backend is unusable, say so instead of passing a notice off
-# as an answer — that masking is what corrupted the #827 parity sample.
-cat > "$synth_bin/codex" <<'EOF'
-#!/usr/bin/env bash
-echo "Not logged in · Please run /login"
-EOF
-cat > "$synth_bin/claude" <<'EOF'
-#!/usr/bin/env bash
-echo "Not logged in · Please run /login"
-EOF
-chmod +x "$synth_bin/claude" "$synth_bin/codex"
-out="$(PATH="$synth_bin:/usr/bin:/bin" NUNCHI_PIRI=0 HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
-ok "all-unusable reports each backend and its reason" \
-  'grep -q "합성 백엔드 사용 불가" <<<"$out" && grep -q "claude:unavailable" <<<"$out" && grep -q "codex:unavailable" <<<"$out"'
+# When every model is unusable, say so instead of passing a notice off as an
+# answer — that masking is what corrupted the #827 parity sample. A leftover
+# NUNCHI_SYNTH_ORDER=codex in a node's unit must not bring codex back.
+synth_stub "$synth_bin" "$LOGGED_OUT" "$LOGGED_OUT"
+out="$(PATH="$synth_bin:/usr/bin:/bin" NUNCHI_SYNTH_ORDER=codex HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
+ok "all-unusable reports each model and its reason" \
+  'grep -q "합성 백엔드 사용 불가" <<<"$out" && grep -q "claude:unavailable" <<<"$out" && grep -q "claude-sonnet:unavailable" <<<"$out"'
+ok "codex and pi are never started for synthesis" '[ ! -e "$TMP/other-backend-ran" ]'
 
 # #1210 - the provider's own quota text must also count as unusable, not as an
 # answer: nosuk/gongyung graded a weekly-limit notice best-in-fabrication.
@@ -1009,7 +917,7 @@ cat > "$synth_bin/claude" <<'STUBEOF'
 echo "(합성 백엔드 사용 불가: claude:exit-1) You've hit your weekly limit · resets 1am (UTC)"
 STUBEOF
 chmod +x "$synth_bin/claude"
-out="$(PATH="$synth_bin:/usr/bin:/bin" NUNCHI_PIRI=0 HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
+out="$(PATH="$synth_bin:/usr/bin:/bin" HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
 ok "a weekly-limit quota text is unavailable, not an answer" \
   'grep -q "claude:unavailable" <<<"$out"'
 
@@ -1038,7 +946,7 @@ echo "ISOLATED-ANSWER"
 EOF
 chmod +x "$synth_bin/claude"
 argv_log="$TMP/claude-argv.log"
-out="$(ARGV_LOG="$argv_log" PATH="$synth_bin:/usr/bin:/bin" NUNCHI_PIRI=0 HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
+out="$(ARGV_LOG="$argv_log" PATH="$synth_bin:/usr/bin:/bin" HOME="$TMP/home" python3 "$NP" dialectic "모델" 2>&1)"
 ok "isolated claude synthesis still answers" 'grep -q "ISOLATED-ANSWER" <<<"$out"'
 for flag in --safe-mode --strict-mcp-config --no-session-persistence; do
   ok "claude synthesis passes $flag (#2531)" 'grep -qxF -- "$flag" "$argv_log"'
@@ -1097,7 +1005,7 @@ ok "dialectic still synthesizes from peer facts, unchanged" \
   'grep -q "DIALECTIC-STUB" <<<"$out"'
 
 # ---- #1263: silent fallback degradation must surface, not hide ------------
-# nosuk/jingun/bangtong ran on codex for an unknown time because a working
+# nosuk/jingun/bangtong ran on a fallback for an unknown time because a working
 # fallback looks identical to a healthy primary from the outside. Each
 # llm_synthesize() call now appends to a small rolling status file; snapshot()
 # and `backend-status` must turn "primary keeps losing to the fallback" into
@@ -1111,20 +1019,11 @@ health_home="$TMP/home-backend-health"; mkdir -p "$health_home"
 health_bin="$TMP/bin-health"; mkdir -p "$health_bin"
 HDB="$health_home/.nunchi/facts.db"
 HSNAP="$health_home/.nunchi/snapshot.md"
-hdialectic() { NUNCHI_DB="$HDB" NUNCHI_SNAPSHOT="$HSNAP" PATH="$health_bin:/usr/bin:/bin" NUNCHI_PIRI=0 HOME="$health_home" python3 "$NP" dialectic "모델" >/dev/null 2>&1; }
-hstatus()    { NUNCHI_DB="$HDB" NUNCHI_SNAPSHOT="$HSNAP" PATH="$health_bin:/usr/bin:/bin" NUNCHI_PIRI=0 HOME="$health_home" python3 "$NP" backend-status 2>&1; }
+hdialectic() { NUNCHI_DB="$HDB" NUNCHI_SNAPSHOT="$HSNAP" PATH="$health_bin:/usr/bin:/bin" HOME="$health_home" python3 "$NP" dialectic "모델" >/dev/null 2>&1; }
+hstatus()    { NUNCHI_DB="$HDB" NUNCHI_SNAPSHOT="$HSNAP" PATH="$health_bin:/usr/bin:/bin" HOME="$health_home" python3 "$NP" backend-status 2>&1; }
 hsnapshot()  { NUNCHI_DB="$HDB" NUNCHI_SNAPSHOT="$HSNAP" python3 "$NP" snapshot --limit 1; }
 
-cat > "$health_bin/claude" <<'EOF'
-#!/usr/bin/env bash
-echo "CLAUDE-ANSWER"
-EOF
-cat > "$health_bin/codex" <<'EOF'
-#!/usr/bin/env bash
-echo "session log line"
-echo "CODEX-ANSWER"
-EOF
-chmod +x "$health_bin/claude" "$health_bin/codex"
+synth_stub "$health_bin" 'echo "HAIKU-ANSWER"' 'echo "SONNET-ANSWER"'
 
 # One healthy call: primary (claude) wins, state stays ok, no warning line.
 hdialectic
@@ -1132,12 +1031,8 @@ snap="$(hsnapshot)"
 ok "snapshot stays clean while the primary backend is answering" \
   '! grep -q "합성 백엔드" <<<"$snap"'
 
-# Take claude down: three straight calls fall to codex — #1263's exact pattern.
-cat > "$health_bin/claude" <<'EOF'
-#!/usr/bin/env bash
-echo "Not logged in · Please run /login"
-EOF
-chmod +x "$health_bin/claude"
+# Take haiku down: three straight calls fall to sonnet — #1263's exact pattern.
+synth_stub "$health_bin" "$LOGGED_OUT" 'echo "SONNET-ANSWER"'
 for _ in 1 2 3; do hdialectic; done
 out="$(hstatus)"
 ok "backend-status reports degraded once the fallback carries most calls" \
@@ -1146,12 +1041,8 @@ snap="$(hsnapshot)"
 ok "snapshot surfaces the degraded-backend warning" \
   'grep -q "강등됨" <<<"$snap"'
 
-# Both backends dead: state escalates to outage, distinct from degraded.
-cat > "$health_bin/codex" <<'EOF'
-#!/usr/bin/env bash
-echo "Not logged in · Please run /login"
-EOF
-chmod +x "$health_bin/codex"
+# Both models dead: state escalates to outage, distinct from degraded.
+synth_stub "$health_bin" "$LOGGED_OUT" "$LOGGED_OUT"
 hdialectic
 out="$(hstatus)"
 ok "backend-status escalates to outage when every backend fails" \
@@ -1194,7 +1085,7 @@ ok "aged healthy history still reads stale in backend-status (#2496)" \
   'grep -q "^state: stale" <<<"$out"'
 ok "aged healthy history adds no recheck line to the snapshot (#2496)" \
   '! grep -q "합성 상태 재확인" <<<"$snap"'
-hwrite claude claude claude claude codex
+hwrite claude claude claude claude claude-sonnet
 snap="$(hsnapshot)"
 ok "aged fallback history keeps the recheck line (#2496)" \
   'grep -q "⟳ 합성 상태 재확인 필요" <<<"$snap"'
@@ -1202,7 +1093,7 @@ hwrite claude claude claude claude none
 snap="$(hsnapshot)"
 ok "aged outage history keeps the recheck line (#2496)" \
   'grep -q "⟳ 합성 상태 재확인 필요" <<<"$snap"'
-hwrite codex codex codex claude claude
+hwrite claude-sonnet claude-sonnet claude-sonnet claude claude
 # shellcheck disable=SC2034  # snap is read via eval inside ok()
 snap="$(hsnapshot)"
 ok "aged degraded window keeps the recheck line even if the last call recovered (#2496)" \
@@ -1342,30 +1233,6 @@ out="$(python3 "$NP" merge "$M_A" --into "$M_A" 2>&1)"; rc=$?
 ok "#1336 self-merge rejected" '[ "$rc" != 0 ]'
 out="$(python3 "$NP" merge 999999 --into "$M_A" 2>&1)"; rc=$?
 ok "#1336 unknown fact rejected" '[ "$rc" != 0 ]'
-
-# ---- N. NUNCHI_SYNTH_ORDER: per-node synthesis ordering (2026-09-01) -----
-order_out="$(NUNCHI_SYNTH_ORDER="piri,claude,codex" python3 -c "
-import sys; sys.path.insert(0, '$HERE')
-import nunchi
-cands = [('claude', ['claude']), ('codex', ['codex']), ('piri', ['piri'])]
-print(' '.join(n for n, _ in nunchi._apply_synth_order(cands)))
-")"
-ok "NUNCHI_SYNTH_ORDER reorders candidates" '[ "$order_out" = "piri claude codex" ]'
-order_out="$(python3 -c "
-import sys; sys.path.insert(0, '$HERE')
-import nunchi
-cands = [('claude', ['claude']), ('codex', ['codex']), ('piri', ['piri'])]
-print(' '.join(n for n, _ in nunchi._apply_synth_order(cands)))
-")"
-ok "unset NUNCHI_SYNTH_ORDER keeps default order" '[ "$order_out" = "claude codex piri" ]'
-# shellcheck disable=SC2034  # order_out is read via eval inside ok()
-order_out="$(NUNCHI_SYNTH_ORDER="ghost,p,PirI" python3 -c "
-import sys; sys.path.insert(0, '$HERE')
-import nunchi
-cands = [('claude', ['claude']), ('codex', ['codex']), ('piri', ['piri'])]
-print(' '.join(n for n, _ in nunchi._apply_synth_order(cands)))
-")"
-ok "unknown names ignored, match is case-insensitive" '[ "$order_out" = "piri claude codex" ]'
 
 # ---- O. #1478 sqlite concurrency + atomic writes ---------------------------
 # Every case pins its own NUNCHI_DB/NUNCHI_SNAPSHOT: the shared suite DB is

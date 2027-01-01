@@ -100,6 +100,13 @@ _PIRI_ENV_NAMES: Final = (
 )
 
 
+# Without this line a model may still propose a candidate, and the parser then
+# rejects the whole extraction (Haiku 5.5: 6 of 8 runs, 2027-01-01).
+WIKI_DISABLED_PROMPT: Final = (
+    "\nWiki output is disabled for this run. Return wiki_candidates as [] exactly.\n"
+)
+
+
 class RuntimeDistillBackendError(RuntimeError):
     """Stable body-free error emitted by a non-Codex extractor boundary.
 
@@ -549,7 +556,11 @@ class RuntimeCliDistillBackend:
             executable=executable,
             model=self.effective_model,
             schema_text=schema_text,
-            prompt=DISTILL_EXTRACTION_PROMPT,
+            prompt=(
+                DISTILL_EXTRACTION_PROMPT
+                if self._wiki_enabled
+                else DISTILL_EXTRACTION_PROMPT + WIKI_DISABLED_PROMPT
+            ),
             stdin_bytes=stdin_bytes,
             timeout_seconds=self._timeout_seconds,
             max_output_bytes=self._max_output_bytes,

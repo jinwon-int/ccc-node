@@ -675,7 +675,8 @@ def _build_standard_context(
         if distill_provider is not None
         else None
     )
-    extraction_wiki_enabled = wiki_enabled and distill_provider != "danso"
+    # Danso conversations never feed the Wiki queue, whichever model extracts them.
+    extraction_wiki_enabled = wiki_enabled and settings.agent_provider != "danso"
     distill_extraction_worker = None
     if _distill_extraction_authorized(settings, project_chat, distill_provider):
         from telegram_bot.memory.distill_guard import DistillGuard

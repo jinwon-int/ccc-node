@@ -13,6 +13,11 @@ from telegram_bot.utils.wrapper_environment import with_wrapper_environment
 
 DistillProvider = Literal["claude", "codex", "piri", "danso"]
 
+# The Claude extractor does not follow the main model: that would distill every
+# conversation on Opus. This CLI alias follows the newest Sonnet (owner decision
+# 2027-01-01). CCC_MEMORY_DISTILL_MODEL overrides it per node.
+DEFAULT_CLAUDE_DISTILL_MODEL = "sonnet"
+
 
 def resolve_distill_provider(
     main_provider: str,
@@ -84,6 +89,8 @@ def resolve_distill_model_timeout(
 
     model = settings.memory_distill_model
     timeout = settings.memory_distill_timeout_seconds
+    if provider == "claude" and model == "provider-default":
+        model = DEFAULT_CLAUDE_DISTILL_MODEL
     if provider == "codex":
         if (
             model == "provider-default"

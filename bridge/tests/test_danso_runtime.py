@@ -1641,6 +1641,25 @@ async def test_danso_snapshot_routes_and_budget_gated_composition(configured):
     assert build_context(settings.model_copy(update={"memory_distill_provider":"off"})).distill_snapshot_worker is None
 
 
+def test_danso_conversation_can_be_extracted_by_claude(configured):
+    from telegram_bot.__main__ import build_context
+    from telegram_bot.memory.runtime_cli_backend import RuntimeCliDistillBackend
+    settings = configured.model_copy(update={
+        "bridge_memory_mode":"audience-scoped", "memory_distill_provider":"claude",
+        "usage_budget_tokens_claude":500000,
+        "codex_memory_materializer_path":str(Path(__file__).resolve().parents[2] / "scripts/ccc_codex_memory.py"),
+    })
+    context = build_context(settings)
+    worker = context.distill_extraction_worker
+    assert isinstance(worker._backend, RuntimeCliDistillBackend)
+    assert (worker._extractor_provider, worker._model) == ("claude", "sonnet")
+    assert worker._wiki_enabled is False
+    # The transcript still comes from the Danso runtime and its own journal.
+    assert context.distill_snapshot_worker._runtime is context.agent_runtime
+    assert context.distill_journal.root == configured.bot_data_dir / "danso-distill-journal"
+    assert build_context(settings.model_copy(update={"usage_budget_tokens_claude":0})).distill_extraction_worker is None
+
+
 def test_danso_extraction_requires_memory_route_and_separates_backlog(configured):
     from telegram_bot.__main__ import build_context
     from telegram_bot.memory.distill_journal import DistillJournal

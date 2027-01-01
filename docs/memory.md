@@ -122,8 +122,9 @@ bridge extracted. With the shipped default `CCC_MEMORY_DISTILL_PROVIDER=off`
 (see `docs/danso-telegram.md`) there is nothing to mirror. That is reported as
 `"skipped": "distill-journal-missing"` in the tick and a stderr line naming the
 fix — not as a silent `ingested: 0`. To actually collect facts, set
-`CCC_MEMORY_DISTILL_PROVIDER=danso` with a non-zero
-`CCC_USAGE_BUDGET_TOKENS_DANSO` and `CCC_BRIDGE_MEMORY_MODE=audience-scoped`.
+`CCC_MEMORY_DISTILL_PROVIDER=claude` with a non-zero
+`CCC_USAGE_BUDGET_TOKENS_CLAUDE` (or `danso` with
+`CCC_USAGE_BUDGET_TOKENS_DANSO`) and `CCC_BRIDGE_MEMORY_MODE=audience-scoped`.
 Point `CCC_BRIDGE_DISTILL_JOURNAL` at the journal directory when the bridge's
 `PROJECT_ROOT` is not `$HOME`; a scoped install also finds it next to its
 audience root, where a bridge with its own data dir keeps both. MemPalace has no
@@ -765,11 +766,9 @@ journal job. Snapshot and extraction work remain asynchronous. The older
 
 `CCC_MEMORY_DISTILL_MODEL` (default `provider-default`) identifies the isolated
 extractor model; for Piri this preserves the node's configured Kimi/GLM default.
-For Claude, `provider-default` resolves to the bridge's `ANTHROPIC_MODEL` and
-is passed to the extractor as an explicit `--model` (#2723): the extractor's
-trimmed environment drops `ANTHROPIC_MODEL`, so without the argument it ran on
-`~/.claude/settings.json`'s `model` while the accounting receipt named the
-bridge model. Per-model limit wording such as "You've reached your <model>
+For Claude, `provider-default` is the CLI's `sonnet` alias, so extraction uses
+the newest Sonnet whatever the main model is, and the accounting receipt names
+the same value (#2723). Per-model limit wording such as "You've reached your <model>
 limit" is classified as `distill_quota_exhausted`, which trips the provider
 cooldown instead of spending every attempt as `distill_nonzero_exit`.
 `CCC_MEMORY_DISTILL_TIMEOUT_SEC` defaults to 120 seconds and is hard-bounded to

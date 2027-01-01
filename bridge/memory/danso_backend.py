@@ -18,6 +18,7 @@ from .distill_extraction import (
     validate_live_decision_reasons,
 )
 from .runtime_cli_backend import (
+    WIKI_DISABLED_PROMPT,
     RuntimeDistillBackendError,
     _load_schema_text,
     _resolve_executable,
@@ -140,7 +141,7 @@ def _extraction_prompt(wiki_enabled: bool) -> tuple[str, str]:
         "supplied on stdin", "in the supplied reference"
     ).replace("every stdin field", "every transcript field")
     if not wiki_enabled:
-        prompt += "\nWiki output is disabled for this run. Return wiki_candidates as [] exactly.\n"
+        prompt += WIKI_DISABLED_PROMPT
     return prompt, _load_schema_text(_DEFAULT_SCHEMA)
 
 
