@@ -313,12 +313,12 @@
       "audience": "claude",
       "classification": "adapted",
       "description": "Use when committing or pushing code, opening or merging a PR, resolving REVIEW_REQUIRED, or landing changes in jinwon-int repos. PR-first — exact-head green checks, cross-account review (jinon86/seoseo-ai via relay) after fresh user approval, squash merge, cleanup. Not for Wiki edits (wiki-record).",
-      "files": 7,
+      "files": 14,
       "managed": false,
       "name": "gh-pr-flow",
       "source": "skills/gh-pr-flow",
       "status": "active",
-      "tree_sha256": "7b6c58f7981aa5c4eecb6f60106032a782a8218826cf6fabcc6121e75ed7a3f6"
+      "tree_sha256": "35ade79fe9418afc2d4f7a0e4cf1f1298be1dbfad2acebf1126ea9c147f56121"
     },
     {
       "audience": "claude",

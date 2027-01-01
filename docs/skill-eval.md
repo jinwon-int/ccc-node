@@ -19,7 +19,8 @@ python3 scripts/ccc_skill_eval.py run --arms skill old --old <commit> --runs 8
 
 `claude plugin eval` runs and scores each arm, with its own home directory: no
 personal instructions, hooks, memory or other skills. The model's only shell is
-a fresh container without network, secrets or mounts.
+a fresh container without network, secrets or mounts. The files of the skill,
+`references/` included, are copied into it at the path the model is told.
 
 ## Read the result
 
@@ -29,6 +30,9 @@ a fresh container without network, secrets or mounts.
   "equal": with few runs a small difference stays hidden.
 - All arms at 100% means the task is too easy to show anything. It does not mean
   the text is good.
+- To shorten a skill, compare `skill` with `old`: every run of both has to pass,
+  and the cost column shows what the shorter text saves. Include a case whose
+  rule moved to a reference file; it fails when the pointer does not work.
 - "broken" runs (error, rate limit) are not scored.
 
 ## Cases

@@ -49,7 +49,8 @@ class Judge(unittest.TestCase):
 class Plugin(unittest.TestCase):
     def build(self, arm: str) -> dict[str, str]:
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(m, "load_case", return_value=dict(CASE)), \
-                mock.patch.object(m, "skill_text", side_effect=lambda skill, ref: f"{skill}@{ref}"):
+                mock.patch.object(m, "skill_files", side_effect=lambda skill, ref: {
+                    f"skills/{skill}/SKILL.md": f"{skill}@{ref}".encode(), f"skills/{skill}/references/a.md": b"more"}):
             m.build_plugin(Path(tmp), "c", arm, "abc", Path("/logs"))
             return {str(p.relative_to(tmp)): p.read_text(encoding="utf-8") for p in Path(tmp).rglob("*") if p.is_file()}
 
@@ -62,6 +63,14 @@ class Plugin(unittest.TestCase):
 
     def test_skill_arms(self) -> None:
         self.assertEqual([self.build(arm).get("skills/s/SKILL.md") for arm in m.ARMS], [None, None, "s@None", "s@abc"])
+        self.assertEqual(self.build("old").get("skills/s/references/a.md"), "more")
+
+    def test_skill_files(self) -> None:
+        now = m.skill_files("gh-pr-flow", None)
+        self.assertIn("skills/gh-pr-flow/references/relay-operations.md", now)
+        self.assertEqual(now["skills/gh-pr-flow/SKILL.md"], (m.REPO / "skills/gh-pr-flow/SKILL.md").read_bytes())
+        with self.assertRaisesRegex(ValueError, "no skills/nope"):
+            m.skill_files("nope", None)
 
     def test_one_grader_per_check(self) -> None:
         graders = {path for path in self.build("none") if "/graders/" in path}
