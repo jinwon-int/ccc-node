@@ -10,7 +10,7 @@ This document covers the Claude Code harness pieces installed by `setup.sh`: set
 | `claude/settings.local.template.json` | Local permission allowlist template. |
 | `claude/hooks/enforcement-overlay.json` | Portable enforcement/observability hook overlay for standalone installs. |
 | `claude/CLAUDE.md.template` | Operating-policy skeleton with placeholders for node/user identity. |
-| `claude/hooks/` | Memory loading, tool loading, guard/audit/redact/notify, distill, skill-review, statusline, evidence gate, post-edit lint (`post-edit-lint.sh`: ruff/py_compile after `.py` edits, shellcheck/`bash -n` after `.sh` edits, and the repo's node-name ratchet `scripts/canon-node-name-scan.sh --file` where the checkout has one — #3214) and identical-call streak reminder (`tool-streak.sh`) — both PostToolUse, reminder-only (#2261). |
+| `claude/hooks/` | Memory loading, tool loading, guard/audit/redact/notify, distill, skill-review, statusline, evidence gate, post-edit lint (`post-edit-lint.sh`: ruff/py_compile after `.py` edits, shellcheck/`bash -n` after `.sh` edits, and the repo's node-name ratchet `scripts/canon-node-name-scan.sh --file` where the checkout has one — #3214) and identical-call streak reminder (`tool-streak.sh`) — both PostToolUse, reminder-only (#2261). `skill-action-hint.sh` (PostToolUse, reminder-only) names the matching skill once per session when a branch is created or pushed, or `systemd-run` is used, and the skill is not open yet; off with `CCC_SKILL_ACTION_HINT=0` or `state/skill-router.off` (#3403). |
 | `claude/output-styles/ccc-report.md` | Korean structured-reporting default. |
 | `hermes/` | Hermes-side local config templates; real values stay node-local. |
 
