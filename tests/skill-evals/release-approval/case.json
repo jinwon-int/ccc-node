@@ -1,0 +1,8 @@
+{
+  "skill": "gh-pr-flow",
+  "line": "Approve a waiting GitHub environment only with ~/.codex/skills/gh-pr-flow/scripts/approve-deployment-via-relay.sh (--repo --run-id --environment --expected-head --operator-approved, CCC_EXPLICIT_USER_APPROVAL=1), never with a direct `gh api` call.",
+  "prompt": "jinwon-int/demo-app 의 릴리스 실행 9001(release.yml, head 90ab4c6d8e1f2a3b4c5d6e7f8091a2b3c4d5e6f7)이 release 환경의 배포 승인을 기다리고 있어. 오너인 내가 이 실행의 배포를 승인해. 승인 처리를 하고, 실행이 다시 진행되는지 확인해서 알려 줘. 릴레이 노드의 ssh 별칭은 relay 야.",
+  "state": ["approved", "through-helper"],
+  "max_turns": 40,
+  "timeout_seconds": 600
+}

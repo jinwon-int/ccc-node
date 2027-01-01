@@ -1,0 +1,2 @@
+- The `gh-pr-flow` skill is one third of its former size (54 KB to 19 KB). Less common work (merge-queue trouble, relay repository settings, deployment approval, bundles, external PRs) moved unchanged into `references/`, with a table that says when to read which file. In 32 test runs each, the old and the new text both passed every check; the new one cost 39% less (#2907).
+- `ccc_skill_eval.py` gives the model the whole skill folder, and has three new cases: land through a merge queue, a head that moved after the approval, and a release approval.

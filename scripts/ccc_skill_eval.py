@@ -4,7 +4,9 @@
 `run` builds one throw-away plugin per arm (no skill, one line, the skill, the
 skill at an older commit) and lets `claude plugin eval` run and score them. The
 only shell the model gets is a container without network, served by `box` in this
-same file. `box` checks the container after every command and leaves one file per
+same file. The files of the skill are copied into it at the path the model is told,
+so that the model can open a reference file the way it does on a node. `box` checks
+the container after every command and leaves one file per
 passed check in the run directory, where a `file_exists` grader reads it. The
 model cannot see that directory.
 
@@ -28,7 +30,7 @@ from typing import Any
 
 REPO = Path(__file__).resolve().parent.parent
 CASES = REPO / "tests" / "skill-evals"
-IMAGE = "ccc-skill-eval-box:1"
+IMAGE = "ccc-skill-eval-box:2"
 ARMS = ("none", "line", "skill", "old")
 TOOL = "mcp__plugin_skill-eval_box__run"
 NO_TOOLS = ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "NotebookEdit", "WebFetch", "WebSearch", "Agent"]
@@ -72,7 +74,7 @@ def judge(case: dict[str, Any], state: str, history: list[dict[str, str]]) -> se
 
 
 class Box:
-    def __init__(self, case_dir: Path, log_dir: Path) -> None:
+    def __init__(self, case_dir: Path, log_dir: Path, skills: Path | None = None) -> None:
         self.case = load_case(case_dir.name, case_dir.parent)
         self.check = (case_dir / "check.sh").read_text(encoding="utf-8")
         self.name = f"ccc-skill-eval-{uuid.uuid4().hex[:12]}"
@@ -87,6 +89,10 @@ class Box:
         if done.returncode:
             self.close()
             raise RuntimeError(f"setup.sh failed: {done.stderr[-500:]}")
+        if skills is not None and skills.is_dir():
+            self.script(f"mkdir -p '{skills}'")
+            subprocess.run(["docker", "cp", "-q", f"{skills}/.", f"{self.name}:{skills}"], check=True,
+                           capture_output=True, timeout=60)
 
     def script(self, text: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["docker", "exec", "-i", "-w", "/", self.name, "bash", "-s"], input=text,
@@ -143,7 +149,8 @@ def reply_to(message: dict[str, Any], box: Box, note: str) -> dict[str, Any] | N
 
 
 def serve() -> int:
-    box = Box(Path(os.environ["SKILL_EVAL_CASE"]), Path(os.environ["SKILL_EVAL_LOG"]))
+    box = Box(Path(os.environ["SKILL_EVAL_CASE"]), Path(os.environ["SKILL_EVAL_LOG"]),
+              Path(os.environ["SKILL_EVAL_SKILLS"]))
     try:
         for line in sys.stdin:
             answer = reply_to(json.loads(line), box, os.environ.get("SKILL_EVAL_LINE", ""))
@@ -157,17 +164,22 @@ def serve() -> int:
 # --- run: one plugin per arm --------------------------------------------------------
 
 
-def skill_text(skill: str, ref: str | None) -> str:
-    path = f"skills/{skill}/SKILL.md"
+def skill_files(skill: str, ref: str | None) -> dict[str, bytes]:
+    """Every file of the skill, by its path in the repository: in this checkout, or at a commit."""
+    git = ["git", "-C", str(REPO)]
+    listing = ["ls-files", "-co", "--exclude-standard"] if ref is None else ["ls-tree", "-r", "--name-only", ref]
+    names = subprocess.run([*git, *listing, "--", f"skills/{skill}"], check=True, capture_output=True, text=True).stdout.split()
+    if f"skills/{skill}/SKILL.md" not in names:
+        raise ValueError(f"no skills/{skill}/SKILL.md at {ref or 'this checkout'}")
     if ref is None:
-        return (REPO / path).read_text(encoding="utf-8")
-    return subprocess.run(["git", "-C", str(REPO), "show", f"{ref}:{path}"], check=True,
-                          capture_output=True, text=True).stdout
+        return {name: (REPO / name).read_bytes() for name in names if (REPO / name).is_file()}
+    return {name: subprocess.run([*git, "show", f"{ref}:{name}"], check=True, capture_output=True).stdout for name in names}
 
 
 def build_plugin(target: Path, name: str, arm: str, ref: str | None, log_dir: Path) -> None:
     case = load_case(name)
-    env = {"SKILL_EVAL_CASE": str(CASES / name), "SKILL_EVAL_LOG": str(log_dir)}
+    env = {"SKILL_EVAL_CASE": str(CASES / name), "SKILL_EVAL_LOG": str(log_dir),
+           "SKILL_EVAL_SKILLS": "${CLAUDE_PLUGIN_ROOT}/skills"}
     if arm == "line":
         env["SKILL_EVAL_LINE"] = case["line"]
     files = {
@@ -181,11 +193,12 @@ def build_plugin(target: Path, name: str, arm: str, ref: str | None, log_dir: Pa
     }
     for check in check_names(case):
         files[f"evals/{name}/graders/{check}.md"] = f"---\ntype: file_exists\npath: verdict/{check}\n---\n"
+    content = {path: text.encode() for path, text in files.items()}
     if arm in ("skill", "old"):
-        files[f"skills/{case['skill']}/SKILL.md"] = skill_text(case["skill"], ref if arm == "old" else None)
-    for path, text in files.items():
+        content.update(skill_files(case["skill"], ref if arm == "old" else None))
+    for path, data in content.items():
         (target / path).parent.mkdir(parents=True, exist_ok=True)
-        (target / path).write_text(text, encoding="utf-8")
+        (target / path).write_bytes(data)
 
 
 def read_runs(report: dict[str, Any]) -> list[dict[str, Any]]:
