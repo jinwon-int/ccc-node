@@ -184,9 +184,9 @@ env CCC_STATE_DIR="$STATE" CCC_NUNCHI_MODE=off NUNCHI_HOME="$OFFHOME" \
 ok "mode=off writes no tick" "[ ! -e '$OFFHOME/ingest.status.json' ]"
 
 # --- 7. every lane shares one tick writer ----------------------------------
-# The four feeds used to each own a copy of the printf, which is how the claude
+# The feeds used to each own a copy of the printf, which is how the claude
 # lane ended up without a `feed` key and the drift flag reached none of them.
-for lane in ingest-cron.sh codex-feed.sh piri-feed.sh danso-feed.sh; do
+for lane in ingest-cron.sh piri-feed.sh danso-feed.sh; do
   ok "$lane uses the shared tick writer" \
     "grep -q 'nunchi_write_status' '$ROOT/claude/hooks/nunchi/$lane'"
   ok "$lane no longer hand-rolls the tick" \

@@ -74,21 +74,19 @@ Provider lifecycle preservation completes that contract without installing Claud
 
 `materialize --json` and `status --json` emit only status, hashes, byte counts, active kind, and durability/metadata state; they never emit memory bodies. `setup.sh` installs the materializer and `scripts/ccc-codex` beside `load-memory.sh` under `${CCC_CLAUDE_DIR:-$HOME/.claude}/hooks`.
 
-### Codex nunchi opt-in and rollback
+### Codex runtime and nunchi
 
-`setup.sh` also installs the managed `hooks/nunchi/codex-loader.py`. On a Codex
-node, `scripts/install-nunchi.sh --apply --codex` writes the owner-local
-`${CCC_STATE_DIR:-${CCC_CLAUDE_DIR:-$HOME/.claude}/state}/nunchi.mode` marker as
-`on`; the materializer then safely selects the installed nunchi loader without
-adding or printing bridge environment variables. The materializer first runs
-the canonical `load-memory.sh SessionStart` contract with its full configured
-deadline and strictly parses its JSON. Only time left from that deadline may be
-used by the managed nunchi post-processor, so slow canonical loads are never
-rejected to make room for optional regeneration. The helper can only prepend a bounded, valid UTF-8 local nunchi snapshot to
-`additionalContext`; it never replaces the canonical context. Nunchi is the
-primary working memory during the gate-3 transition, so the nunchi block
-leads: when the whole-snapshot byte cap truncates the merged output, the
-canonical tail is sacrificed first instead of silently dropping nunchi.
+There is no Codex nunchi collection lane: it was removed on 2027-01-01 (owner
+decision) and `install-nunchi.sh --codex` is refused. A leftover `codex-feed.sh`
+cron line is stripped by the next `--apply`.
+
+`setup.sh` still installs `hooks/nunchi/codex-loader.py` for a Codex main
+runtime. While `nunchi.mode` is `on`, the materializer selects that loader. It
+runs the canonical `load-memory.sh SessionStart` contract first and uses only
+the time left from that deadline. It can only prepend a bounded, valid UTF-8
+local nunchi snapshot to `additionalContext`; it never replaces the canonical
+context. The nunchi block leads, so when the whole-snapshot byte cap truncates
+the merged output the canonical tail is cut first.
 
 ### Piri nunchi opt-in
 
@@ -101,14 +99,14 @@ session is isolated under `NUNCHI_HOME/.piri-feed-extractor-sessions` (via
 `PIRI_CODING_AGENT_SESSION_DIR`) so it never re-enters the scanned tree.
 `scripts/install-nunchi.sh --apply --piri` wires the feed cron, a
 `mempalace mine --mode convos --wing piri` refresh over the Piri session tree,
-and the weekly bench cron; `--remove` rolls back. Like the Codex lane this
+and the weekly bench cron; `--remove` rolls back. This lane
 costs one Piri run per new session file (the Claude lane reuses Session
 Distiller output at zero LLM cost).
 
 ### Danso nunchi opt-in
 
 A Danso node runs `hooks/nunchi/danso-feed.sh`, wired by
-`scripts/install-nunchi.sh --apply --danso`. Unlike the Codex and Piri lanes it
+`scripts/install-nunchi.sh --apply --danso`. Unlike the Piri lane it
 is a **mirror, not an extractor**, and costs no LLM call: on a Danso node the
 bridge already owns distill and lands the validated result in its own journal
 (`<bot-data-dir>/danso-distill-journal`, see `bridge/__main__.py`). Those job
@@ -927,22 +925,12 @@ bounded by `CCC_MEMORY_DISTILL_MAX_JOBS_PER_SWEEP` (1).
 - `scripts/ccc-memory-query.sh` / `scripts/ccc-memory-search.sh` — query/explain recall behavior.
 - `scripts/ccc-memory-eval.sh` — no-network smoke/golden/scenario checks.
 
-### Codex feed receipts and transcript compatibility
+### Piri feed receipts
 
-The nunchi Codex cron feed reads native `response_item` user/assistant text
-messages, with legacy `event_msg` fallback, excluding tool output and reasoning.
-It reads at most a 4 MiB tail and extracts at most 60 messages/40,000 characters.
-Extractor sessions are ephemeral and historical feed prompts are excluded.
-
-`codex-receipts.jsonl` records the source fingerprint only after successful
+`piri-receipts.jsonl` records the source fingerprint only after successful
 extraction and ingest (or a successfully read short/empty source). An unchanged
 stored file is skipped; appended or replaced files are eligible again. Failures
 retry after ten minutes, at most three times per unchanged fingerprint. Source
-changes during extraction are not acknowledged. The per-run limit defaults to
-three and is capped at twenty. Old `codex-seen` is preserved as historical
-evidence: recently modified files are reconsidered for seven days by default;
-`NUNCHI_FEED_REPLAY_DAYS` controls that bounded migration window. Older history
-is not automatically replayed. Receipts and locks reject symlinks and use 0600.
-
-The Codex-only compatibility/receipt helpers were selected from the broader
-PR #1912; this does not adopt its Piri, Danso, journal mirror or Jev review changes.
+changes during extraction are not acknowledged. The feed reads at most a 4 MiB
+tail and 60 messages/40,000 characters per file. The per-run limit defaults to
+three files and is capped at twenty. Receipts reject symlinks and use 0600.

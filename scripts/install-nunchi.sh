@@ -4,7 +4,6 @@
 # node by setup.sh but is a no-op until state/nunchi.mode is "on".
 #
 #   install-nunchi.sh --apply              # auto-detect live provider
-#   install-nunchi.sh --apply --codex      # explicit Codex override
 #   install-nunchi.sh --apply --claude     # explicit Claude override
 #   install-nunchi.sh --apply --piri       # explicit Piri override
 #   install-nunchi.sh --apply --danso      # explicit Danso override (#1698)
@@ -60,8 +59,8 @@
 # A missing, unreadable or malformed record never blocks an install.
 #
 # Claude retains the standalone SessionStart hook and reuses the Session
-# Distiller output (zero LLM cost). Codex and Piri keep supplementary nunchi
-# per-new-session extractors (codex exec / Piri print mode); the main bridge
+# Distiller output (zero LLM cost). Piri keeps a supplementary nunchi
+# per-new-session extractor (Piri print mode); the main bridge
 # distill journal separately owns replay-safe memory sinks.
 # Provider changes remove the other path so one runtime never injects the same
 # node-global snapshot twice. Managed cron lines carry a `gen=h_<sha256:12>`
@@ -168,7 +167,7 @@ while [ $# -gt 0 ]; do
     --remove) ACTION="remove" ;;
     --allow-drop-optins) ALLOW_DROP_OPTINS=1 ;;
     --keep-optins) KEEP_OPTINS=1 ;;
-    --codex) PROVIDER="codex" ;;
+    --codex) PROVIDER="codex" ;;  # refused below, with the reason
     --claude) PROVIDER="claude" ;;
     --piri) PROVIDER="piri" ;;
     --danso) PROVIDER="danso" ;;
@@ -210,7 +209,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 case "$PROVIDER" in
-  codex|claude|piri|danso|auto) ;;
+  claude|piri|danso|auto) ;;
+  codex) echo "the Codex nunchi lane was removed (owner decision 2027-01-01); use --claude, --piri or --danso" >&2; exit 2 ;;
   *) echo "invalid provider: $PROVIDER" >&2; exit 2 ;;
 esac
 if [ "$ALLOW_DROP_OPTINS" = 1 ] && [ "$KEEP_OPTINS" = 1 ]; then
@@ -255,7 +255,6 @@ if [ -n "$TARGET_USER" ] && [ "$TARGET_USER" != "$(id -un)" ]; then
     && [ -n "$target_uid" ] && [ "$(stat -c %u -- "$target_home")" = "$target_uid" ] \
     || { echo "safe target home not found for $TARGET_USER" >&2; exit 2; }
   target_claude_dir="${CCC_CLAUDE_DIR:-$target_home/.claude}"
-  target_codex_home="${CODEX_HOME:-$target_home/.codex}"
   target_state_dir="${CCC_STATE_DIR:-$target_claude_dir/state}"
   target_nunchi_home="${NUNCHI_HOME:-$target_home/.nunchi}"
   target_status="${CCC_NUNCHI_MEMPALACE_STATUS:-$target_nunchi_home/mempalace-refresh.status.json}"
@@ -267,7 +266,7 @@ if [ -n "$TARGET_USER" ] && [ "$TARGET_USER" != "$(id -un)" ]; then
     CCC_NUNCHI_AUDIENCE_ROOT="$AUDIENCE_ROOT" \
     CCC_NUNCHI_VERBATIM_BACKEND="$VERBATIM_BACKEND" \
     GOTGAN_RUN_BYTES="$GOTGAN_RUN_BYTES_PIN" CCC_NUNCHI_GOTGAN_PYTHON="$GOTGAN_PYTHON_PIN" \
-    CCC_CLAUDE_DIR="$target_claude_dir" CODEX_HOME="$target_codex_home" CCC_STATE_DIR="$target_state_dir" \
+    CCC_CLAUDE_DIR="$target_claude_dir" CCC_STATE_DIR="$target_state_dir" \
     NUNCHI_HOME="$target_nunchi_home" NUNCHI_DB="${NUNCHI_DB:-$target_nunchi_home/facts.db}" \
     NUNCHI_SNAPSHOT="${NUNCHI_SNAPSHOT:-$target_nunchi_home/snapshot.md}" \
     CCC_NUNCHI_MEMPALACE_STATUS="$target_status" \
@@ -284,7 +283,6 @@ if [ -n "$TARGET_USER" ] && [ "$TARGET_USER" != "$(id -un)" ]; then
 fi
 
 CLAUDE_DIR="${CCC_CLAUDE_DIR:-$HOME/.claude}"
-CODEX_HOME_DIR="${CODEX_HOME:-$HOME/.codex}"
 STATE="${CCC_STATE_DIR:-$CLAUDE_DIR/state}"
 HOOKS="$CLAUDE_DIR/hooks/nunchi"
 NUNCHI_DIR="${NUNCHI_HOME:-$HOME/.nunchi}"
@@ -326,31 +324,8 @@ fi
 . "$GEN_STAMP_LIB"
 GEN="$(ccc_installer_gen_stamp "$NUNCHI_SELF_DIR/install-nunchi.sh")"
 
-validate_codex_loader() {
-  python3 - "$HOOKS/codex-loader.py" <<'PY'
-import os
-from pathlib import Path
-import stat
-import sys
-
-path = Path(sys.argv[1])
-try:
-    meta = path.lstat()
-except OSError:
-    raise SystemExit(1)
-safe = (
-    stat.S_ISREG(meta.st_mode)
-    and meta.st_nlink == 1
-    and meta.st_uid in {0, os.geteuid()}
-    and not stat.S_IMODE(meta.st_mode) & 0o022
-    and 0 < meta.st_size <= 1024 * 1024
-)
-raise SystemExit(0 if safe else 1)
-PY
-}
-
-# #1263 — a node that ships claude/codex binaries was never checked for
-# whether either is actually *authenticated*. `--apply` used to succeed
+# #1263 — a node that ships the claude binary was never checked for
+# whether it is actually *authenticated*. `--apply` used to succeed
 # silently on a node where both are logged out (gongmyoung: codex 401 +
 # claude not installed): ingest still worked, but dialectic/bench synthesis
 # was dead from minute one with no signal anywhere that it needed attention.
@@ -359,18 +334,6 @@ PY
 any_backend_authenticated() {
   if command -v claude >/dev/null 2>&1; then
     if claude auth status 2>/dev/null | grep -q '"loggedIn": *true'; then
-      return 0
-    fi
-  fi
-  if command -v codex >/dev/null 2>&1; then
-    # Anchored: "Not logged in" contains the unanchored substring "logged in"
-    # too, so a bare `grep -qi 'logged in'` reports a dead codex as healthy.
-    # 2>&1, not 2>/dev/null: `codex login status` prints its verdict on STDERR
-    # (measured 2026-08-25 on gwakga — stdout is empty, stderr carries
-    # "Logged in using ChatGPT"), so discarding stderr made an authenticated
-    # codex read as unauthenticated on every node. The anchor is what keeps
-    # the merge safe: an error message on stderr cannot start with "logged in".
-    if codex login status 2>&1 | grep -qi '^logged in'; then
       return 0
     fi
   fi
@@ -396,7 +359,7 @@ if not m:
     print("none")
 else:
     provider, path = m.group(1), m.group(2).strip()
-    kind = "mine" if provider in ("codex", "piri") else "sweep"
+    kind = "mine" if provider == "piri" else "sweep"
     if len(path) >= 2 and path[0] in "\"'" and path[-1] == path[0]:
         path = path[1:-1]  # strip a single layer of cron shell-quoting (path only)
     print(f"kind={kind} path={path}")
@@ -523,6 +486,7 @@ status() {
   local cron configured="none" runtime_provider mp_path mp_ver
   cron="$("$CRONTAB" -l 2>/dev/null || true)"
   runtime_provider="${CCC_AGENT_PROVIDER:-auto}"
+  # A leftover line of the removed Codex lane; the next --apply strips it.
   grep -q 'codex-feed.sh'  <<<"$cron" && configured="codex"
   grep -q 'ingest-cron.sh' <<<"$cron" && configured="claude"
   grep -q 'piri-feed.sh'   <<<"$cron" && configured="piri"
@@ -552,8 +516,7 @@ status() {
   echo "audience_scoped: $audience_line"
   echo "mode: $(cat "$MODE_FILE" 2>/dev/null || echo off)"
   echo "hooks: $([ -f "$HOOKS/nunchi.py" ] && echo present || echo MISSING) ($HOOKS)"
-  echo "codex_loader: $(if validate_codex_loader; then echo present; else echo MISSING/UNSAFE; fi)"
-  echo "backend_auth: $(if any_backend_authenticated; then echo ok; else echo "NONE (claude/codex both unauthenticated)"; fi)"
+  echo "backend_auth: $(if any_backend_authenticated; then echo ok; else echo "NONE (claude unauthenticated)"; fi)"
   echo "cron: $(grep -cF "$MARK" <<<"$cron" || true) line(s)"
   echo "ghost_cron: $(_ghost_lines "$cron" | grep -c . || true) line(s) pointing at missing paths (#1079)"
   echo "db: $(ls -la "$NUNCHI_DIR/facts.db" 2>/dev/null | awk '{print $5" bytes"}' || echo none)"
@@ -854,20 +817,14 @@ detect_provider() {
     runtime="$(nunchi_runtime_provider || true)"
   fi
   case "$runtime" in
-    claude|codex|piri|danso) printf '%s' "$runtime"; return ;;
+    claude|piri|danso) printf '%s' "$runtime"; return ;;
   esac
   root="$(cd "$(dirname "$0")/.." && pwd)"
   if [ -f "$root/bridge/start.sh" ]; then
     bridge_status="$(bash "$root/bridge/start.sh" --path "$HOME" --status 2>/dev/null || true)"
   fi
   if grep -q 'Piri: healthy' <<<"$bridge_status"; then printf 'piri'; return; fi
-  if grep -q 'Codex: healthy' <<<"$bridge_status"; then printf 'codex'; return; fi
-  if grep -q 'Claude: healthy' <<<"$bridge_status"; then printf 'claude'; return; fi
-  if [ -d "$CODEX_HOME_DIR/sessions" ] && [ ! -d "$CLAUDE_DIR/projects" ]; then
-    printf 'codex'
-  else
-    printf 'claude'
-  fi
+  printf 'claude'
 }
 
 # --- opt-in drop guard (#2759) ------------------------------------------------
@@ -1021,7 +978,6 @@ case "$ACTION" in
       # Piri isolates transcripts per audience structurally; Claude is routed
       # per session through the bridge's session_id -> audience sidecar
       # (#1921). Danso journals carry a validated route for journal-feed.py.
-      # Codex still has no audience-routed native transcript feed — refuse.
       case "$resolved_provider" in
         piri|claude|danso) ;;
         *) echo "audience-scoped collection supports Piri, Claude and Danso only (resolved provider: $resolved_provider)" >&2; exit 2 ;;
@@ -1043,12 +999,7 @@ case "$ACTION" in
         echo "  unmapped and skipped (fail-closed); ccc-doctor reports this as a defect." >&2
       fi
     fi
-    if [ "$resolved_provider" = "codex" ] && ! validate_codex_loader; then
-      echo "Codex nunchi loader missing or unsafe at $HOOKS/codex-loader.py — run setup.sh first" >&2
-      exit 2
-    fi
     feed="$HOOKS/ingest-cron.sh"
-    [ "$resolved_provider" = "codex" ] && feed="$HOOKS/codex-feed.sh"
     [ "$resolved_provider" = "piri" ]  && feed="$HOOKS/piri-feed.sh"
     [ "$resolved_provider" = "danso" ] && feed="$HOOKS/danso-feed.sh"
     if [ "$resolved_provider" = danso ] && [ "$AUDIENCE_SCOPED" = 1 ]; then
@@ -1085,7 +1036,6 @@ case "$ACTION" in
     [ -n "$mp" ] || mp="$(command -v mempalace || true)"
     [ -z "$mp" ] && [ -x "$HOME/.local/bin/mempalace" ] && mp="$HOME/.local/bin/mempalace"
     default_sweep="$CLAUDE_DIR/projects"
-    [ "$resolved_provider" = "codex" ] && default_sweep="$CODEX_HOME_DIR/sessions"
     [ "$resolved_provider" = "piri" ]  && default_sweep="$HOME/.piri/agent/sessions"
     # Danso journals live under the operator-declared state dir; there is no
     # conventional default (bridge/utils/config.py has none either). Unset means
@@ -1291,9 +1241,9 @@ case "$ACTION" in
       || echo "WARNING: install record write failed — self-update re-apply will not track these entries" >&2
     echo "nunchi enabled (mode=on, provider=$resolved_provider, feed=$(basename "$feed"))"
     if ! any_backend_authenticated; then
-      echo "⚠ no authenticated LLM backend found (claude/codex) — ingest will still" >&2
+      echo "⚠ no authenticated LLM backend found (claude) — ingest will still" >&2
       echo "  collect facts, but dialectic/bench synthesis has nothing to answer with" >&2
-      echo "  until one is: run 'claude auth login' or 'codex login --device-auth'." >&2
+      echo "  until it is: run 'claude auth login'." >&2
     fi
     status
     ;;

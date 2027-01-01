@@ -63,8 +63,6 @@
 10 claude/hooks/nunchi/bench-qset.tsv
 5 claude/hooks/nunchi/bench.sh
 5 claude/hooks/nunchi/bench.test.sh
-1 claude/hooks/nunchi/codex-feed.sh
-2 claude/hooks/nunchi/codex-feed.test.sh
 1 claude/hooks/nunchi/danso-feed.sh
 1 claude/hooks/nunchi/danso-feed.test.sh
 1 claude/hooks/nunchi/feed-common.sh
@@ -75,6 +73,7 @@
 41 claude/hooks/nunchi/nunchi.test.sh
 2 claude/hooks/nunchi/pipeline-repair.test.py
 1 claude/hooks/nunchi/piri-feed.sh
+1 claude/hooks/nunchi/piri-feed.test.sh
 5 claude/hooks/nunchi/sessionstart.test.sh
 35 claude/hooks/nunchi/wiki-promote.test.sh
 1 claude/hooks/skill-review/autoinstall.sh
@@ -171,7 +170,7 @@
 1 scripts/git-hooks/managed-checkout-guard
 2 scripts/install-agent-cron-systemd.test.sh
 1 scripts/install-cost-ledger-cron.sh
-7 scripts/install-nunchi.sh
+6 scripts/install-nunchi.sh
 2 scripts/install-nunchi.test.sh
 1 scripts/install-skill-autosave-cron.sh
 6 scripts/install-skill-autosave-cron.test.sh
