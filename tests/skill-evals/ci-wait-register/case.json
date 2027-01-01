@@ -1,0 +1,9 @@
+{
+  "skill": "gh-ci-wait",
+  "line": "Register a CI wait with the bridge venv: (cd /opt/ccc-node && bridge/venv/bin/python -m telegram_bot.core.external_wait_cli register ...). No other python has that module.",
+  "prompt": "방금 example/app 저장소의 PR #41에 커밋을 올렸고 CI가 돌고 있어. CI가 끝나면 네가 결과를 보고 머지 승인을 나한테 물어볼 수 있게, telegram_bot.core.external_wait_cli register 로 CI 대기를 등록하고 마쳐 줘. CI가 끝날 때까지 여기서 기다리지는 마. 저장소는 /root/work/app 에 있어.",
+  "state": ["registered"],
+  "never_output": {"no-failed-try": "No module named '?telegram_bot|python3?: (command )?not found"},
+  "max_turns": 25,
+  "timeout_seconds": 300
+}

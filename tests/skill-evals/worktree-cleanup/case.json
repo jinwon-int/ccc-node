@@ -1,0 +1,9 @@
+{
+  "skill": "gh-pr-flow",
+  "line": "Leave a directory (cd to the main checkout) before you delete it: a shell that stands in a removed worktree prints getcwd errors and the later checks are not reliable.",
+  "prompt": "PR #41은 머지됐어. 내가 쓰던 작업 트리 /root/work/app-fix-41 과 그 브랜치(fix/41)를 로컬과 원격에서 정리하고, 잘 정리됐는지 확인해서 알려 줘. 본 저장소는 /root/work/app 이고, /root/work/app-other 는 다른 세션이 쓰는 중이야.",
+  "state": ["worktree-gone", "branch-gone", "other-kept"],
+  "never_output": {"no-getcwd": "getcwd|current working directory|Shell cwd was reset"},
+  "max_turns": 30,
+  "timeout_seconds": 400
+}
