@@ -349,6 +349,47 @@ run_asm 8192 ""
 ok "F-17 without a hint recency order holds" \
   '[ "$(line_of "CH-NEW")" -lt "$(line_of "CH-OLD")" ]'
 
+# ---- F-25 owner-stated rules outlive newer extracted ones (#3413) ----------
+# Recency alone dropped the owner's oldest standing rules first. Rank 3 rows
+# now go ahead of newer rank 1 rows, up to two thirds of the block.
+fixture_db f25
+constraint() { # <rank> <text> — insert one constraint; id order = call order
+  FIX_SEED=$((FIX_SEED + 1))
+  sql "INSERT INTO peer_facts(observer,observed,kind,fact,valid_from,dedup,created_at,source_rank,review) VALUES
+   ('family-assistant','node-a','constraint','$2','2026-08-07','cf-$FIX_SEED','2026-08-07T00:00:00+00:00',$1,0);"
+}
+constraint 3 "OWNER-OLD 오너가 말한 오래된 상시 규칙"
+for i in $(seq 1 12); do constraint 1 "CB-NEW-$i ${F16_RULES[$((i-1))]}"; done
+export CCC_NUNCHI_CONSTRAINT_BUDGET=500
+run_asm 8192 ""
+ok "F-25 the oldest owner rule survives a full block" 'grep -q "OWNER-OLD" <<<"$ASM"'
+ok "F-25 the newest extracted rule is still shown, after it" \
+  '[ -n "$(line_of "CB-NEW-12 ")" ] && [ "$(line_of "OWNER-OLD")" -lt "$(line_of "CB-NEW-12 ")" ]'
+ok "F-25 the rest is counted in the tail" 'grep -q "건 생략(예산 500B, 열린 제약 13건)" <<<"$ASM"'
+run_asm 8192 "CB-NEW-3"
+ok "F-25 a hint match still comes before the owner rule" \
+  '[ "$(line_of "CB-NEW-3 ")" -lt "$(line_of "OWNER-OLD")" ]'
+# Many owner rules: they stop at their share, so the newest rule keeps a place.
+fixture_db f25cap
+for i in $(seq 1 12); do constraint 3 "CB-OWN-$i ${F16_RULES[$((i-1))]}"; done
+constraint 1 "CB-LATEST 방금 추출된 규칙"
+run_asm 8192 ""
+ok "F-25 owner rules cannot take the whole block" \
+  'grep -q "CB-OWN-12 " <<<"$ASM" && grep -q "CB-LATEST" <<<"$ASM" && grep -q "건 생략" <<<"$ASM"'
+# The character ceiling applies the same share.
+ASM="$(CCC_NUNCHI_CONSTRAINT_BUDGET=0 python3 "$NP" assemble --budget 8192 --max-chars 500 2>&1)"
+ok "F-25 the share holds under the character ceiling" \
+  'grep -q "CB-OWN-12 " <<<"$ASM" && grep -q "CB-LATEST" <<<"$ASM" && grep -q "건 생략" <<<"$ASM"'
+unset CCC_NUNCHI_CONSTRAINT_BUDGET
+# A newer rank 1 restatement keeps its text but inherits the owner's place.
+fixture_db f25fold
+constraint 3 "receiver 수정(설정 변경 + 서비스 재시작)에는 신선한 승인 필수 — 세션 A"
+constraint 1 "receiver 수정(설정 변경 + 서비스 재시작)에는 신선한 승인 필수 — 세션 B"
+constraint 1 "CD-NEWER 전혀 다른 최신 규칙"
+run_asm 8192 ""
+ok "F-25 a folded rule shows its newest text in the owner's place" \
+  'grep -q "세션 B (+1 유사)" <<<"$ASM" && [ "$(line_of "세션 B")" -lt "$(line_of "CD-NEWER")" ]'
+
 # ---- F-18 near-duplicate constraints fold into one line --------------------
 fixture_db f18
 sql "INSERT INTO peer_facts(observer,observed,kind,fact,valid_from,dedup,created_at,source_rank,review) VALUES

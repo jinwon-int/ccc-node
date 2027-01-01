@@ -3308,7 +3308,7 @@ def snapshot(limit):
     # break is exactly the fact whose miss is an incident, not a staleness.
     # #2739 — but they are bounded by the same constraint block `assemble`
     # renders since #2216 (CCC_NUNCHI_CONSTRAINT_BUDGET, default 12000 B; 0 =
-    # unbounded): newest first, near-duplicates folded, and a tail line
+    # unbounded): owner-stated rules, then newest first, near-duplicates folded, and a tail line
     # counting what did not fit. Writing every open constraint made one node's
     # snapshot.md ~119 KB (503 open constraints), and its byte-capped readers
     # (sessionstart `head -c 3000` fallback, codex-loader 3,072 B) saw a slice
@@ -3500,17 +3500,18 @@ def _fold_tokens(text):
 
 def _fold_similar(groups, threshold):
     """Stage 2 (#2384): merge prefix groups whose representative texts reach
-    token Jaccard >= `threshold`. `groups` is [(row, folded_count)] in display
-    order; the first group of a cluster stays its representative, so the
+    token Jaccard >= `threshold`. `groups` is [(row, folded_count, rank)] in
+    display order; the first group of a cluster stays its representative, so the
     #2216 rule (hint match, then newest) is unchanged. Greedy leader
     clustering like constraints-triage — not transitive, so a fuzzy pair
     cannot chain unrelated rules — and two rules naming disjoint issue/PR
-    numbers never merge (#1890 guard). Returns [(row, total_folded)]."""
+    numbers never merge (#1890 guard). Returns [(row, total_folded, rank)],
+    `rank` being the highest source_rank in the cluster (#3413)."""
     if not threshold:
         return list(groups)
-    leaders = []  # [row, token_count, folded]
+    leaders = []  # [row, token_count, folded, rank]
     postings = {}  # token -> indices of comparable leaders holding it
-    for row, folded in groups:
+    for row, folded, rank in groups:
         toks = _fold_tokens(row[2])
         shared = {}  # leader index -> |toks & leader tokens|
         for t in toks:
@@ -3525,20 +3526,55 @@ def _fold_similar(groups, threshold):
                 break
         if home is not None:
             home[2] += 1 + folded
+            home[3] = max(home[3], rank)
             continue
         if toks and len(leaders) < _CONSTRAINT_FOLD_MAX_LEADERS:
             for t in toks:
                 postings.setdefault(t, []).append(len(leaders))
-        leaders.append([row, len(toks), folded])
-    return [(row, folded) for row, _n, folded in leaders]
+        leaders.append([row, len(toks), folded, rank])
+    return [(row, folded, rank) for row, _n, folded, rank in leaders]
+
+
+# #3413 — share of the constraint block that owner-stated rules may take ahead
+# of newer ones. They are never closed by age (G2), so without a bound a node
+# that collected enough of them would stop showing recent constraints at all.
+_OWNER_FIRST_SHARE = 2 / 3
+
+
+def _owner_first(entries, hint_ids, byte_room, char_room):
+    """#3413 — order rendered constraint lines: hint matches, then owner-stated
+    rules (source_rank 3) within `_OWNER_FIRST_SHARE` of the block, then the
+    rest. Each part keeps the order it came in (newest first); an owner rule
+    that does not fit the share competes by recency like any other. The newest
+    owner rule may exceed the share as long as it fits the block, so a small
+    block does not trade it for an older, shorter one. `entries` is
+    [(id, rank, line, bytes, units)]; a room of 0 is unbounded."""
+    hints = set(hint_ids)
+    head, owner, rest = [], [], []
+    used_bytes = used_units = 0
+    for entry in entries:
+        fid, rank, _line, b, u = entry
+        share = _OWNER_FIRST_SHARE if owner else 1
+        if fid in hints:
+            head.append(entry)
+        elif (rank >= 3
+                and not (byte_room and used_bytes + b > byte_room * share)
+                and not (char_room and used_units + u > char_room * share)):
+            owner.append(entry)
+            used_bytes += b
+            used_units += u
+        else:
+            rest.append(entry)
+    return head + owner + rest
 
 
 def _constraint_lines(c, hint_ids, budget, max_chars=0):
-    """Render the constraint block: hint matches first, then recency (id
-    DESC), near-duplicates folded (newest kept, `(+N 유사)` appended), bounded
-    to `budget` bytes with a tail line counting what was left out. The first
-    constraint is always emitted so a tiny budget degrades to one rule, not
-    none. `budget` 0 keeps every open constraint (legacy).
+    """Render the constraint block: hint matches first, then owner-stated
+    rules (#3413, _owner_first), then recency (id DESC), near-duplicates
+    folded (newest kept, `(+N 유사)` appended), bounded to `budget` bytes with
+    a tail line counting what was left out. The first constraint is always
+    emitted so a tiny budget degrades to one rule, not none. `budget` 0 keeps
+    every open constraint (legacy).
 
     `max_chars` (#2884) bounds the same block in characters as well (UTF-16
     units, one per line break); a line must fit both bounds, the first one
@@ -3548,8 +3584,8 @@ def _constraint_lines(c, hint_ids, budget, max_chars=0):
     Jaccard across the prefix groups (#2384, _fold_similar) so one rule is
     one line; N counts every member folded by either stage."""
     rows = c.execute(
-        "SELECT id,observed,fact,created_at FROM peer_facts WHERE valid_to IS NULL"
-        " AND kind = 'constraint' ORDER BY id DESC").fetchall()
+        "SELECT id,observed,fact,created_at,COALESCE(source_rank, 1) FROM peer_facts"
+        " WHERE valid_to IS NULL AND kind = 'constraint' ORDER BY id DESC").fetchall()
     if not rows:
         return []
     by_id = {r[0]: r for r in rows}
@@ -3562,26 +3598,29 @@ def _constraint_lines(c, hint_ids, budget, max_chars=0):
         if r[0] not in seen:
             ordered.append(r)
             seen.add(r[0])
-    folded, extra, by_key = [], {}, {}
-    for fid, o, f, at in ordered:
+    folded, extra, by_key, ranks = [], {}, {}, {}
+    for fid, o, f, at, rank in ordered:
         k = _constraint_key(f)
         if k in by_key:
             extra[by_key[k]] = extra.get(by_key[k], 0) + 1
+            ranks[by_key[k]] = max(ranks[by_key[k]], rank)
             continue
         by_key[k] = fid
+        ranks[fid] = rank
         folded.append((fid, o, f, at))
-    clusters = _fold_similar([(r, extra.get(r[0], 0)) for r in folded],
+    clusters = _fold_similar([(r, extra.get(r[0], 0), ranks[r[0]]) for r in folded],
                              _constraint_fold_jaccard())
     out, used, used_chars, omitted = [], 0, 0, 0
     char_room = max(0, max_chars - _INJECT_TAIL_RESERVE) if max_chars else 0
     over_bytes = over_chars = False
-    for (_fid, o, f, at), n in clusters:
+    entries = []
+    for (fid, o, f, at), n, rank in clusters:
         line = f"- [제약/{o}] {f}"
         if n:
             line += f" (+{n} 유사)"
         line += _recorded_on(at)
-        b = len(line.encode()) + 1
-        u = _units(line) + 1
+        entries.append((fid, rank, line, len(line.encode()) + 1, _units(line) + 1))
+    for _fid, _rank, line, b, u in _owner_first(entries, hint_ids, budget, char_room):
         no_bytes = bool(budget and out and used + b > budget)
         # No "first row always" under the character bound: a row larger than
         # the whole room would cost the block, so it is counted as left out.

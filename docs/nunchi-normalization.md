@@ -91,11 +91,12 @@ counters to manufacture capacity. Each partition must fit one maximal request.
 
 `nunchi.py assemble` (the SessionStart path) renders open constraints ahead of
 facts under their own byte budget, `CCC_NUNCHI_CONSTRAINT_BUDGET` (default
-12000; 0 = unbounded): hint matches first, then newest, with a
+12000; 0 = unbounded): hint matches first, then owner-stated rules
+(`source_rank` 3) within two thirds of the block, then newest (#3413), with a
 `- [제약] N건 생략 …` tail pointing at `nunchi.py constraints` (#2216).
 `nunchi.py snapshot` (`snapshot.md`, read by the `CCC_NUNCHI_ASSEMBLE=0` /
 fallback `head -c 3000` path and by `codex-loader.py`) renders the same block
-with no hint — newest first, same budget, same fold and tail (#2739); before,
+with no hint — same order, same budget, same fold and tail (#2739); before,
 it wrote every open constraint unbounded.
 
 Re-extracted copies of one rule fold to **one line per cluster** in two stages:
@@ -112,7 +113,8 @@ shared opening <= 0.42. Character bigrams and IDF weighting were measured and
 did not separate the two.
 Rules naming disjoint issue/PR numbers never merge, and clustering is greedy
 rather than transitive. The kept line is the first in display order (hint
-match, else newest); `(+N 유사)` counts members folded by either stage.
+match, else newest); `(+N 유사)` counts members folded by either stage. A
+cluster holding an owner-stated member takes the owner's place in the order.
 Folding changes only the injected text — `nunchi.py constraints` still lists
 every row, and `constraints-triage` is the reversible way to close duplicates
 in the DB.
