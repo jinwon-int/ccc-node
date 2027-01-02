@@ -1365,7 +1365,7 @@ class StatusMarkerDue3424Tests(unittest.TestCase):
     assertFlagged = RelativeFalsePositive2544Tests.assertFlagged
     AT = "2026-12-22T02:38:27Z"
     LATER = "2026-12-24T11:59:08Z"
-    MARKER = '<!-- status:v1 waiting=date node=seoseo due=2027-01-25T10:00 next="시간표 수 확인" -->'
+    MARKER = '<!-- status:v1 waiting=date node=testnode due=2027-01-25T10:00 next="시간표 수 확인" -->'
 
     def test_later_or_same_source_marker_demotes(self) -> None:
         for line in (LINE_2669, LINE_1602, "- 배포 후 며칠 관찰한 뒤 판정"):
