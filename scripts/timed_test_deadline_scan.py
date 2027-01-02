@@ -103,6 +103,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Sequence
 
+import ccc_issue_status
+
 KST = dt.timezone(dt.timedelta(hours=9))
 
 # Reserved so a scheduled run can tell "nothing to report" (0) apart from
@@ -296,9 +298,11 @@ REL_SYSTEM = "system-behaviour"  # ccc-node#2137 "…않으면 24시간 뒤 `exp
 REL_INTERVAL = "interval-unit"  # nclex#974 "최근 글 간격 며칠 단위" (#2901)
 REL_PRACTICE = "generic-practice"  # ccc-node#2827 "에이전트들이 며칠~몇 주 뒤의 관측을 … 걸고 있다" (#2901)
 REL_TABLE_CELL = "table-cell-content"  # nclex#1112 "| … | 석고붕대 6시간 후 사정 |" (#2863)
+REL_CONTENT_REVIEW = "content-review-item"  # nclex#1108 "- [ ] 5번 해설 「…」: 24시간 뒤에는 …" (#3424)
 # Issue-level shapes (#2817), applied after the paragraph rules above:
 REL_SUPERSEDED = "superseded-by-absolute"  # iphone-agent-cast#87/#89
 REL_NOT_STARTED = "not-started"  # a2a-nexus#2395
+REL_MARKER_DUE = "status-marker-due"  # a2a-nexus#2669, nclex#1602 (#3424)
 
 # A test that has not started yet cannot have an end datetime, so the owner
 # rule is met by saying so (#2817, a2a-nexus#2395): a "시작 일시: 미정" line
@@ -354,10 +358,11 @@ PLANNING_NOUN = re.compile(
 PLANNING_WINDOW_CHARS = 15
 # The time an outside procedure takes: "신분증 … 수일 소요", "며칠 걸림", or a
 # review/issuance step just before the term ("심사(통상 수일, …)",
-# family-messenger#584). "승인" is deliberately absent: "승인 후 며칠 운영"
+# family-messenger#584). A subject particle may sit between the term and the verb
+# ("몇 주가 걸린다", nclex#1108, #3424). "승인" is deliberately absent: "승인 후 며칠 운영"
 # can be a real trial.
 PROCESS_SUFFIX = re.compile(
-    r"\s*(?:정도\s*)?(소요|걸(?:림|린다|립니다|려요|려서|리는)|takes?\b|to\s+complete)",
+    r"\s*(?:정도\s*)?(?:[가이]\s+)?(소요|걸(?:림|린다|립니다|려요|려서|리는)|takes?\b|to\s+complete)",
     re.IGNORECASE,
 )
 PROCESS_NOUN = re.compile(r"(심사|발급|배송|(?<![\w-])review)", re.IGNORECASE)
@@ -414,7 +419,8 @@ SYSTEM_VERB = re.compile(
     r"(?:간다|갑니다|온다|옵니다|뜬다|뜹니다|나온다|나옵니다|나간다|나갑니다"
     r"|바뀐다|바뀝니다|보인다|보입니다|울린다|울립니다|남는다|남습니다)[\s*_`)）]*$"
 )
-JUDGING_WORD = re.compile(r"(판정|확인|재측정|검증|승격|롤백|삭제|정리|점검|본다|봅니다|기로|겠|예정)")
+# "크기로" (by size) is not the decision ending "하기로" (#3424).
+JUDGING_WORD = re.compile(r"(판정|확인|재측정|검증|승격|롤백|삭제|정리|점검|본다|봅니다|(?<!크)기로|겠|예정)")
 SYSTEM_WINDOW_CHARS = 60
 # The unit of a gap being described, not a wait (#2901): "최근 글 간격 며칠
 # 단위(10-18~10-28)" (nclex#974) — an interval noun just before the term and
@@ -445,6 +451,15 @@ PRACTICE_WINDOW_CHARS = 80
 TABLE_ROW = re.compile(r"^\s*\|")
 TABLE_HOUR_OFFSET = re.compile(r"^\d+\s*시간\s*(?:후|뒤)$")
 TABLE_TEST_WORD = re.compile(r"종료")
+# A checklist item about the text of a question, named by its label: the
+# duration belongs to the reviewed sentence ("- [ ] 5번 해설 「그때까지」:
+# 24시간 뒤에는 …", nclex#1108, #3424). Only a label before the first colon
+# counts, and a judging word, 종료 or 운영 anywhere in the item keeps it a window.
+CONTENT_REVIEW_LABEL = re.compile(
+    r"^(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+[^:：\n]{0,40}?"
+    r"(?:해설|지문|보기|문항|문장|\d+번\s*근거)[^:：\n]{0,40}[:：]"
+)
+CONTENT_TEST_WORD = re.compile(r"종료|운영")
 
 # Anchor + offset bookings (#2252). a2a-nexus#1504 booked Phase 7-B as
 # "실행 예약: … OnCalendar=2026-10-09 22:00:00 KST" with "B8: 관측 타이머
@@ -1008,7 +1023,17 @@ def _wording_reason(paragraph: str, match: re.Match[str]) -> str | None:
         return REL_PAST_EVENT
     if _is_table_cell_content(paragraph, match):
         return REL_TABLE_CELL
+    if _is_content_review_item(paragraph):
+        return REL_CONTENT_REVIEW
     return None
+
+
+def _is_content_review_item(paragraph: str) -> bool:
+    return bool(
+        CONTENT_REVIEW_LABEL.match(paragraph)
+        and not JUDGING_WORD.search(paragraph)
+        and not CONTENT_TEST_WORD.search(paragraph)
+    )
 
 
 def _is_table_cell_content(paragraph: str, match: re.Match[str]) -> bool:
@@ -1049,7 +1074,7 @@ def classify_relative_paragraph(
         checked before the observation guard below, because here the
         observation is what is being described.
 
-    The remaining nine judge the wording, so they never apply when the
+    The remaining ten judge the wording, so they never apply when the
     paragraph names an observation (``OBSERVATION_WORD``), and every unquoted
     term must be explained by one of them:
 
@@ -1077,6 +1102,9 @@ def classify_relative_paragraph(
                              table row with no judging word or 종료 in the
                              row ("| … | 석고붕대 6시간 후 사정 |",
                              nclex#1112, #2863).
+    ``content-review-item``  a checklist item whose label names a question's
+                             text ("5번 해설 …:"), with no judging word, 종료
+                             or 운영 in the item (nclex#1108, #3424).
     """
     if author is not None and not is_fleet_author(author):
         return REL_EXTERNAL_AUTHOR
@@ -1104,13 +1132,26 @@ def _is_not_started(text: str) -> bool:
     return bool(NOT_STARTED_DATE.search(text) and NOT_STARTED_CONDITION.search(text))
 
 
+def _books_marker_due(text: str, posted: dt.datetime | None) -> bool:
+    """A valid ``status:v1 waiting=date`` marker whose due has a clock time.
+
+    The marker is the fleet's own booking format and the work board chases it
+    once it is overdue. A date-only due is not an absolute end time, and a due
+    already past when it was posted books nothing.
+    """
+    status, _ = ccc_issue_status.parse_body(text)
+    if status is None or status.waiting != "date" or "T" not in status.due:
+        return False
+    return posted is None or dt.datetime.strptime(status.due, "%Y-%m-%dT%H:%M") > posted
+
+
 def relative_offenders(issue: dict[str, Any]) -> list[tuple[str, str | None]]:
     """(paragraph, weak_reason) for every relative-only paragraph, in order.
 
-    Two issue-level rules follow the paragraph rules (#2817). Neither applies
-    to a paragraph already demoted, and both look only at fleet-authored
+    Three issue-level rules follow the paragraph rules (#2817). None applies
+    to a paragraph already demoted, and all look only at fleet-authored
     sources posted *after* the paragraph's own (the body is earliest; the
-    not-started marker may also sit in the same source):
+    not-started and status markers may also sit in the same source):
 
     ``superseded-by-absolute``
         A later comment books an absolute end that expired mode accepts at
@@ -1119,6 +1160,8 @@ def relative_offenders(issue: dict[str, Any]) -> list[tuple[str, str | None]]:
         owns the issue from then on. An earlier booking supersedes nothing.
     ``not-started``
         A "시작 일시: 미정" + "시작 조건: …" marker.
+    ``status-marker-due``
+        A ``status:v1 waiting=date`` marker with a timed due (#3424).
     """
     number = int(issue.get("number", 0))
     url = issue.get("url", "")
@@ -1136,6 +1179,7 @@ def relative_offenders(issue: dict[str, Any]) -> list[tuple[str, str | None]]:
     ]
     booking_times: list[dt.datetime] = []
     not_started_times: list[dt.datetime | None] = []
+    marker_due_times: list[dt.datetime | None] = []
     for text, author, posted in sources:
         if not is_fleet_author(author):
             continue
@@ -1145,12 +1189,15 @@ def relative_offenders(issue: dict[str, Any]) -> list[tuple[str, str | None]]:
                 booking_times.append(posted)
         if _is_not_started(text):
             not_started_times.append(posted)
+        if _books_marker_due(text, posted):
+            marker_due_times.append(posted)
     offenders: list[tuple[str, str | None]] = []
     for text, author, posted in sources:
         verdict_after = any(posted is None or when > posted for when in verdict_times)
         at = posted or dt.datetime.min  # the body predates every comment
         superseded = any(when > at for when in booking_times)
         not_started = any((when or dt.datetime.min) >= at for when in not_started_times)
+        marker_due = any((when or dt.datetime.min) >= at for when in marker_due_times)
         for paragraph, fenced in _iter_paragraphs_fenced(text):
             if not RELATIVE_DURATION.search(paragraph):
                 continue
@@ -1163,6 +1210,8 @@ def relative_offenders(issue: dict[str, Any]) -> list[tuple[str, str | None]]:
                 reason = REL_SUPERSEDED
             elif reason is None and not_started:
                 reason = REL_NOT_STARTED
+            elif reason is None and marker_due:
+                reason = REL_MARKER_DUE
             offenders.append((paragraph[:160], reason))
     return offenders
 

@@ -1354,6 +1354,76 @@ class RelativeSupersede2817Tests(unittest.TestCase):
         self.assertFlagged(_rel_issue(comments=[earlier, relative]))
 
 
+LINE_2669 = "- 처음 다섯 묶음의 시간을 적어 효과를 판정한다. 다섯 묶음이 모이는 데 몇 주 걸릴 수 있다."
+LINE_1602 = "- **문제**: 현행 기준은 최소 12시간, 가급적 24시간 뒤에 재며, 고위험군만 6~12시간 뒤와 다음 날 잰다."
+LINE_1108 = "| 3 | 혈색소 회복에 몇 주가 걸린다는 문장이 인용 쪽에 없다. | evidence |"
+
+
+class StatusMarkerDue3424Tests(unittest.TestCase):
+    _judge = RelativeFalsePositive2544Tests._judge
+    assertDemoted = RelativeFalsePositive2544Tests.assertDemoted
+    assertFlagged = RelativeFalsePositive2544Tests.assertFlagged
+    AT = "2026-12-22T02:38:27Z"
+    LATER = "2026-12-24T11:59:08Z"
+    MARKER = '<!-- status:v1 waiting=date node=seoseo due=2027-01-25T10:00 next="시간표 수 확인" -->'
+
+    def test_later_or_same_source_marker_demotes(self) -> None:
+        for line in (LINE_2669, LINE_1602, "- 배포 후 며칠 관찰한 뒤 판정"):
+            with self.subTest(line=line):
+                relative = _rel_comment(line, self.AT)
+                self.assertFlagged(_rel_issue(comments=[relative]))
+                marker = _rel_comment(self.MARKER, self.LATER)
+                self.assertDemoted(_rel_issue(comments=[relative, marker]), "status-marker-due")
+                self.assertDemoted(_rel_issue(body=line, comments=[marker]), "status-marker-due")
+                same = _rel_comment(self.MARKER + "\n\n" + line, self.AT)
+                self.assertDemoted(_rel_issue(comments=[same]), "status-marker-due")
+
+    def test_a_marker_that_books_nothing_keeps_high(self) -> None:
+        relative = _rel_comment("- 배포 후 며칠 관찰한 뒤 판정", self.AT)
+        for name, body, author in (
+            ("date only", self.MARKER.replace("T10:00", ""), "seoseo-ai"),
+            ("no due", '<!-- status:v1 waiting=date next="확인" -->', "seoseo-ai"),
+            ("not a date wait", self.MARKER.replace("waiting=date", "waiting=node"), "seoseo-ai"),
+            ("past at posting", self.MARKER.replace("2027-01-25", "2026-12-20"), "seoseo-ai"),
+            ("quoted in prose", "예: " + self.MARKER, "seoseo-ai"),
+            ("external author", self.MARKER, "outsider"),
+        ):
+            with self.subTest(name=name):
+                self.assertFlagged(_rel_issue(comments=[relative, _rel_comment(body, self.LATER, author=author)]))
+
+    def test_earlier_marker_does_not_cover_new_wording(self) -> None:
+        marker = _rel_comment(self.MARKER, self.AT)
+        relative = _rel_comment("- 배포 후 며칠 관찰한 뒤 판정", self.LATER)
+        self.assertFlagged(_rel_issue(comments=[marker, relative]))
+
+    def test_duration_with_a_subject_particle_is_a_process(self) -> None:
+        self.assertDemoted(_rel_issue(comments=[_rel_comment(LINE_1108, self.AT)]), "process-duration")
+        for line in ("관측에 몇 주가 걸린다", "며칠이 지난 뒤 판정한다"):
+            with self.subTest(line=line):
+                self.assertFlagged(_rel_issue(comments=[_rel_comment(line, self.AT)]))
+
+    def test_checklist_item_about_question_text_is_demoted(self) -> None:
+        for line in (  # nclex#1108
+            "- [ ] 5번 해설 「그때까지」: 24시간 뒤에는 관·기관절개술 세트가 필요 없다고 읽힐 수 있다. "
+            "후두덮개가 정상 크기로 돌아오는 데 약 3일이 걸린다는 점과 맞게 고친다",
+            "- [ ] 근거에 문장이 없는 설명: 칼슘이 며칠에 걸쳐 떨어짐. 근거를 더한다",
+            "- [ ] 5번 근거(채점하는 정답): 증량 뒤 며칠 안에 생김. 근거를 찾아 더한다",
+        ):
+            with self.subTest(line=line):
+                self.assertDemoted(_rel_issue(comments=[_rel_comment(line, self.AT)]), "content-review-item")
+        for line in (
+            "- [ ] 새 해설 화면: 며칠 운영",
+            "- [ ] 5번 해설: 24시간 뒤 다시 확인",
+            "- [ ] 해설 공개: 며칠 관찰",
+            "- [ ] 5번 해설: 며칠 두기로 함",
+            "- [ ] 5번 서버: 며칠 둔다",
+            "- 5번 해설: 며칠 둔다",
+            "- [ ] 며칠 둔다: 5번 해설",
+        ):
+            with self.subTest(line=line):
+                self.assertFlagged(_rel_issue(comments=[_rel_comment(line, self.AT)]))
+
+
 # Verbatim shape of the two bookings #2817 was written for and did not fix
 # (iphone-agent-cast#87 and #89, both posted 2026-11-15): a weekday between the
 # date and the clock, and a "판정" that says no verdict exists / who gives it.
