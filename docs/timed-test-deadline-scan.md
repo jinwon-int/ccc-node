@@ -134,14 +134,15 @@ under `dropped_candidates`. Checked in this order:
 | `operational-wording` | the term is `당분간` (a standing arrangement) | esp32-iphone-agent#74, #60, ccc-node#1864 |
 | `anchored-clock-gloss` | the term glosses a month-day clock time right before it (`**10-31 11:27:19**(약 15시간 뒤)`, `11/02 09:25(3시간 뒤)`): at most 3 markup/space characters, an optional bracket and `약`/`대략`/`~` in between, and a closing bracket, clause end or paragraph end right after the term. Checked before the bracketed `planning-estimate` rule. `10-31 11:27(15시간 뒤 재확인)` and a clock in another clause stay high | family-messenger#616 |
 | `planning-estimate` | an effort estimate: a planning noun (`스파이크`, `구현`, `개발`, `작업`, `일정`, `spike`, `estimate`, …) within 15 characters before the term, or the term alone in brackets after a plan item (`**D. 푸시**(1~2주)`) | family-messenger#271 |
-| `process-duration` | how long an outside procedure takes: `소요`/`걸림`/`takes` right after the term, or `심사`/`발급`/`배송`/`review` just before it | family-messenger#338, #584 |
+| `process-duration` | how long an outside procedure takes: `소요`/`걸림`/`takes` right after the term (a subject particle may sit between, `몇 주가 걸린다`), or `심사`/`발급`/`배송`/`review` just before it | family-messenger#338, #584 |
 | `generic-duration` | a distributive term (`며칠씩`, `몇 주씩`) whose clause, within 25 characters, ends in a possibility (`수 있다`/`있습니다`/`있음`): a generic "could last for days", not a schedule | ccc-node#2659 |
 | `interval-unit` | the unit of a gap being described: an interval noun (`간격`, `주기`, `빈도`) within 8 characters before the term and `단위` right after it, with no judging word (`판정`, `확인`, `점검`, `승격`, …) in the rest of the sentence | nclex#974 (#2901) |
 | `system-behaviour` | what the system does by itself once a condition holds: a conditional or concessive ending (`…면`, `…아도/어도/해도`) earlier in the **same sentence**, then — within 60 characters after the term, up to the sentence end or table bar — an alert/state noun (`알림`, `경고`, `표시`, `상태`, `만료`, `expired`, `stale`, …) and a closing plain present verb (`나옵니다`, `간다`, `뜬다`, `바뀐다`, …), with no judging word in between. `문제가 없으면 24시간 뒤 알림을 확인한다` and `조건이 맞으면 24시간 뒤 승격됩니다` stay high | ccc-node#2137, iphone-agent-cast#179 (#2901) |
 | `past-event-offset` | how long something already took, in incident forensics: a past-tense predicate (`일어났고`, `걸렸다`, `였다`, `이었습니다`, `했습니다` — a syllable ending in ㅆ other than `있`/`겠`, with a finished ending) within 25 characters after the term, in the same clause (no comma or sentence end in between). `없었다면`, `됐는지`, `뒤에야 판정할 수 있다` stay windows | family-messenger#616, ccc-node#2635 |
 | `table-cell-content` | an hour offset (`N시간 후`/`N시간 뒤`) in a markdown table row (a line starting with `\|`), with no judging word (`판정`, `확인`, `점검`, `승격`, …) and no `종료` anywhere in the row: the row's content, such as a nursing step in a question table. `\| 롤백 \| 24시간 후 판정 \|` stays high, and so does the same content outside a table or a `며칠`/`T+24h` in a row | nclex#1112 (#2863) |
+| `content-review-item` | a checklist item whose label, before the first colon, names a question's text (`해설`, `지문`, `보기`, `문항`, `문장`, `N번 근거`), with no judging word, `종료` or `운영` in the item | nclex#1108 (#3424) |
 
-The last nine (from `operational-wording` down) judge the wording, so they never apply when the paragraph names
+The last ten (from `operational-wording` down) judge the wording, so they never apply when the paragraph names
 an observation (`관찰`, `관측`, `소크`, `카나리`, `모니터링`, `파일럿`,
 `시범 운영`, `soak`, `canary`, `monitor`, `observ…`, `pilot`, `burn-in`), and
 every unquoted term in the paragraph must be explained by one of them. The
@@ -149,14 +150,15 @@ audit's two real findings stay high: a2a-nexus#2395 (`소크: 실제 T2 태스�
 수일분`) and family-messenger#404 (`- [ ] 관찰 기간: 공명에서 며칠 운영`, no
 verdict yet).
 
-Two issue-level rules run after the table, only on paragraphs it left high
-(#2817). Both look at fleet-authored sources only, ordered by posting time with
+Three issue-level rules run after the table, only on paragraphs it left high
+(#2817). All look at fleet-authored sources only, ordered by posting time with
 the body earliest:
 
 | reason code | rule | measured on |
 |---|---|---|
 | `superseded-by-absolute` | a comment posted *after* the paragraph's own source has a deadline-keyword paragraph that expired mode accepts at high confidence (explicit datetime; not past at posting, claim ETA, cross-reference, date-only or a completion report). Expired mode judges that booking from then on. A booking posted before the paragraph supersedes nothing | iphone-agent-cast#87, #89 |
 | `not-started` | the same or a later source has both a `시작 일시: 미정` line (`시작 일`/`시각`, `Start date: TBD`) and a `시작 조건: …` line (labels may be bold or table cells). Low, not dropped, so a condition that never clears stays visible | a2a-nexus#2395 |
+| `status-marker-due` | the same or a later source has a valid `status:v1 waiting=date` marker whose `due` has a clock time and was still ahead when posted. The work board chases that due from then on. A date-only `due`, another `waiting` value or an external author does not count | a2a-nexus#2669, nclex#1602 (#3424) |
 
 `gh issue list` now also requests `author` (comments already carry theirs).
 Notices use `notify-relative.json` and point at `timed-relative-scan.cron.log`.
